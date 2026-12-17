@@ -4034,7 +4034,7 @@ void main() {
         expect(find.text('2.0 KB/s'), findsOneWidget);
         final initialTrayCount = traySyncs.length;
         expect(jsonDecode(traySyncs.last)['badge'], 'proxy');
-        expect(hoverTexts.last['title'], '↓ 2.0 KB/s  ↑ 1.0 KB/s - chori');
+        expect(hoverTexts.last['title'], 'chori');
         expect(
           hoverTexts.last['tooltip'],
           'chori - Local Proxy\n↓ 2.0 KB/s  ↑ 1.0 KB/s',
@@ -4059,7 +4059,11 @@ void main() {
         }
         expect(find.text('1.00 MB/s'), findsOneWidget);
         expect(traySyncs.length, initialTrayCount);
-        expect(hoverTexts.last['title'], '↓ 1.00 MB/s  ↑ 4.0 KB/s - chori');
+        expect(hoverTexts.last['title'], 'chori');
+        expect(
+          hoverTexts.last['tooltip'],
+          'chori - Local Proxy\n↓ 1.00 MB/s  ↑ 4.0 KB/s',
+        );
 
         // Hide window -> bandwidth updates pause until restored.
         final messenger =
@@ -4091,8 +4095,12 @@ void main() {
         }
         expect(find.text('1.00 MB/s'), findsOneWidget);
         expect(find.text('2.00 MB/s'), findsNothing);
-        // The icons stay visible, so they keep updating.
-        expect(hoverTexts.last['title'], '↓ 2.00 MB/s  ↑ 8.0 KB/s - chori');
+        // The tray icon stays visible, so its tooltip keeps updating.
+        expect(hoverTexts.last['title'], 'chori');
+        expect(
+          hoverTexts.last['tooltip'],
+          'chori - Local Proxy\n↓ 2.00 MB/s  ↑ 8.0 KB/s',
+        );
 
         for (final (status, badge, tooltip) in [
           (

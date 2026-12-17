@@ -543,7 +543,11 @@ void FlutterWindow::SetHoverText(const std::wstring& title,
   if (!hwnd) {
     return;
   }
-  ::SetWindowTextW(hwnd, title.empty() ? AppName().c_str() : title.c_str());
+  const std::wstring& next_title = title.empty() ? AppName() : title;
+  if (title_ != next_title) {
+    title_ = next_title;
+    ::SetWindowTextW(hwnd, title_.c_str());
+  }
   if (tooltip_ == tooltip) {
     return;
   }

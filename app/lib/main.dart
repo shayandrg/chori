@@ -474,8 +474,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     };
     unawaited(
       DesktopTrayService.instance.setHoverText(
-        // Speeds first: Windows cuts long titles at the end.
-        title: light == LightStatus.on ? '$speeds - $name' : name,
+        title: name,
         tooltip: '$name - $state',
       ),
     );

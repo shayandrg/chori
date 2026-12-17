@@ -78,6 +78,7 @@ class FlutterWindow : public Win32Window {
   HICON tray_icon_ = nullptr;
   ITaskbarList3* taskbar_ = nullptr;
   StatusBadge badge_ = StatusBadge::kOff;
+  std::wstring title_;
   std::wstring tooltip_;
   UINT taskbar_button_created_msg_ = 0;
   UINT taskbar_created_msg_ = 0;
