@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -146,14 +147,22 @@ class ConfigSettingsDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
+    final size = MediaQuery.sizeOf(context);
     return Dialog(
       backgroundColor: p.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 520 ? 14 : 24,
+        vertical: 20,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(color: p.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 680),
+        constraints: BoxConstraints(
+          maxWidth: 560,
+          maxHeight: math.min(680.0, size.height * 0.88),
+        ),
         child: _SettingsForm(
           mainConfigUri: mainConfigUri,
           bootstrapProxy: bootstrapProxy,
@@ -633,9 +642,15 @@ class _SettingsFormState extends State<_SettingsForm> {
                   tooltip: '',
                   initialValue: widget.currentMode,
                   position: PopupMenuPosition.under,
-                  constraints: const BoxConstraints(
-                    minWidth: 200,
-                    maxWidth: 260,
+                  constraints: BoxConstraints(
+                    minWidth: math.min(
+                      200.0,
+                      MediaQuery.sizeOf(context).width - 32,
+                    ),
+                    maxWidth: math.min(
+                      260.0,
+                      MediaQuery.sizeOf(context).width - 24,
+                    ),
                   ),
                   color: Colors.transparent,
                   surfaceTintColor: Colors.transparent,
@@ -762,9 +777,15 @@ class _SettingsFormState extends State<_SettingsForm> {
                   tooltip: '',
                   initialValue: _closeBehavior,
                   position: PopupMenuPosition.under,
-                  constraints: const BoxConstraints(
-                    minWidth: 200,
-                    maxWidth: 260,
+                  constraints: BoxConstraints(
+                    minWidth: math.min(
+                      200.0,
+                      MediaQuery.sizeOf(context).width - 32,
+                    ),
+                    maxWidth: math.min(
+                      260.0,
+                      MediaQuery.sizeOf(context).width - 24,
+                    ),
                   ),
                   color: Colors.transparent,
                   surfaceTintColor: Colors.transparent,
@@ -1013,16 +1034,25 @@ class _SettingsFormState extends State<_SettingsForm> {
       );
     }
 
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
-        child: SingleChildScrollView(
-          controller: _scrollCtrl,
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-          child: fieldsList,
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double maxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 420.0;
+        final double hPad = maxW < 380 ? 16.0 : 24.0;
+        final double contentMaxW = maxW >= 720 ? 640.0 : 560.0;
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: contentMaxW),
+            child: SingleChildScrollView(
+              controller: _scrollCtrl,
+              padding: EdgeInsets.fromLTRB(hPad, 20, hPad, 24),
+              child: fieldsList,
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -1115,18 +1145,19 @@ class _PlainRow extends StatelessWidget {
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 52),
-        padding: const EdgeInsets.only(left: 16, right: 8),
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
         child: Row(
           children: [
             Expanded(
               child: Text(
                 label,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodyMedium
                     ?.copyWith(color: p.ink),
               ),
             ),
+            const SizedBox(width: 8),
             trailing,
           ],
         ),
@@ -1247,12 +1278,15 @@ class _InputRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final double fieldWidth = MediaQuery.sizeOf(context).width < 360
+        ? 100.0
+        : 120.0;
     return _PlainRow(
       label: label,
       trailing: Padding(
         padding: const EdgeInsets.only(right: 4),
         child: SizedBox(
-          width: 120,
+          width: fieldWidth,
           child: TextField(
             controller: controller,
             focusNode: focusNode,
@@ -1286,16 +1320,33 @@ class _FieldPair extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(child: left),
-          const SizedBox(width: 12),
-          Expanded(child: right),
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 360) {
+          return Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                left,
+                const SizedBox(height: 12),
+                right,
+              ],
+            ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(child: left),
+              const SizedBox(width: 12),
+              Expanded(child: right),
+            ],
+          ),
+        );
+      },
     );
   }
 }

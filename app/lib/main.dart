@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -202,6 +203,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _settingsEffectTimer;
   bool _pendingParseMainConfig = false;
   bool _pendingReconnectOnSettings = false;
+  String? _connectedAndroidTunSignature;
 
   @override
   void initState() {
@@ -369,10 +371,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _cleanupCoreAndTray() async {
     if (_client != null) {
-      if (Platform.isAndroid && _status.mode != TunnelMode.localProxy) {
+      if (Platform.isAndroid) {
+        _connectedAndroidTunSignature = null;
         try {
           await _launcher.disconnectAndroidVpn().timeout(
-            const Duration(seconds: 2),
+            const Duration(seconds: 4),
           );
         } catch (_) {}
       }
@@ -1375,6 +1378,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _status = st;
           if (!st.connected) {
             _activeConnectedTarget = null;
+            _connectedAndroidTunSignature = null;
           }
           if (droppedToLock) {
             _wasConnected = false;
@@ -2152,11 +2156,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final int startEpoch = _connectEpoch;
 
     while (true) {
+      final String? androidTunSig =
+          (Platform.isAndroid && nextMode != TunnelMode.localProxy)
+          ? '${nextMode.wireValue}|${_settings.proxyPort}|${_settings.allowLan}|${_settings.dnsServer}|${jsonEncode(_settings.routing.toJson())}'
+          : null;
       final bool isHotSwap =
           _status.connected &&
           !(Platform.isAndroid &&
               nextMode != TunnelMode.localProxy &&
-              _status.mode != nextMode);
+              (_status.mode != nextMode ||
+                  _connectedAndroidTunSignature != androidTunSig));
       _connectInFlight = true;
       _inFlightTargetSpeed = nextTarget.speedBytesPerSec;
       if (!isHotSwap) {
@@ -2207,20 +2216,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return;
         }
         EngineStatus st;
-        if (Platform.isAndroid &&
-            nextMode != TunnelMode.localProxy &&
-            !(_status.connected && _status.mode == nextMode)) {
-          st = await _launcher.connectAndroidVpn(
-            chain: nextTarget,
-            mode: nextMode,
-            mainConfigUri: _settings.mainConfigUri,
-            direct: nextDirect,
-            proxyPort: _settings.proxyPort,
-            allowLan: _settings.allowLan,
-            dnsServer: _settings.dnsServer,
-            routing: _settings.routing,
-          );
+        if (Platform.isAndroid && nextMode != TunnelMode.localProxy) {
+          final tunSig = androidTunSig!;
+          final bool canHotSwapAndroid =
+              _status.connected &&
+              _status.mode == nextMode &&
+              _connectedAndroidTunSignature == tunSig;
+          if (canHotSwapAndroid) {
+            st = await _client!.connect(
+              chain: nextTarget,
+              mode: nextMode,
+              mainConfigUri: _settings.mainConfigUri,
+              direct: nextDirect,
+              proxyPort: _settings.proxyPort,
+              allowLan: _settings.allowLan,
+              dnsServer: _settings.dnsServer,
+              routing: _settings.routing,
+            );
+          } else {
+            st = await _launcher.connectAndroidVpn(
+              chain: nextTarget,
+              mode: nextMode,
+              mainConfigUri: _settings.mainConfigUri,
+              direct: nextDirect,
+              proxyPort: _settings.proxyPort,
+              allowLan: _settings.allowLan,
+              dnsServer: _settings.dnsServer,
+              routing: _settings.routing,
+            );
+            _connectedAndroidTunSignature = st.connected ? tunSig : null;
+          }
         } else {
+          if (Platform.isAndroid &&
+              nextMode == TunnelMode.localProxy &&
+              _status.connected &&
+              _status.mode != TunnelMode.localProxy) {
+            _connectedAndroidTunSignature = null;
+            await _launcher.disconnectAndroidVpn();
+          }
           st = await _client!.connect(
             chain: nextTarget,
             mode: nextMode,
@@ -2601,7 +2634,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _routingUiTick.value++;
     _syncTrayState();
     try {
-      if (Platform.isAndroid && _status.mode != TunnelMode.localProxy) {
+      _connectedAndroidTunSignature = null;
+      if (Platform.isAndroid) {
         await _launcher.disconnectAndroidVpn();
       }
       final st = await _client!.disconnect();

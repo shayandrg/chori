@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -174,17 +175,25 @@ class _RoutingPageState extends State<RoutingPage> {
       context: context,
       builder: (ctx) {
         final p = ChoriTheme.paletteOf(ctx);
+        final size = MediaQuery.sizeOf(ctx);
         return AlertDialog(
           backgroundColor: p.surface,
+          insetPadding: EdgeInsets.symmetric(
+            horizontal: size.width < 520 ? 14 : 24,
+            vertical: 20,
+          ),
           title: const Text('Import v2rayN Rules JSON'),
-          content: SizedBox(
-            width: 460,
-            child: TextField(
-              controller: ctrl,
-              maxLines: 8,
-              style: choriMono(Theme.of(ctx).textTheme.bodySmall),
-              decoration: const InputDecoration(
-                hintText: 'Paste JSON array of v2rayN / Chori routing rules...',
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: SizedBox(
+              width: double.maxFinite,
+              child: TextField(
+                controller: ctrl,
+                maxLines: 8,
+                style: choriMono(Theme.of(ctx).textTheme.bodySmall),
+                decoration: const InputDecoration(
+                  hintText: 'Paste JSON array of v2rayN / Chori routing rules...',
+                ),
               ),
             ),
           ),
@@ -355,17 +364,27 @@ class _RoutingPageState extends State<RoutingPage> {
 
     return Material(
       type: MaterialType.transparency,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: ListView(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                headerSpace,
-                16,
-                24 + MediaQuery.paddingOf(context).bottom,
-              ),
-              children: [
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double maxW = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : 420.0;
+          const double maxContentW = 680.0;
+          final double minHPad = maxW < 360 ? 12.0 : 16.0;
+          final double hPad = math.max(minHPad, (maxW - maxContentW) / 2);
+          final double headerSideInset = math.max(12.0, (maxW - maxContentW) / 2);
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: ListView(
+                  padding: EdgeInsets.fromLTRB(
+                    hPad,
+                    headerSpace,
+                    hPad,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  children: [
                 if (showVpnBanner) ...[
                             Container(
                               key: const ValueKey('process_vpn_required_banner'),
@@ -377,32 +396,37 @@ class _RoutingPageState extends State<RoutingPage> {
                                   color: p.warning.withValues(alpha: 0.45),
                                 ),
                               ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.shield_outlined,
-                                    color: p.warning,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      'App / Process rules only work in System VPN mode. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
-                                      style: textTheme.bodySmall?.copyWith(
-                                        color: p.ink,
+                              child: _ResponsiveSettingRow(
+                                leading: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Icon(
+                                        Icons.shield_outlined,
+                                        color: p.warning,
+                                        size: 20,
                                       ),
                                     ),
-                                  ),
-                                  if (widget.onSwitchToVpnMode != null) ...[
-                                    const SizedBox(width: 10),
-                                    TextButton(
-                                      onPressed: () async {
-                                        await widget.onSwitchToVpnMode!();
-                                      },
-                                      child: const Text('Switch to VPN'),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        'App / Process rules only work in System VPN mode. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: p.ink,
+                                        ),
+                                      ),
                                     ),
                                   ],
-                                ],
+                                ),
+                                trailing: widget.onSwitchToVpnMode != null
+                                    ? TextButton(
+                                        onPressed: () async {
+                                          await widget.onSwitchToVpnMode!();
+                                        },
+                                        child: const Text('Switch to VPN'),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
                             ),
                             const SizedBox(height: 16),
@@ -520,48 +544,46 @@ class _RoutingPageState extends State<RoutingPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            'All other traffic',
-                                            style: textTheme.bodyMedium
-                                                ?.copyWith(color: p.ink),
-                                          ),
-                                          Text(
-                                            'Action when no rule matches',
-                                            style: textTheme.bodySmall
-                                                ?.copyWith(color: p.subtleInk),
-                                          ),
-                                        ],
+                                _ResponsiveSettingRow(
+                                  leading: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'All other traffic',
+                                        style: textTheme.bodyMedium?.copyWith(
+                                          color: p.ink,
+                                        ),
                                       ),
-                                    ),
-                                    SegmentedButton<RoutingAction>(
-                                      segments: const [
-                                        ButtonSegment(
-                                          value: RoutingAction.proxy,
-                                          label: Text('Proxy'),
+                                      Text(
+                                        'Action when no rule matches',
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: p.subtleInk,
                                         ),
-                                        ButtonSegment(
-                                          value: RoutingAction.direct,
-                                          label: Text('Direct'),
+                                      ),
+                                    ],
+                                  ),
+                                  trailing: SegmentedButton<RoutingAction>(
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: RoutingAction.proxy,
+                                        label: Text('Proxy'),
+                                      ),
+                                      ButtonSegment(
+                                        value: RoutingAction.direct,
+                                        label: Text('Direct'),
+                                      ),
+                                    ],
+                                    selected: {_routing.finalAction},
+                                    onSelectionChanged: (sel) {
+                                      _commitRouting(
+                                        _routing.copyWith(
+                                          presetId: 'custom',
+                                          finalAction: sel.first,
                                         ),
-                                      ],
-                                      selected: {_routing.finalAction},
-                                      onSelectionChanged: (sel) {
-                                        _commitRouting(
-                                          _routing.copyWith(
-                                            presetId: 'custom',
-                                            finalAction: sel.first,
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ],
+                                      );
+                                    },
+                                  ),
                                 ),
                                 const SizedBox(height: 12),
                                 Divider(
@@ -570,94 +592,92 @@ class _RoutingPageState extends State<RoutingPage> {
                                   color: glassFillEdge(context),
                                 ),
                                 const SizedBox(height: 12),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            'Domain resolution',
-                                            style: textTheme.bodyMedium
-                                                ?.copyWith(color: p.ink),
-                                          ),
-                                          Text(
-                                            'IPIfNonMatch lets geoip:ir work in Proxy mode too',
-                                            style: textTheme.bodySmall
-                                                ?.copyWith(color: p.subtleInk),
-                                          ),
+                                _ResponsiveSettingRow(
+                                  leading: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Domain resolution',
+                                        style: textTheme.bodyMedium?.copyWith(
+                                          color: p.ink,
+                                        ),
+                                      ),
+                                      Text(
+                                        'IPIfNonMatch lets geoip:ir work in Proxy mode too',
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: p.subtleInk,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  trailing: PopupMenuButton<String>(
+                                    tooltip: '',
+                                    initialValue: _routing.domainStrategy,
+                                    color: Colors.transparent,
+                                    surfaceTintColor: Colors.transparent,
+                                    shadowColor: Colors.transparent,
+                                    elevation: 0,
+                                    menuPadding: EdgeInsets.zero,
+                                    shape: kGlassMenuShape,
+                                    onSelected: (ds) {
+                                      _commitRouting(
+                                        _routing.copyWith(domainStrategy: ds),
+                                      );
+                                    },
+                                    itemBuilder: (ctx) => [
+                                      GlassMenu<String>(
+                                        items: [
+                                          for (final opt in [
+                                            (
+                                              'IPIfNonMatch',
+                                              'IPIfNonMatch (Recommended)',
+                                            ),
+                                            ('IPOnDemand', 'IPOnDemand'),
+                                            ('AsIs', 'AsIs (Domain only)'),
+                                          ])
+                                            GlassMenuOption(
+                                              value: opt.$1,
+                                              label: opt.$2,
+                                              selected:
+                                                  _routing.domainStrategy ==
+                                                  opt.$1,
+                                            ),
                                         ],
                                       ),
-                                    ),
-                                    PopupMenuButton<String>(
-                                      tooltip: '',
-                                      initialValue: _routing.domainStrategy,
-                                      color: Colors.transparent,
-                                      surfaceTintColor: Colors.transparent,
-                                      shadowColor: Colors.transparent,
-                                      elevation: 0,
-                                      menuPadding: EdgeInsets.zero,
-                                      shape: kGlassMenuShape,
-                                      onSelected: (ds) {
-                                        _commitRouting(
-                                          _routing.copyWith(domainStrategy: ds),
-                                        );
-                                      },
-                                      itemBuilder: (ctx) => [
-                                        GlassMenu<String>(
-                                          items: [
-                                            for (final opt in [
-                                              (
-                                                'IPIfNonMatch',
-                                                'IPIfNonMatch (Recommended)',
-                                              ),
-                                              ('IPOnDemand', 'IPOnDemand'),
-                                              ('AsIs', 'AsIs (Domain only)'),
-                                            ])
-                                              GlassMenuOption(
-                                                value: opt.$1,
-                                                label: opt.$2,
-                                                selected:
-                                                    _routing.domainStrategy ==
-                                                    opt.$1,
-                                              ),
-                                          ],
+                                    ],
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 8,
                                         ),
-                                      ],
-                                      child: MouseRegion(
-                                        cursor: SystemMouseCursors.click,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 8,
-                                          ),
-                                          decoration: glassFillDecoration(
-                                            context,
-                                            radius: 12,
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(
-                                                _routing.domainStrategy,
-                                                style: choriMono(
-                                                  textTheme.bodySmall,
-                                                ).copyWith(color: p.ink),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              Icon(
-                                                Icons
-                                                    .keyboard_arrow_down_rounded,
-                                                size: 16,
-                                                color: p.subtleInk,
-                                              ),
-                                            ],
-                                          ),
+                                        decoration: glassFillDecoration(
+                                          context,
+                                          radius: 12,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              _routing.domainStrategy,
+                                              style: choriMono(
+                                                textTheme.bodySmall,
+                                              ).copyWith(color: p.ink),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Icon(
+                                              Icons
+                                                  .keyboard_arrow_down_rounded,
+                                              size: 16,
+                                              color: p.subtleInk,
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ],
                             ),
@@ -677,89 +697,90 @@ class _RoutingPageState extends State<RoutingPage> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Database Provider',
-                                              style: textTheme.bodyMedium
-                                                  ?.copyWith(color: p.ink),
-                                            ),
-                                            Text(
-                                              providers
-                                                  .firstWhere(
-                                                    (o) =>
-                                                        o.id ==
-                                                        _geoCfg.providerId,
-                                                    orElse: () =>
-                                                        providers.first,
-                                                  )
-                                                  .description,
-                                              style: textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color: p.subtleInk,
-                                                  ),
-                                            ),
+                                  _ResponsiveSettingRow(
+                                    breakpoint: 430,
+                                    leading: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Database Provider',
+                                          style: textTheme.bodyMedium?.copyWith(
+                                            color: p.ink,
+                                          ),
+                                        ),
+                                        Text(
+                                          providers
+                                              .firstWhere(
+                                                (o) =>
+                                                    o.id == _geoCfg.providerId,
+                                                orElse: () => providers.first,
+                                              )
+                                              .description,
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: p.subtleInk,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    trailing: PopupMenuButton<String>(
+                                      key: const ValueKey(
+                                        'geo_provider_dropdown',
+                                      ),
+                                      tooltip: '',
+                                      initialValue: _geoCfg.providerId,
+                                      color: Colors.transparent,
+                                      surfaceTintColor: Colors.transparent,
+                                      shadowColor: Colors.transparent,
+                                      elevation: 0,
+                                      menuPadding: EdgeInsets.zero,
+                                      shape: kGlassMenuShape,
+                                      onSelected: (pid) {
+                                        final next = _geoCfg.copyWith(
+                                          providerId: pid,
+                                        );
+                                        setState(() => _geoCfg = next);
+                                        widget.onGeoConfigChanged(next);
+                                      },
+                                      itemBuilder: (ctx) => [
+                                        GlassMenu<String>(
+                                          items: [
+                                            for (final opt in providers)
+                                              GlassMenuOption(
+                                                value: opt.id,
+                                                label: opt.name,
+                                                selected:
+                                                    _geoCfg.providerId ==
+                                                    opt.id,
+                                              ),
                                           ],
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      PopupMenuButton<String>(
-                                        key: const ValueKey(
-                                          'geo_provider_dropdown',
-                                        ),
-                                        tooltip: '',
-                                        initialValue: _geoCfg.providerId,
-                                        color: Colors.transparent,
-                                        surfaceTintColor: Colors.transparent,
-                                        shadowColor: Colors.transparent,
-                                        elevation: 0,
-                                        menuPadding: EdgeInsets.zero,
-                                        shape: kGlassMenuShape,
-                                        onSelected: (pid) {
-                                          final next = _geoCfg.copyWith(
-                                            providerId: pid,
-                                          );
-                                          setState(() => _geoCfg = next);
-                                          widget.onGeoConfigChanged(next);
-                                        },
-                                        itemBuilder: (ctx) => [
-                                          GlassMenu<String>(
-                                            items: [
-                                              for (final opt in providers)
-                                                GlassMenuOption(
-                                                  value: opt.id,
-                                                  label: opt.name,
-                                                  selected:
-                                                      _geoCfg.providerId ==
-                                                      opt.id,
-                                                ),
-                                            ],
+                                      ],
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.click,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 8,
                                           ),
-                                        ],
-                                        child: MouseRegion(
-                                          cursor: SystemMouseCursors.click,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 8,
-                                            ),
-                                            decoration: glassFillDecoration(
-                                              context,
-                                              radius: 12,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                ConstrainedBox(
-                                                  constraints:
-                                                      const BoxConstraints(
-                                                        maxWidth: 190,
-                                                      ),
+                                          decoration: glassFillDecoration(
+                                            context,
+                                            radius: 12,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Flexible(
+                                                child: ConstrainedBox(
+                                                  constraints: BoxConstraints(
+                                                    maxWidth: math.min(
+                                                      220.0,
+                                                      MediaQuery.sizeOf(
+                                                            context,
+                                                          ).width -
+                                                          96,
+                                                    ),
+                                                  ),
                                                   child: Text(
                                                     providers
                                                         .firstWhere(
@@ -780,19 +801,19 @@ class _RoutingPageState extends State<RoutingPage> {
                                                         ),
                                                   ),
                                                 ),
-                                                const SizedBox(width: 4),
-                                                Icon(
-                                                  Icons
-                                                      .keyboard_arrow_down_rounded,
-                                                  size: 16,
-                                                  color: p.subtleInk,
-                                                ),
-                                              ],
-                                            ),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Icon(
+                                                Icons
+                                                    .keyboard_arrow_down_rounded,
+                                                size: 16,
+                                                color: p.subtleInk,
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),
-                                    ],
+                                    ),
                                   ),
                                   if (_geoCfg.providerId == 'custom') ...[
                                     const SizedBox(height: 12),
@@ -909,70 +930,61 @@ class _RoutingPageState extends State<RoutingPage> {
                                     color: glassFillEdge(context),
                                   ),
                                   const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              _geoStatusSummary(
-                                                widget.geoStatus,
-                                              ),
-                                              style: textTheme.bodySmall
-                                                  ?.copyWith(color: p.mutedInk),
+                                  _ResponsiveSettingRow(
+                                    leading: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          _geoStatusSummary(widget.geoStatus),
+                                          style: textTheme.bodySmall?.copyWith(
+                                            color: p.mutedInk,
+                                          ),
+                                        ),
+                                        if (widget
+                                            .geoStatus
+                                            .lastError
+                                            .isNotEmpty)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              top: 4,
                                             ),
-                                            if (widget
-                                                .geoStatus
-                                                .lastError
-                                                .isNotEmpty)
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  top: 4,
-                                                ),
-                                                child: Text(
-                                                  widget.geoStatus.lastError,
-                                                  maxLines: 2,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: textTheme.bodySmall
-                                                      ?.copyWith(
-                                                        color: p.danger,
-                                                      ),
-                                                ),
-                                              ),
-                                          ],
-                                        ),
+                                            child: Text(
+                                              widget.geoStatus.lastError,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall
+                                                  ?.copyWith(color: p.danger),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    trailing: OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'update_geodata_button',
                                       ),
-                                      const SizedBox(width: 12),
-                                      OutlinedButton.icon(
-                                        key: const ValueKey(
-                                          'update_geodata_button',
-                                        ),
-                                        onPressed:
-                                            isGeoBusy ? null : _handleUpdateGeo,
-                                        icon: isGeoBusy
-                                            ? SizedBox(
-                                                width: 14,
-                                                height: 14,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                      color: p.ink,
-                                                    ),
-                                              )
-                                            : const Icon(
-                                                Icons.sync_rounded,
-                                                size: 16,
+                                      onPressed: isGeoBusy
+                                          ? null
+                                          : _handleUpdateGeo,
+                                      icon: isGeoBusy
+                                          ? SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: p.ink,
                                               ),
-                                        label: Text(
-                                          isGeoBusy
-                                              ? 'Updating...'
-                                              : 'Update Now',
-                                        ),
+                                            )
+                                          : const Icon(
+                                              Icons.sync_rounded,
+                                              size: 16,
+                                            ),
+                                      label: Text(
+                                        isGeoBusy
+                                            ? 'Updating...'
+                                            : 'Update Now',
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -982,25 +994,33 @@ class _RoutingPageState extends State<RoutingPage> {
             ),
           ),
           Positioned(
-            left: 12,
-            right: 12,
+            left: headerSideInset,
+            right: headerSideInset,
             top: 8,
             child: Glass(
               key: const ValueKey('routing_header'),
               radius: 22,
               child: MeasureSize(
                 onChange: (size) {
-                  if (size.height != _headerHeight) {
+                  if (mounted && size.height != _headerHeight) {
                     setState(() => _headerHeight = size.height);
                   }
                 },
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 12, 6, 12),
+                  padding: EdgeInsets.fromLTRB(
+                    maxW < 360 ? 4 : 8,
+                    12,
+                    maxW < 360 ? 4 : 6,
+                    12,
+                  ),
                   child: Row(
                     children: [
                       IconButton(
                         key: const ValueKey('routing_back_button'),
                         tooltip: 'Back to Settings',
+                        visualDensity: maxW < 360
+                            ? VisualDensity.compact
+                            : VisualDensity.standard,
                         onPressed:
                             widget.onBack ??
                             () => Navigator.of(context).maybePop(),
@@ -1014,8 +1034,10 @@ class _RoutingPageState extends State<RoutingPage> {
                           children: [
                             Text(
                               'Routing',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: textTheme.headlineSmall?.copyWith(
-                                fontSize: 24,
+                                fontSize: maxW < 360 ? 21 : 24,
                                 fontWeight: FontWeight.w500,
                                 color: p.ink,
                               ),
@@ -1034,16 +1056,26 @@ class _RoutingPageState extends State<RoutingPage> {
                           ],
                         ),
                       ),
+                      const SizedBox(width: 4),
                       OutlinedButton.icon(
                         key: const ValueKey('add_routing_rule_button'),
-                        style: headerButtonStyle,
+                        style: headerButtonStyle.copyWith(
+                          padding: WidgetStatePropertyAll(
+                            EdgeInsets.symmetric(
+                              horizontal: maxW < 360 ? 10 : 14,
+                            ),
+                          ),
+                        ),
                         onPressed: () => _openRuleEditor(),
                         icon: const Icon(Icons.add_rounded, size: 16),
                         label: const Text('Add Rule'),
                       ),
-                      const SizedBox(width: 4),
+                      SizedBox(width: maxW < 360 ? 0 : 4),
                       PopupMenuButton<String>(
                         tooltip: 'More',
+                        padding: maxW < 360
+                            ? const EdgeInsets.all(6)
+                            : const EdgeInsets.all(8),
                         color: Colors.transparent,
                         surfaceTintColor: Colors.transparent,
                         shadowColor: Colors.transparent,
@@ -1094,7 +1126,46 @@ class _RoutingPageState extends State<RoutingPage> {
             ),
           ),
         ],
+          );
+        },
       ),
+    );
+  }
+}
+
+class _ResponsiveSettingRow extends StatelessWidget {
+  const _ResponsiveSettingRow({
+    required this.leading,
+    required this.trailing,
+    this.breakpoint = 380,
+  });
+
+  final Widget leading;
+  final Widget trailing;
+  final double breakpoint;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < breakpoint) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              leading,
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerLeft, child: trailing),
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: leading),
+            const SizedBox(width: 12),
+            trailing,
+          ],
+        );
+      },
     );
   }
 }
@@ -1617,17 +1688,25 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
+    final size = MediaQuery.sizeOf(context);
     final bool isDesktop =
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
     return Dialog(
       backgroundColor: p.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 520 ? 14 : 24,
+        vertical: 20,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(color: p.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 580, maxHeight: 760),
+        constraints: BoxConstraints(
+          maxWidth: 580,
+          maxHeight: math.min(760.0, size.height * 0.90),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1673,6 +1752,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                       ),
                       const SizedBox(height: 6),
                       SegmentedButton<RoutingAction>(
+                        showSelectedIcon: size.width >= 380,
                         segments: const [
                           ButtonSegment(
                             value: RoutingAction.proxy,
@@ -2033,6 +2113,7 @@ class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
+    final size = MediaQuery.sizeOf(context);
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = q.isEmpty
         ? _all
@@ -2046,12 +2127,19 @@ class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
 
     return Dialog(
       backgroundColor: p.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 520 ? 14 : 24,
+        vertical: 20,
+      ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(color: p.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 560),
+        constraints: BoxConstraints(
+          maxWidth: 480,
+          maxHeight: math.min(560.0, size.height * 0.86),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(

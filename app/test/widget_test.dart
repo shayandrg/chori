@@ -23,6 +23,7 @@ import 'package:chori_connect/widgets/connection_deck.dart';
 import 'package:chori_connect/widgets/glass.dart';
 import 'package:chori_connect/widgets/glass_bottom_nav.dart';
 import 'package:chori_connect/widgets/route_icons.dart';
+import 'package:chori_connect/widgets/routing_page.dart';
 
 void main() {
   testWidgets(
@@ -6908,6 +6909,198 @@ void main() {
           await server.close(force: true);
         });
       }, _PassthroughHttpOverrides());
+    },
+  );
+
+  testWidgets(
+    'All tabs render cleanly without overflow across narrow phone, tablet portrait, and tablet landscape',
+    (WidgetTester tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const sampleBridge = ProxyChainItem(
+        index: 1,
+        label: 'Bridge 1',
+        hop: ConfigNode(
+          id: 'b1',
+          protocol: 'vless',
+          remark: 'DE-Edge',
+          address: '198.51.100.1',
+          port: 443,
+          rawUri: 'vless://id@198.51.100.1:443#Bridge1',
+        ),
+        hopDelayMs: 65,
+        chainDelayMs: 140,
+        speedBytesPerSec: 2 * 1024 * 1024,
+        testedAt: 1,
+      );
+
+      const sizes = [
+        Size(320, 568), // Small phone
+        Size(360, 640), // Standard phone
+        Size(800, 1280), // Tablet portrait
+        Size(1024, 600), // Compact tablet landscape
+        Size(1280, 800), // Tablet landscape / desktop
+      ];
+
+      for (final size in sizes) {
+        await tester.binding.setSurfaceSize(size);
+
+        // 1. ConnectionDeck + ChoriGlassBottomNav (with 1.25x text scaling)
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: const TextScaler.linear(1.25),
+            ),
+            child: MaterialApp(
+              theme: ChoriTheme.build(Brightness.dark),
+              home: Scaffold(
+                extendBody: true,
+                bottomNavigationBar: ChoriGlassBottomNav(
+                  currentIndex: 1,
+                  isConnected: true,
+                  isScanning: false,
+                  onChanged: (_) {},
+                ),
+                body: SafeArea(
+                  top: false,
+                  left: false,
+                  right: false,
+                  child: ConnectionDeck(
+                    status: const EngineStatus(
+                      connected: true,
+                      mode: TunnelMode.tun,
+                      activeChainId: 'b1',
+                      activeLabel: 'Bridge 1',
+                      downlinkBytesPerSec: 1500000,
+                      uplinkBytesPerSec: 250000,
+                    ),
+                    progress: const ScanProgress(),
+                    selectedChain: sampleBridge,
+                    selectedMode: TunnelMode.tun,
+                    selectedRouteMode: RouteMode.bridge,
+                    chains: const [sampleBridge],
+                    busyConnecting: false,
+                    connectError: '',
+                    onModeChanged: (_) {},
+                    onRouteModeChanged: (_) {},
+                    onToggleConnect: () {},
+                    showModePicker: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: 'Connect failed at $size');
+        expect(
+          tester.getSize(find.byKey(const ValueKey('connect_dock'))).width,
+          lessThanOrEqualTo(520.0),
+          reason: 'Connect dock should stay capped on $size',
+        );
+
+        // 2. ChainListPanel (Routes tab)
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: const TextScaler.linear(1.25),
+            ),
+            child: MaterialApp(
+              theme: ChoriTheme.build(Brightness.dark),
+              home: Scaffold(
+                body: ChainListPanel(
+                  chains: const [sampleBridge],
+                  progress: const ScanProgress(),
+                  selectedChain: sampleBridge,
+                  activeChainId: 'b1',
+                  sortMode: ChainSortMode.fastest,
+                  onSortChanged: (_) {},
+                  onSelectChain: (_) {},
+                  onStartScan: () {},
+                  onOpenImport: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: 'Routes failed at $size');
+        if (size.width >= 800) {
+          expect(
+            tester.getSize(find.byKey(const ValueKey('routes_header'))).width,
+            lessThanOrEqualTo(680.0),
+            reason: 'Routes header should be centered and capped on tablet $size',
+          );
+        }
+
+        // 3. SettingsPage
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: const TextScaler.linear(1.25),
+            ),
+            child: MaterialApp(
+              theme: ChoriTheme.build(Brightness.dark),
+              home: Scaffold(
+                body: SettingsPage(
+                  settings: const AppSettingsData(),
+                  showTunnelMode: true,
+                  onModeChanged: (_) {},
+                  onOpenRouting: () {},
+                  onSave: (_, {immediate = true}) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Settings failed at $size',
+        );
+
+        // 4. RoutingPage
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(
+              size: size,
+              textScaler: const TextScaler.linear(1.25),
+            ),
+            child: MaterialApp(
+              theme: ChoriTheme.build(Brightness.dark),
+              home: Scaffold(
+                body: RoutingPage(
+                  routing: RoutingConfig.defaultIranDirect(),
+                  geoDataConfig: const GeoDataConfig(),
+                  geoStatus: const GeoDataStatus(),
+                  currentMode: TunnelMode.tun,
+                  onRoutingChanged: (_) {},
+                  onGeoConfigChanged: (_) {},
+                  onUpdateGeoNow: () async {},
+                  onFetchProcesses: () async => const [],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Routing failed at $size',
+        );
+        if (size.width >= 800) {
+          expect(
+            tester.getSize(find.byKey(const ValueKey('routing_header'))).width,
+            lessThanOrEqualTo(680.0),
+            reason: 'Routing header should be centered and capped on tablet $size',
+          );
+        }
+      }
     },
   );
 }

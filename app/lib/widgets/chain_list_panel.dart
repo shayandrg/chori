@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -469,54 +470,65 @@ class _ChainListPanelState extends State<ChainListPanel> {
     // Header floats as glass; the rows start below it and scroll under it.
     final double headerSpace = 8 + _headerHeight + 8;
 
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: entries.isEmpty
-              ? Padding(
-                  padding: EdgeInsets.only(top: headerSpace),
-                  child: _EmptyRoutes(
-                    filter: _filter,
-                    running: anyRunning,
-                    onScan: switch (_filter) {
-                      _RouteFilter.all =>
-                        widget.onStartFullScan ?? widget.onStartScan,
-                      _RouteFilter.fragment => widget.onStartFragmentScan,
-                      _RouteFilter.cdn => widget.onStartCdnScan,
-                      _RouteFilter.bridge => widget.onStartScan,
-                    },
-                  ),
-                )
-              : ListView.builder(
-                  // The last row still clears the floating tab bar.
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    headerSpace,
-                    16,
-                    24 + MediaQuery.paddingOf(context).bottom,
-                  ),
-                  itemCount: entries.length,
-                  itemBuilder: (context, i) => entries[i],
-                ),
-        ),
-        Positioned(
-          left: 12,
-          right: 12,
-          top: 8,
-          child: Glass(
-            key: const ValueKey('routes_header'),
-            radius: 22,
-            child: MeasureSize(
-              onChange: (size) {
-                {
-                  if (size.height != _headerHeight) {
-                    {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double maxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 420.0;
+        const double maxContentW = 680.0;
+        final double minHPad = maxW < 360 ? 12.0 : 16.0;
+        final double hPad = math.max(minHPad, (maxW - maxContentW) / 2);
+        final double headerSideInset = math.max(12.0, (maxW - maxContentW) / 2);
+
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: entries.isEmpty
+                  ? Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        headerSpace,
+                        hPad,
+                        24 + MediaQuery.paddingOf(context).bottom,
+                      ),
+                      child: _EmptyRoutes(
+                        filter: _filter,
+                        running: anyRunning,
+                        onScan: switch (_filter) {
+                          _RouteFilter.all =>
+                            widget.onStartFullScan ?? widget.onStartScan,
+                          _RouteFilter.fragment => widget.onStartFragmentScan,
+                          _RouteFilter.cdn => widget.onStartCdnScan,
+                          _RouteFilter.bridge => widget.onStartScan,
+                        },
+                      ),
+                    )
+                  : ListView.builder(
+                      // The last row still clears the floating tab bar.
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        headerSpace,
+                        hPad,
+                        24 + MediaQuery.paddingOf(context).bottom,
+                      ),
+                      itemCount: entries.length,
+                      itemBuilder: (context, i) => entries[i],
+                    ),
+            ),
+            Positioned(
+              left: headerSideInset,
+              right: headerSideInset,
+              top: 8,
+              child: Glass(
+                key: const ValueKey('routes_header'),
+                radius: 22,
+                child: MeasureSize(
+                  onChange: (size) {
+                    if (mounted && size.height != _headerHeight) {
                       setState(() => _headerHeight = size.height);
                     }
-                  }
-                }
-              },
-              child: Column(
+                  },
+                  child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -623,6 +635,8 @@ class _ChainListPanelState extends State<ChainListPanel> {
           ),
         ),
       ],
+        );
+      },
     );
   }
 
@@ -679,66 +693,75 @@ class _FilterTabs extends StatelessWidget {
     };
     final ink2 = glassSecondaryInk(context);
     return Container(
-      height: 36,
+      constraints: const BoxConstraints(minHeight: 36),
       padding: const EdgeInsets.all(3),
       decoration: glassFillDecoration(context, radius: 12),
-      child: Row(
-        children: [
-          for (final f in _RouteFilter.values)
-            Expanded(
-              child: Semantics(
-                selected: f == value,
-                button: true,
-                child: Material(
-                  color: f == value
-                      ? glassSelectedColor(context)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(9),
-                  child: InkWell(
-                    key: ValueKey('route_filter_${f.name}'),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final f in _RouteFilter.values)
+              Expanded(
+                child: Semantics(
+                  selected: f == value,
+                  button: true,
+                  child: Material(
+                    color: f == value
+                        ? glassSelectedColor(context)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(9),
-                    mouseCursor: SystemMouseCursors.click,
-                    onTap: () => onChanged(f),
-                    child: Center(
-                      child: Builder(
-                        builder: (context) {
-                          final style = textTheme.bodySmall?.copyWith(
-                            fontSize: 13,
-                            color: f == value ? p.ink : ink2,
-                            fontWeight: f == value
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                          );
-                          final int count = counts[f] ?? 0;
-                          return Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  label(f),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  softWrap: false,
-                                  style: style,
+                    child: InkWell(
+                      key: ValueKey('route_filter_${f.name}'),
+                      borderRadius: BorderRadius.circular(9),
+                      mouseCursor: SystemMouseCursors.click,
+                      onTap: () => onChanged(f),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 5,
+                        ),
+                        child: Center(
+                          child: Builder(
+                            builder: (context) {
+                              final style = textTheme.bodySmall?.copyWith(
+                                fontSize: 13,
+                                color: f == value ? p.ink : ink2,
+                                fontWeight: f == value
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              );
+                              final int count = counts[f] ?? 0;
+                              return FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      label(f),
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: style,
+                                    ),
+                                    if (count > 0) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '$count',
+                                        style: style?.copyWith(color: ink2),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              ),
-                              if (count > 0) ...[
-                                const SizedBox(width: 4),
-                                Text(
-                                  '$count',
-                                  style: style?.copyWith(color: ink2),
-                                ),
-                              ],
-                            ],
-                          );
-                        },
+                              );
+                            },
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -916,7 +939,7 @@ class _RouteRow extends StatelessWidget {
           mouseCursor: SystemMouseCursors.click,
           onTap: onTap,
           child: Container(
-            height: 52,
+            constraints: const BoxConstraints(minHeight: 52),
             padding: const EdgeInsets.only(left: 12, right: 2),
             decoration: BoxDecoration(
               border: selected
@@ -1079,7 +1102,10 @@ class _MoreMenu extends StatelessWidget {
       key: const ValueKey('routes_more_menu'),
       tooltip: 'More',
       icon: Icon(Icons.more_horiz_rounded, color: glassSecondaryInk(context)),
-      constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+      constraints: BoxConstraints(
+        minWidth: math.min(220.0, MediaQuery.sizeOf(context).width - 32),
+        maxWidth: math.min(280.0, MediaQuery.sizeOf(context).width - 24),
+      ),
       color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
