@@ -154,14 +154,17 @@ class _ActivationGateState extends State<ActivationGate> {
     final p = ChoriTheme.paletteOf(context);
     final text = Theme.of(context).textTheme;
     if (_loading) return Scaffold(backgroundColor: p.canvas);
+    final screenW = MediaQuery.sizeOf(context).width;
     return Scaffold(
       backgroundColor: p.canvas,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(screenW < 360 ? 16 : 24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
+              constraints: BoxConstraints(
+                maxWidth: screenW >= 600 ? 400 : 360,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

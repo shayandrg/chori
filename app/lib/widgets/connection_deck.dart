@@ -315,19 +315,41 @@ class ConnectionDeck extends StatelessWidget {
             ? constraints.maxWidth
             : 420.0;
 
-        final double verticalPadding = maxH < 460 ? 12.0 : 24.0;
-        final double innerW = math.max(1.0, maxW - 48.0);
+        final bool isTabletLayout = maxW >= 600 && maxH >= 600;
+        final bool isTightH = maxH < 520;
+        final bool isCompactH = maxH < 640;
+
+        final double horizontalPadding = maxW < 360
+            ? 16.0
+            : (maxW >= 720 ? 32.0 : 24.0);
+        final double verticalPadding = maxH < 440
+            ? 10.0
+            : (isCompactH ? 16.0 : (isTabletLayout ? 32.0 : 24.0));
+
+        final double innerW = math.max(1.0, maxW - horizontalPadding * 2);
         final double innerH = math.max(1.0, maxH - verticalPadding * 2);
         final double layoutW = math.min(math.max(innerW, 310.0), 520.0);
         final double layoutMinH = layoutW > innerW
             ? innerH * (layoutW / innerW)
             : innerH;
 
+        final double titleFontSize = isTightH
+            ? 24.0
+            : (isTabletLayout ? 32.0 : 28.0);
+        final double schemaGap = isTightH
+            ? 16.0
+            : (isCompactH ? 24.0 : (isTabletLayout ? 40.0 : 36.0));
+        final double metricGap = isTightH ? 14.0 : (isCompactH ? 20.0 : 28.0);
+        final double noticeGap = isTightH ? 10.0 : (isCompactH ? 14.0 : 20.0);
+        final double dockTopGap = isTightH ? 12.0 : (isCompactH ? 16.0 : 24.0);
+        final double schemaBoxSize = isTabletLayout ? 58.0 : 52.0;
+        final double schemaIconSize = isTabletLayout ? 30.0 : 28.0;
+
         return Padding(
           padding: EdgeInsets.fromLTRB(
-            24,
+            horizontalPadding,
             verticalPadding,
-            24,
+            horizontalPadding,
             verticalPadding,
           ),
           child: FittedBox(
@@ -354,7 +376,7 @@ class ConnectionDeck extends StatelessWidget {
                         key: const ValueKey('connect_status_title'),
                         textAlign: TextAlign.center,
                         style: textTheme.headlineSmall?.copyWith(
-                          fontSize: 28,
+                          fontSize: titleFontSize,
                           fontWeight: FontWeight.w500,
                           letterSpacing: -0.2,
                           color: p.ink,
@@ -362,7 +384,7 @@ class ConnectionDeck extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       Center(child: subline),
-                      const SizedBox(height: 36),
+                      SizedBox(height: schemaGap),
                       _SchemaRoutePath(
                         isConnected: isConnected,
                         busyConnecting: busyConnecting,
@@ -378,13 +400,15 @@ class ConnectionDeck extends StatelessWidget {
                         savedFragmentIds: savedFragmentIds,
                         selectedRouteId: selectedRouteId,
                         configLabel: exitLabel,
+                        boxSize: schemaBoxSize,
+                        iconSize: schemaIconSize,
                         onSelectChain: onSelectChain,
                         onSelectCdn: onSelectCdn,
                         onSelectFragment: onSelectFragment,
                         onGoToScan: onGoToScan,
                       ),
                       if (isScanningAny) ...[
-                        const SizedBox(height: 28),
+                        SizedBox(height: metricGap),
                         Center(
                           child: SizedBox(
                             width: 200,
@@ -399,7 +423,7 @@ class ConnectionDeck extends StatelessWidget {
                         ),
                       ],
                       if (isConnected) ...[
-                        const SizedBox(height: 28),
+                        SizedBox(height: metricGap),
                         RepaintBoundary(
                           child: statusListenable != null
                               ? ValueListenableBuilder<EngineStatus>(
@@ -421,7 +445,7 @@ class ConnectionDeck extends StatelessWidget {
                         ),
                       ],
                       if (killSwitchLocked) ...[
-                        const SizedBox(height: 24),
+                        SizedBox(height: noticeGap),
                         _Notice(
                           key: const ValueKey('kill_switch_locked_banner'),
                           color: p.danger,
@@ -431,7 +455,7 @@ class ConnectionDeck extends StatelessWidget {
                         ),
                       ],
                       if (showError) ...[
-                        const SizedBox(height: 16),
+                        SizedBox(height: noticeGap),
                         if (conflictPort != null && onFindAndKillPort != null)
                           _Notice(
                             key: const ValueKey('connect_error_notice'),
@@ -552,7 +576,7 @@ class ConnectionDeck extends StatelessWidget {
                     ],
                   ),
                   Padding(
-                    padding: const EdgeInsets.only(top: 24),
+                    padding: EdgeInsets.only(top: dockTopGap),
                     child: Glass(
                       key: const ValueKey('connect_dock'),
                       radius: 24,
@@ -837,7 +861,10 @@ class _ModePicker<T extends Object> extends StatelessWidget {
         // Open upward so the menu rises above the dock instead of covering
         // it and the tab bar: its full height plus an 8px gap.
         offset: Offset(0, -(menu.height + 8)),
-        constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+        constraints: BoxConstraints(
+          minWidth: math.min(220.0, MediaQuery.sizeOf(context).width - 32),
+          maxWidth: math.min(280.0, MediaQuery.sizeOf(context).width - 24),
+        ),
         color: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         shadowColor: Colors.transparent,
@@ -967,6 +994,8 @@ class _SchemaRoutePath extends StatelessWidget {
     this.savedFragmentIds = const {},
     required this.selectedRouteId,
     required this.configLabel,
+    this.boxSize = 52.0,
+    this.iconSize = 28.0,
     required this.onSelectChain,
     required this.onSelectCdn,
     this.onSelectFragment,
@@ -987,6 +1016,8 @@ class _SchemaRoutePath extends StatelessWidget {
   final Set<String> savedFragmentIds;
   final String? selectedRouteId;
   final String configLabel;
+  final double boxSize;
+  final double iconSize;
   final ValueChanged<ProxyChainItem>? onSelectChain;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1007,6 +1038,8 @@ class _SchemaRoutePath extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final bool isMobileDevice = Platform.isAndroid || Platform.isIOS;
+    final bool isTabletDevice =
+        isMobileDevice && MediaQuery.sizeOf(context).shortestSide >= 600;
 
     final Color lineColor = isConnected ? p.success : p.border;
     final Color nodeIconColor = p.ink;
@@ -1034,12 +1067,13 @@ class _SchemaRoutePath extends StatelessWidget {
           top: 0,
           left: 0,
           right: 0,
-          height: 52,
+          height: boxSize,
           child: RepaintBoundary(
             child: CustomPaint(
               painter: _SchemaPathsPainter(
                 color: lineColor,
                 dashed: !isConnected,
+                boxHalfWidth: boxSize / 2,
               ),
             ),
           ),
@@ -1047,22 +1081,26 @@ class _SchemaRoutePath extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 1. User device (mobile or monitor)
+            // 1. User device (mobile, tablet, or monitor)
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _SchemaIconBox(
+                    size: boxSize,
+                    iconSize: iconSize,
                     iconColor: nodeIconColor,
                     child: isMobileDevice
                         ? Icon(
-                            Icons.smartphone_rounded,
-                            size: 28,
+                            isTabletDevice
+                                ? Icons.tablet_android_rounded
+                                : Icons.smartphone_rounded,
+                            size: iconSize,
                             color: nodeIconColor,
                           )
                         : _DesktopPcIcon(
                             key: const ValueKey('desktop_pc_icon'),
-                            size: 28,
+                            size: iconSize,
                             color: nodeIconColor,
                           ),
                   ),
@@ -1084,23 +1122,25 @@ class _SchemaRoutePath extends StatelessWidget {
               child: () {
                 final bool isAutoLocked = selectedRouteMode == RouteMode.auto;
                 final Widget iconBox = _SchemaIconBox(
+                  size: boxSize,
+                  iconSize: iconSize,
                   iconColor: !hasItems ? p.mutedInk : nodeIconColor,
                   child: showCdnIcon
                       ? Icon(
                           Icons.cloud_outlined,
                           key: const ValueKey('cdn_cloud_icon'),
-                          size: 28,
+                          size: iconSize,
                           color: !hasItems ? p.mutedInk : nodeIconColor,
                         )
                       : (showFragmentIcon
                             ? FragmentSplitIcon(
                                 key: const ValueKey('fragment_split_icon'),
-                                size: 28,
+                                size: iconSize,
                                 color: !hasItems ? p.mutedInk : nodeIconColor,
                               )
                             : _BridgeRoadIcon(
                                 key: const ValueKey('bridge_road_icon'),
-                                size: 30,
+                                size: iconSize + 2,
                                 color: !hasItems ? p.mutedInk : nodeIconColor,
                               )),
                 );
@@ -1200,9 +1240,15 @@ class _SchemaRoutePath extends StatelessWidget {
                           tooltip: '',
                           borderRadius: BorderRadius.circular(14),
                           initialValue: selectedRouteId,
-                          constraints: const BoxConstraints(
-                            minWidth: 240,
-                            maxWidth: 340,
+                          constraints: BoxConstraints(
+                            minWidth: math.min(
+                              240.0,
+                              MediaQuery.sizeOf(context).width - 32,
+                            ),
+                            maxWidth: math.min(
+                              340.0,
+                              MediaQuery.sizeOf(context).width - 24,
+                            ),
                           ),
                           color: Colors.transparent,
                           surfaceTintColor: Colors.transparent,
@@ -1433,10 +1479,12 @@ class _SchemaRoutePath extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _SchemaIconBox(
+                    size: boxSize,
+                    iconSize: iconSize,
                     iconColor: nodeIconColor,
                     child: _InternetServerIcon(
                       key: const ValueKey('server_internet_icon'),
-                      size: 28,
+                      size: iconSize,
                       color: nodeIconColor,
                     ),
                   ),
@@ -1460,22 +1508,31 @@ class _SchemaRoutePath extends StatelessWidget {
 }
 
 class _SchemaIconBox extends StatelessWidget {
-  const _SchemaIconBox({this.icon, this.child, required this.iconColor})
-    : assert(icon != null || child != null);
+  const _SchemaIconBox({
+    this.icon,
+    this.child,
+    required this.iconColor,
+    this.size = 52.0,
+    this.iconSize = 28.0,
+  }) : assert(icon != null || child != null);
 
   final IconData? icon;
   final Widget? child;
   final Color iconColor;
+  final double size;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 52,
-      height: 52,
+      width: size,
+      height: size,
       child: Glass(
-        radius: 16,
+        radius: size >= 56 ? 18 : 16,
         shadow: false,
-        child: Center(child: child ?? Icon(icon, size: 28, color: iconColor)),
+        child: Center(
+          child: child ?? Icon(icon, size: iconSize, color: iconColor),
+        ),
       ),
     );
   }
@@ -1704,12 +1761,15 @@ class _InternetServerPainter extends CustomPainter {
 }
 
 class _SchemaPathsPainter extends CustomPainter {
-  const _SchemaPathsPainter({required this.color, required this.dashed});
+  const _SchemaPathsPainter({
+    required this.color,
+    required this.dashed,
+    this.boxHalfWidth = 26.0,
+  });
 
   final Color color;
   final bool dashed;
-
-  static const double _boxHalfWidth = 26.0;
+  final double boxHalfWidth;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1724,15 +1784,15 @@ class _SchemaPathsPainter extends CustomPainter {
     _drawSegment(
       canvas,
       paint,
-      startX: colW * 0.5 + _boxHalfWidth,
-      endX: colW * 1.5 - _boxHalfWidth,
+      startX: colW * 0.5 + boxHalfWidth,
+      endX: colW * 1.5 - boxHalfWidth,
       y: y,
     );
     _drawSegment(
       canvas,
       paint,
-      startX: colW * 1.5 + _boxHalfWidth,
-      endX: colW * 2.5 - _boxHalfWidth,
+      startX: colW * 1.5 + boxHalfWidth,
+      endX: colW * 2.5 - boxHalfWidth,
       y: y,
     );
   }
@@ -1767,7 +1827,9 @@ class _SchemaPathsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SchemaPathsPainter oldDelegate) {
-    return oldDelegate.color != color || oldDelegate.dashed != dashed;
+    return oldDelegate.color != color ||
+        oldDelegate.dashed != dashed ||
+        oldDelegate.boxHalfWidth != boxHalfWidth;
   }
 }
 
@@ -1809,31 +1871,36 @@ class _BandwidthRow extends StatelessWidget {
     final double valueWidth = _measureMaxBandwidthWidth(context, textStyle);
     final double slotWidth = 14.0 + 5.0 + valueWidth;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        _BandwidthItem(
-          key: const ValueKey('download_bandwidth_item'),
-          direction: AxisDirection.down,
-          iconColor: p.success,
-          semanticPrefix: 'Download',
-          value: formatBandwidth(downloadBytesPerSec),
-          textStyle: textStyle,
-          slotWidth: slotWidth,
-          alignment: Alignment.centerRight,
+    return Center(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _BandwidthItem(
+              key: const ValueKey('download_bandwidth_item'),
+              direction: AxisDirection.down,
+              iconColor: p.success,
+              semanticPrefix: 'Download',
+              value: formatBandwidth(downloadBytesPerSec),
+              textStyle: textStyle,
+              slotWidth: slotWidth,
+              alignment: Alignment.centerRight,
+            ),
+            const SizedBox(width: 16),
+            _BandwidthItem(
+              key: const ValueKey('upload_bandwidth_item'),
+              direction: AxisDirection.up,
+              iconColor: p.accent,
+              semanticPrefix: 'Upload',
+              value: formatBandwidth(uploadBytesPerSec),
+              textStyle: textStyle,
+              slotWidth: slotWidth,
+              alignment: Alignment.centerLeft,
+            ),
+          ],
         ),
-        const SizedBox(width: 16),
-        _BandwidthItem(
-          key: const ValueKey('upload_bandwidth_item'),
-          direction: AxisDirection.up,
-          iconColor: p.accent,
-          semanticPrefix: 'Upload',
-          value: formatBandwidth(uploadBytesPerSec),
-          textStyle: textStyle,
-          slotWidth: slotWidth,
-          alignment: Alignment.centerLeft,
-        ),
-      ],
+      ),
     );
   }
 }

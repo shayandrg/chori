@@ -291,85 +291,93 @@ class _NavItem extends StatelessWidget {
     );
 
     final Widget content = !showScanningOverlay
-        ? Center(child: primaryRow)
-        : Stack(
-            fit: StackFit.expand,
-            clipBehavior: Clip.none,
-            children: [
-              Align(
-                alignment: const Alignment(0, -0.22),
-                child: AnimatedSwitcher(
-                  duration: animDuration,
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: 0.9, end: 1.0).animate(anim),
-                      child: child,
+        ? Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Center(
+              child: FittedBox(fit: BoxFit.scaleDown, child: primaryRow),
+            ),
+          )
+        : Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.none,
+              children: [
+                Align(
+                  alignment: const Alignment(0, -0.22),
+                  child: AnimatedSwitcher(
+                    duration: animDuration,
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.9, end: 1.0).animate(anim),
+                        child: child,
+                      ),
                     ),
-                  ),
-                  child: isScanning
-                      ? Row(
-                          key: const ValueKey('nav_scan_scanning_row'),
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            ScanningRadarIcon(
-                              size: 16,
-                              color: color,
-                              animate: isScanning,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 1.5),
-                                child: Text(
-                                  'Scanning',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  softWrap: false,
-                                  style:
-                                      (Theme.of(context).textTheme.bodyMedium ??
-                                              const TextStyle())
-                                          .copyWith(
-                                            fontSize: 13,
-                                            height: 1.0,
-                                            leadingDistribution:
-                                                TextLeadingDistribution.even,
-                                            color: color,
-                                            fontWeight: selected
-                                                ? FontWeight.w600
-                                                : FontWeight.w500,
-                                          ),
+                    child: isScanning
+                        ? FittedBox(
+                            key: const ValueKey('nav_scan_scanning_row'),
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                ScanningRadarIcon(
+                                  size: 16,
+                                  color: color,
+                                  animate: isScanning,
                                 ),
-                              ),
+                                const SizedBox(width: 6),
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 1.5),
+                                  child: Text(
+                                    'Scanning',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style:
+                                        (Theme.of(context).textTheme.bodyMedium ??
+                                                const TextStyle())
+                                            .copyWith(
+                                              fontSize: 13,
+                                              height: 1.0,
+                                              leadingDistribution:
+                                                  TextLeadingDistribution.even,
+                                              color: color,
+                                              fontWeight: selected
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                            ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        )
-                      : const SizedBox.shrink(),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                 ),
-              ),
-              AnimatedAlign(
-                duration: animDuration,
-                curve: Curves.easeOutCubic,
-                alignment: isScanning
-                    ? const Alignment(0, 0.78)
-                    : Alignment.center,
-                child: AnimatedScale(
+                AnimatedAlign(
                   duration: animDuration,
                   curve: Curves.easeOutCubic,
-                  scale: isScanning ? 0.62 : 1.0,
-                  alignment: Alignment.bottomCenter,
-                  child: AnimatedOpacity(
+                  alignment: isScanning
+                      ? const Alignment(0, 0.78)
+                      : Alignment.center,
+                  child: AnimatedScale(
                     duration: animDuration,
-                    opacity: isScanning ? 0.72 : 1.0,
-                    child: primaryRow,
+                    curve: Curves.easeOutCubic,
+                    scale: isScanning ? 0.62 : 1.0,
+                    alignment: Alignment.bottomCenter,
+                    child: AnimatedOpacity(
+                      duration: animDuration,
+                      opacity: isScanning ? 0.72 : 1.0,
+                      child: FittedBox(fit: BoxFit.scaleDown, child: primaryRow),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           );
 
     return Expanded(

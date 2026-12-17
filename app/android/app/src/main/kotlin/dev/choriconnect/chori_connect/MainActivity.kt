@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val bridgeExecutor = Executors.newSingleThreadExecutor()
+    private val vpnControlExecutor = Executors.newCachedThreadPool()
     private var pendingVpnResult: MethodChannel.Result? = null
     private var pendingRequestJson: String? = null
 
@@ -64,8 +65,21 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "disconnectVpn" -> {
-                        ChoriVpnService.stop(this)
-                        result.success(true)
+                        ChoriVpnService.cancelActiveStart()
+                        vpnControlExecutor.execute {
+                            try {
+                                ChoriVpnService.stopAndWait(applicationContext)
+                                runOnUiThread { result.success(true) }
+                            } catch (e: Throwable) {
+                                runOnUiThread {
+                                    result.error(
+                                        "VPN_ERR",
+                                        e.message ?: e.javaClass.simpleName,
+                                        null
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     "installApk" -> {
@@ -106,15 +120,20 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         bridgeExecutor.shutdown()
+        vpnControlExecutor.shutdown()
         super.onDestroy()
     }
 
     private fun startVpnServiceAndReply(reqJson: String, result: MethodChannel.Result) {
-        try {
-            val statusJson = ChoriVpnService.start(this, reqJson)
-            result.success(statusJson)
-        } catch (e: Exception) {
-            result.error("VPN_ERR", e.message, null)
+        vpnControlExecutor.execute {
+            try {
+                val statusJson = ChoriVpnService.startAndWait(applicationContext, reqJson)
+                runOnUiThread { result.success(statusJson) }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    result.error("VPN_ERR", e.message ?: e.javaClass.simpleName, null)
+                }
+            }
         }
     }
 }
