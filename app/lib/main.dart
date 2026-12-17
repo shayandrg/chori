@@ -3432,6 +3432,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return IndexedStack(
       index: _currentTab,
+      sizing: StackFit.expand,
       children: [
         // 0: Scan (Left)
         RepaintBoundary(

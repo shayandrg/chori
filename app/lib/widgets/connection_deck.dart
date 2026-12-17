@@ -333,34 +333,41 @@ class ConnectionDeck extends StatelessWidget {
             ? innerH * (layoutW / innerW)
             : innerH;
 
+        final bool isLargeTablet = maxW >= 720 && maxH >= 900;
         final double titleFontSize = isTightH
             ? 24.0
-            : (isTabletLayout ? 32.0 : 28.0);
+            : (isLargeTablet ? 34.0 : (isTabletLayout ? 32.0 : 28.0));
         final double schemaGap = isTightH
             ? 16.0
-            : (isCompactH ? 24.0 : (isTabletLayout ? 40.0 : 36.0));
+            : (isCompactH ? 24.0 : (isLargeTablet ? 44.0 : (isTabletLayout ? 40.0 : 36.0)));
         final double metricGap = isTightH ? 14.0 : (isCompactH ? 20.0 : 28.0);
         final double noticeGap = isTightH ? 10.0 : (isCompactH ? 14.0 : 20.0);
         final double dockTopGap = isTightH ? 12.0 : (isCompactH ? 16.0 : 24.0);
-        final double schemaBoxSize = isTabletLayout ? 58.0 : 52.0;
-        final double schemaIconSize = isTabletLayout ? 30.0 : 28.0;
+        final double schemaBoxSize = isLargeTablet
+            ? 64.0
+            : (isTabletLayout ? 58.0 : 52.0);
+        final double schemaIconSize = isLargeTablet
+            ? 32.0
+            : (isTabletLayout ? 30.0 : 28.0);
 
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            horizontalPadding,
-            verticalPadding,
-            horizontalPadding,
-            verticalPadding,
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.center,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: layoutW,
-                maxWidth: layoutW,
-                minHeight: layoutMinH,
-              ),
+        return SizedBox.expand(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              verticalPadding,
+              horizontalPadding,
+              verticalPadding,
+            ),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.center,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: layoutW,
+                    maxWidth: layoutW,
+                    minHeight: layoutMinH,
+                  ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -637,7 +644,9 @@ class ConnectionDeck extends StatelessWidget {
               ),
             ),
           ),
-        );
+        ),
+      ),
+    );
       },
     );
   }

@@ -7111,6 +7111,106 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'ConnectionDeck inside IndexedStack horizontally centers hero and dock on tall portrait and tablet sizes',
+    (WidgetTester tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const sampleBridge = ProxyChainItem(
+        index: 1,
+        label: 'Fragment 108',
+        hop: ConfigNode(
+          id: 'b1',
+          protocol: 'vless',
+          remark: 'PL4 - Cloudflare',
+          address: '198.51.100.1',
+          port: 443,
+          rawUri: 'vless://id@198.51.100.1:443#Bridge1',
+        ),
+        hopDelayMs: 65,
+        chainDelayMs: 140,
+        speedBytesPerSec: 2 * 1024 * 1024,
+        testedAt: 1,
+      );
+
+      for (final size in const [
+        Size(1080, 1920),
+        Size(800, 1280),
+        Size(1280, 800),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(size: size),
+            child: MaterialApp(
+              theme: ChoriTheme.build(Brightness.dark),
+              home: Scaffold(
+                extendBody: true,
+                bottomNavigationBar: ChoriGlassBottomNav(
+                  currentIndex: 1,
+                  isConnected: true,
+                  isScanning: false,
+                  onChanged: (_) {},
+                ),
+                body: IndexedStack(
+                  index: 1,
+                  sizing: StackFit.expand,
+                  children: [
+                    const SizedBox.shrink(),
+                    SafeArea(
+                      top: false,
+                      left: false,
+                      right: false,
+                      child: ConnectionDeck(
+                        status: const EngineStatus(
+                          connected: true,
+                          mode: TunnelMode.localProxy,
+                          activeChainId: 'b1',
+                          activeLabel: 'Fragment 108',
+                          downlinkBytesPerSec: 261,
+                          uplinkBytesPerSec: 0,
+                        ),
+                        progress: const ScanProgress(),
+                        selectedChain: sampleBridge,
+                        selectedMode: TunnelMode.localProxy,
+                        selectedRouteMode: RouteMode.auto,
+                        chains: const [sampleBridge],
+                        busyConnecting: false,
+                        connectError: '',
+                        onModeChanged: (_) {},
+                        onRouteModeChanged: (_) {},
+                        onToggleConnect: () {},
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: 'Failed at $size');
+        expect(
+          tester.getSize(find.byKey(const ValueKey('connect_dock'))).width,
+          closeTo(520.0, 0.5),
+          reason: 'Dock width should be 520px at $size',
+        );
+        expect(
+          tester.getCenter(find.byKey(const ValueKey('connect_dock'))).dx,
+          closeTo(size.width / 2, 1.0),
+          reason: 'Dock should be centered horizontally at $size',
+        );
+        expect(
+          tester
+              .getCenter(find.byKey(const ValueKey('connect_status_title')))
+              .dx,
+          closeTo(size.width / 2, 1.0),
+          reason: 'Hero status title should be centered horizontally at $size',
+        );
+      }
+    },
+  );
 }
 
 class _PassthroughHttpOverrides extends HttpOverrides {}
