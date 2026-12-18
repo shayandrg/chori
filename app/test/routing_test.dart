@@ -297,6 +297,11 @@ void main() {
 
     // Scroll to Geo Databases section and click Update Now
     final updateBtn = find.byKey(const ValueKey('update_geodata_button'));
+    await tester.dragUntilVisible(
+      updateBtn,
+      find.byKey(const ValueKey('routing_page_list')),
+      const Offset(0, -200),
+    );
     await tester.ensureVisible(updateBtn);
     await tester.pumpAndSettle();
     await tester.tap(updateBtn);
@@ -424,5 +429,23 @@ void main() {
     expect(restored.rules[1].id, kDefaultIranRuleId);
     expect(restored.rules[1].name, 'iran');
     expect(restored.rules[1].enabled, isFalse);
+  });
+
+  test('directDns survives a save and reload, and stays out of JSON when empty', () {
+    final cfg = RoutingConfig.defaultIranDirect().copyWith(directDns: '178.22.122.100');
+    final restored = RoutingConfig.fromJson(cfg.toJson());
+    expect(restored.directDns, '178.22.122.100');
+    expect(RoutingConfig.defaultIranDirect().toJson().containsKey('directDns'), isFalse);
+    expect(RoutingConfig.fromJson(const {}).directDns, '');
+  });
+
+  test('isValidDirectDns accepts empty, off and IP addresses only', () {
+    expect(isValidDirectDns(''), isTrue);
+    expect(isValidDirectDns(' off '), isTrue);
+    expect(isValidDirectDns('System'), isTrue);
+    expect(isValidDirectDns('192.168.1.1'), isTrue);
+    expect(isValidDirectDns('2001:4860:4860::8888'), isTrue);
+    expect(isValidDirectDns('dns.example.com'), isFalse);
+    expect(isValidDirectDns('1.2.3'), isFalse);
   });
 }

@@ -220,6 +220,10 @@ type RoutingConfig struct {
 	DomainStrategy string        `json:"domainStrategy"` // "IPIfNonMatch", "IPOnDemand", "AsIs"
 	FinalAction    RoutingAction `json:"finalAction"`    // "proxy" or "direct"
 	Rules          []RoutingRule `json:"rules"`
+	// DirectDNS resolves the domains of direct rules without the tunnel.
+	// Empty or "system" uses the OS resolver, an IP uses that server, and
+	// "off" sends those lookups through the tunnel too.
+	DirectDNS string `json:"directDns,omitempty"`
 }
 
 // GeoSourceOption describes a selectable geoip/geosite database provider.

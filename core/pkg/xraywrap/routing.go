@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/url"
 	"path/filepath"
 	"runtime"
@@ -126,6 +127,55 @@ func capitalizeFirst(s string) string {
 	r := []rune(s)
 	r[0] = unicode.ToUpper(r[0])
 	return string(r)
+}
+
+const directDNSTag = "dns-direct"
+
+// directDNSSystem marks "use the operating system's resolver" for direct-rule domains.
+const directDNSSystem = "system"
+
+// directSystemDNS picks the DNS servers that stand for "the system's resolver"
+// in a given mode; see systemDirectDNS in the per-platform files.
+var directSystemDNS = systemDirectDNS
+
+// ResolveDirectDNS returns the resolver for direct-rule domains: directDNSSystem
+// (the default), an IP address the user chose, or "" when turned off or invalid.
+func ResolveDirectDNS(cfg *model.RoutingConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	s := strings.TrimSpace(cfg.DirectDNS)
+	if s == "" || strings.EqualFold(s, directDNSSystem) {
+		return directDNSSystem
+	}
+	ip := net.ParseIP(s)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+		return ""
+	}
+	return ip.String()
+}
+
+// DirectRuleDNSDomains lists the domains of enabled direct rules, in the form
+// Xray's DNS module accepts. Process-scoped rules are left out: their domains
+// are only direct for those processes.
+func DirectRuleDNSDomains(cfg *model.RoutingConfig, checker GeoCodeChecker) []string {
+	if cfg == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, r := range cfg.Rules {
+		if !r.Enabled || sanitizeAction(r.Action) != "direct" || len(r.Processes) > 0 {
+			continue
+		}
+		for _, d := range filterDomainsForGeo(r.Domains, checker) {
+			if _, ok := seen[d]; !ok {
+				seen[d] = struct{}{}
+				out = append(out, d)
+			}
+		}
+	}
+	return out
 }
 
 func sanitizeAction(a model.RoutingAction) string {
@@ -254,6 +304,13 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 			"inboundTag":  []string{"tun-in", "mixed-in"},
 			"port":        "53",
 			"outboundTag": "dns-out",
+		},
+		// Lookups for direct-rule domains leave without the tunnel, so a stalled
+		// tunnel cannot slow down sites that are routed direct.
+		map[string]interface{}{
+			"type":        "field",
+			"inboundTag":  []string{directDNSTag},
+			"outboundTag": "direct",
 		},
 		// Route all Xray DNS module queries strictly through the proxy chain tunnel
 		map[string]interface{}{

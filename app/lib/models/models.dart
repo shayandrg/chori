@@ -969,12 +969,18 @@ class RoutingConfig {
     this.domainStrategy = 'IPIfNonMatch',
     this.finalAction = RoutingAction.proxy,
     this.rules = const [],
+    this.directDns = '',
   });
 
   final String presetId;
   final String domainStrategy;
   final RoutingAction finalAction;
   final List<RoutingRule> rules;
+
+  /// Resolver for the domains of direct rules, reached without the tunnel.
+  /// Empty uses the system's DNS, an IP uses that server, and 'off' sends
+  /// those lookups through the tunnel.
+  final String directDns;
 
   RoutingPreset get preset => RoutingPreset.fromId(presetId);
 
@@ -1012,12 +1018,14 @@ class RoutingConfig {
     String? domainStrategy,
     RoutingAction? finalAction,
     List<RoutingRule>? rules,
+    String? directDns,
   }) {
     return RoutingConfig(
       presetId: presetId ?? this.presetId,
       domainStrategy: domainStrategy ?? this.domainStrategy,
       finalAction: finalAction ?? this.finalAction,
       rules: rules ?? this.rules,
+      directDns: directDns ?? this.directDns,
     );
   }
 
@@ -1049,6 +1057,7 @@ class RoutingConfig {
           ? RoutingAction.proxy
           : finalRaw,
       rules: parsedRules,
+      directDns: ((json['directDns'] as String?) ?? '').trim(),
     );
   }
 
@@ -1104,7 +1113,16 @@ class RoutingConfig {
     'domainStrategy': domainStrategy,
     'finalAction': finalAction == RoutingAction.direct ? 'direct' : 'proxy',
     'rules': rules.map((r) => r.toJson()).toList(),
+    if (directDns.isNotEmpty) 'directDns': directDns,
   };
+}
+
+/// Whether [value] is acceptable for [RoutingConfig.directDns]: empty,
+/// 'system', 'off', or an IP address.
+bool isValidDirectDns(String value) {
+  final v = value.trim().toLowerCase();
+  if (v.isEmpty || v == 'system' || v == 'off') return true;
+  return InternetAddress.tryParse(v) != null;
 }
 
 class GeoSourceOption {

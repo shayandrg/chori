@@ -476,10 +476,7 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 			"tag":           "dns-module",
 			"hosts":         hosts,
 			"queryStrategy": "UseIPv4",
-			"servers": []interface{}{
-				dnsServer,
-				"8.8.8.8",
-			},
+			"servers":       buildDNSServers(dnsServer, req.Routing, req.Mode, geoChecker),
 		},
 		"inbounds": inbounds,
 		"outbounds": []interface{}{
@@ -505,6 +502,43 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 	}
 
 	return json.Marshal(cfg)
+}
+
+// buildDNSServers puts direct resolvers first for direct-rule domains. If they
+// fail, Xray falls back to the tunnel servers; other domains never use them.
+func buildDNSServers(tunnelDNS string, routing *model.RoutingConfig, mode model.TunnelMode, geoChecker GeoCodeChecker) []interface{} {
+	servers := []interface{}{tunnelDNS, "8.8.8.8"}
+	domains := DirectRuleDNSDomains(routing, geoChecker)
+	if len(domains) == 0 {
+		return servers
+	}
+	var addrs []string
+	switch choice := ResolveDirectDNS(routing); choice {
+	case "":
+		return servers
+	case directDNSSystem:
+		addrs = directSystemDNS(mode)
+	default:
+		addrs = []string{choice}
+	}
+	if len(addrs) == 0 {
+		return servers
+	}
+	direct := make([]interface{}, 0, len(addrs)+len(servers))
+	for _, addr := range addrs {
+		entry := map[string]interface{}{
+			"address":      addr,
+			"domains":      domains,
+			"skipFallback": true,
+			"tag":          directDNSTag,
+			"timeoutMs":    2000,
+		}
+		if addr != "localhost" {
+			entry["port"] = 53
+		}
+		direct = append(direct, entry)
+	}
+	return append(direct, servers...)
 }
 
 // BuildKillSwitchConfigJSON generates a fail-closed blackhole Xray config that keeps the

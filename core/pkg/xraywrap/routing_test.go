@@ -130,3 +130,131 @@ func TestProcessRulesOnlyApplyInVPNModeAndNormalizeCasing(t *testing.T) {
 		t.Fatalf("xray core.LoadConfig failed for TUN process rules: %v", err)
 	}
 }
+
+func TestDirectRuleDomainsResolveThroughDirectDNS(t *testing.T) {
+	geoMgr := geodata.NewManager(t.TempDir(), nil)
+	geoMgr.ConfigureXrayAssetEnv()
+
+	mainNode, _, ok := parser.ParseURI(model.TestCloudflareURI)
+	if !ok {
+		t.Fatal("failed to parse MainConfigURI")
+	}
+	hopNode, _, ok := parser.ParseURI("vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=tls&type=ws#Hop1")
+	if !ok {
+		t.Fatal("failed to parse hop URI")
+	}
+	build := func(routing model.RoutingConfig) map[string]interface{} {
+		t.Helper()
+		cfgBytes, err := BuildRuntimeConfigJSONWithGeo(model.ConnectRequest{
+			ChainID:   "chain-iran",
+			Hop:       hopNode,
+			Mode:      model.ModeLocalProxy,
+			HttpPort:  2020,
+			DNSServer: "1.1.1.1",
+			Routing:   &routing,
+		}, mainNode, "198.51.100.10", 0, "", geoMgr)
+		if err != nil {
+			t.Fatalf("BuildRuntimeConfigJSONWithGeo failed: %v", err)
+		}
+		if _, err := core.LoadConfig("json", strings.NewReader(string(cfgBytes))); err != nil {
+			t.Fatalf("xray core.LoadConfig failed: %v", err)
+		}
+		var parsed map[string]interface{}
+		if err := json.Unmarshal(cfgBytes, &parsed); err != nil {
+			t.Fatalf("unmarshal config failed: %v", err)
+		}
+		return parsed
+	}
+
+	parsed := build(DefaultIranDirectRoutingConfig())
+	servers := parsed["dns"].(map[string]interface{})["servers"].([]interface{})
+	if len(servers) != 3 {
+		t.Fatalf("expected direct server plus two tunnel servers, got %v", servers)
+	}
+	direct, ok := servers[0].(map[string]interface{})
+	if !ok || direct["address"] != "localhost" || direct["tag"] != directDNSTag || direct["skipFallback"] != true {
+		t.Fatalf("expected the OS resolver for direct domains in proxy mode, got %v", servers[0])
+	}
+	if doms := direct["domains"].([]interface{}); len(doms) != 1 || doms[0] != "geosite:ir" {
+		t.Fatalf("expected only geosite:ir on the direct DNS server, got %v", doms)
+	}
+	if servers[1] != "1.1.1.1" || servers[2] != "8.8.8.8" {
+		t.Fatalf("tunnel DNS servers changed: %v", servers[1:])
+	}
+	rules := parsed["routing"].(map[string]interface{})["rules"].([]interface{})
+	directIdx, moduleIdx := -1, -1
+	for i, r := range rules {
+		m := r.(map[string]interface{})
+		tags, _ := m["inboundTag"].([]interface{})
+		if len(tags) == 1 && tags[0] == directDNSTag && m["outboundTag"] == "direct" {
+			directIdx = i
+		}
+		if len(tags) == 1 && tags[0] == "dns-module" && m["outboundTag"] == "proxy" {
+			moduleIdx = i
+		}
+	}
+	if directIdx < 0 || moduleIdx < 0 {
+		t.Fatalf("missing DNS routing rules: %v", rules)
+	}
+
+	off := DefaultIranDirectRoutingConfig()
+	off.DirectDNS = "off"
+	servers = build(off)["dns"].(map[string]interface{})["servers"].([]interface{})
+	if len(servers) != 2 {
+		t.Fatalf("expected tunnel servers only when direct DNS is off, got %v", servers)
+	}
+
+	custom := DefaultIranDirectRoutingConfig()
+	custom.DirectDNS = "178.22.122.100"
+	servers = build(custom)["dns"].(map[string]interface{})["servers"].([]interface{})
+	if d := servers[0].(map[string]interface{}); d["address"] != "178.22.122.100" || d["port"] != float64(53) {
+		t.Fatalf("expected the chosen server for direct domains, got %v", servers[0])
+	}
+}
+
+func TestDirectDNSInVPNModeUsesPhysicalNetworkServers(t *testing.T) {
+	orig := directSystemDNS
+	t.Cleanup(func() { directSystemDNS = orig })
+	routing := DefaultIranDirectRoutingConfig()
+
+	directSystemDNS = func(model.TunnelMode) []string { return []string{"192.168.1.1", "10.0.0.1"} }
+	servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil)
+	if len(servers) != 4 {
+		t.Fatalf("expected one direct entry per system server plus tunnel servers, got %v", servers)
+	}
+	for i, want := range []string{"192.168.1.1", "10.0.0.1"} {
+		d := servers[i].(map[string]interface{})
+		if d["address"] != want || d["tag"] != directDNSTag || d["port"] != 53 {
+			t.Fatalf("server %d: expected %s on the direct tag, got %v", i, want, d)
+		}
+	}
+
+	directSystemDNS = func(model.TunnelMode) []string { return nil }
+	if servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil); len(servers) != 2 {
+		t.Fatalf("expected tunnel servers only when no system DNS is known, got %v", servers)
+	}
+}
+
+func TestSystemDirectDNSUsesOSResolverOutsideVPN(t *testing.T) {
+	for _, mode := range []model.TunnelMode{model.ModeLocalProxy, model.ModeSystemProxy} {
+		if got := systemDirectDNS(mode); len(got) != 1 || got[0] != "localhost" {
+			t.Fatalf("%s: expected the OS resolver, got %v", mode, got)
+		}
+	}
+}
+
+func TestParseResolvConfServersSkipsLoopbackStubs(t *testing.T) {
+	conf := []byte(`# managed by systemd-resolved
+nameserver 127.0.0.53
+nameserver 127.0.1.1
+nameserver 192.168.1.1
+nameserver fe80::1%eth0
+nameserver 2001:4860:4860::8888
+options edns0 trust-ad
+search lan
+`)
+	got := parseResolvConfServers(conf)
+	if len(got) != 2 || got[0] != "192.168.1.1" || got[1] != "2001:4860:4860::8888" {
+		t.Fatalf("unexpected servers: %v", got)
+	}
+}

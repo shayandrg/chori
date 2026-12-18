@@ -7,7 +7,7 @@ import (
 	xraylog "github.com/xtls/xray-core/common/log"
 )
 
-const maxCapturedLogs = 100
+const maxCapturedLogs = 1000
 
 // LogEntry holds a single captured Xray runtime diagnostic message.
 type LogEntry struct {

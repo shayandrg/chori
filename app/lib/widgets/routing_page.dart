@@ -49,6 +49,9 @@ class _RoutingPageState extends State<RoutingPage> {
   late RoutingConfig _routing;
   late GeoDataConfig _geoCfg;
   late final TextEditingController _customGeoUrlCtrl;
+  late final TextEditingController _directDnsCtrl;
+  final FocusNode _directDnsFocus = FocusNode();
+  bool _directDnsInvalid = false;
   bool _updatingGeo = false;
   double _headerHeight = 84;
 
@@ -58,6 +61,10 @@ class _RoutingPageState extends State<RoutingPage> {
     _routing = widget.routing;
     _geoCfg = widget.geoDataConfig;
     _customGeoUrlCtrl = TextEditingController(text: _geoCfg.customUrl);
+    _directDnsCtrl = TextEditingController(text: _routing.directDns);
+    _directDnsFocus.addListener(() {
+      if (!_directDnsFocus.hasFocus) _commitDirectDns();
+    });
   }
 
   @override
@@ -65,6 +72,10 @@ class _RoutingPageState extends State<RoutingPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.routing != widget.routing) {
       _routing = widget.routing;
+      if (!_directDnsFocus.hasFocus &&
+          _directDnsCtrl.text != _routing.directDns) {
+        _directDnsCtrl.text = _routing.directDns;
+      }
     }
     if (oldWidget.geoDataConfig != widget.geoDataConfig) {
       _geoCfg = widget.geoDataConfig;
@@ -77,12 +88,27 @@ class _RoutingPageState extends State<RoutingPage> {
   @override
   void dispose() {
     _customGeoUrlCtrl.dispose();
+    _directDnsCtrl.dispose();
+    _directDnsFocus.dispose();
     super.dispose();
   }
 
   void _commitRouting(RoutingConfig next) {
     setState(() => _routing = next);
     widget.onRoutingChanged(next);
+  }
+
+  // Saved on Enter or when the field loses focus, not per keystroke: every
+  // routing change reconnects the tunnel.
+  void _commitDirectDns() {
+    final v = _directDnsCtrl.text.trim();
+    if (!isValidDirectDns(v)) {
+      setState(() => _directDnsInvalid = true);
+      return;
+    }
+    if (_directDnsInvalid) setState(() => _directDnsInvalid = false);
+    if (v == _routing.directDns) return;
+    _commitRouting(_routing.copyWith(directDns: v));
   }
 
   void _resetToDefault() {
@@ -377,6 +403,7 @@ class _RoutingPageState extends State<RoutingPage> {
             children: [
               Positioned.fill(
                 child: ListView(
+                  key: const ValueKey('routing_page_list'),
                   padding: EdgeInsets.fromLTRB(
                     hPad,
                     headerSpace,
@@ -652,6 +679,56 @@ class _RoutingPageState extends State<RoutingPage> {
                                       ),
                                     ],
                                   ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: glassFillEdge(context),
+                          ),
+                          const SizedBox(height: 12),
+                          _ResponsiveSettingRow(
+                            leading: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'DNS for direct rules',
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: p.ink,
+                                  ),
+                                ),
+                                Text(
+                                  _directDnsInvalid
+                                      ? 'Enter an IP address, or leave empty for system DNS'
+                                      : 'Looks up direct sites without the tunnel. Empty uses your system DNS; off uses the tunnel DNS.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: _directDnsInvalid
+                                        ? Theme.of(context).colorScheme.error
+                                        : p.subtleInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            trailing: SizedBox(
+                              width: 170,
+                              child: GlassInputTheme(
+                                child: TextField(
+                                  key: const ValueKey('direct_dns_field'),
+                                  controller: _directDnsCtrl,
+                                  focusNode: _directDnsFocus,
+                                  style: choriMono(textTheme.bodySmall),
+                                  textInputAction: TextInputAction.done,
+                                  decoration: const InputDecoration(
+                                    labelText: 'DNS for direct rules',
+                                    floatingLabelBehavior:
+                                        FloatingLabelBehavior.never,
+                                    hintText: 'System DNS',
+                                    isDense: true,
+                                  ),
+                                  onSubmitted: (_) => _commitDirectDns(),
                                 ),
                               ),
                             ),

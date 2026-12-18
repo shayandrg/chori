@@ -27,6 +27,7 @@ func main() {
 		})
 	}
 	defer safeClose()
+	dumpOnDisconnect(eng)
 
 	srv, err := server.Start(eng, *addr)
 	if err != nil {

@@ -55,6 +55,18 @@ func diagReconnect(eng *engine.Engine, dir string) {
 	f.Write(b)
 }
 
+// dumpOnDisconnect records the tunnel's state right before a user disconnect,
+// so a stall "fixed" by Disconnect/Connect leaves evidence of the stalled instance.
+func dumpOnDisconnect(eng *engine.Engine) {
+	if dir := diagDir(); dir != "" {
+		eng.SetPreDisconnectHook(func() {
+			if eng.Status().Connected {
+				writeDiagDump(eng, dir, "disconnect")
+			}
+		})
+	}
+}
+
 // dumpOnQuit records the engine's state right before shutdown, so a stall the
 // user "fixes" by quitting still leaves evidence behind.
 func dumpOnQuit(eng *engine.Engine) {
@@ -71,7 +83,7 @@ func diagDir() string {
 	return filepath.Join(base, "chori", "diag")
 }
 
-const maxDiagDumps = 8
+const maxDiagDumps = 12
 
 func pruneDiagDumps(dir string) {
 	matches, _ := filepath.Glob(filepath.Join(dir, "*-[0-9]*-[0-9]*.txt"))

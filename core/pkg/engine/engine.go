@@ -33,6 +33,7 @@ type Engine struct {
 	connectMu       sync.Mutex
 	lastReqMu       sync.Mutex
 	lastReq         *model.ConnectRequest
+	preDisconnect   func()
 	mu              sync.Mutex
 	scanner         *xraywrap.Scanner
 	cdnScanner      *xraywrap.CdnScanner
@@ -328,7 +329,7 @@ func (e *Engine) ReconnectLast() (model.EngineStatus, error) {
 	if !ok {
 		return e.Status(), fmt.Errorf("no previous connect request")
 	}
-	e.Disconnect()
+	e.disconnect()
 	return e.Connect(req)
 }
 
@@ -1125,7 +1126,20 @@ func (e *Engine) clearSystemProxyForPortLocked(proxyPort int) {
 	}
 }
 
+// SetPreDisconnectHook registers f to run at the start of every user-requested
+// Disconnect, before the tunnel is torn down. It must be set before serving.
+func (e *Engine) SetPreDisconnectHook(f func()) {
+	e.preDisconnect = f
+}
+
 func (e *Engine) Disconnect() model.EngineStatus {
+	if e.preDisconnect != nil {
+		e.preDisconnect()
+	}
+	return e.disconnect()
+}
+
+func (e *Engine) disconnect() model.EngineStatus {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	e.mu.Lock()
