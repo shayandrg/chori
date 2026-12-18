@@ -78,8 +78,8 @@ class _GlassLook {
     tintTop: Color(0x1CFFFFFF), // 11%
     tintBottom: Color(0x0DFFFFFF), // 5%
     edge: Color(0x1AFFFFFF),
-    rimBright: Color(0x8CFFFFFF),
-    rimSoft: Color(0x38FFFFFF),
+    rimBright: Color(0x46FFFFFF),
+    rimSoft: Color(0x1CFFFFFF),
     fill: Color(0x12FFFFFF), // 7%
     fillEdge: Color(0x0FFFFFFF),
     sheenTop: Color(0x17FFFFFF), // 9%
@@ -97,8 +97,8 @@ class _GlassLook {
     tintTop: Color(0x9EFFFFFF),
     tintBottom: Color(0x73FFFFFF),
     edge: Color(0x14000000),
-    rimBright: Color(0xF2FFFFFF),
-    rimSoft: Color(0x80FFFFFF),
+    rimBright: Color(0x79FFFFFF),
+    rimSoft: Color(0x40FFFFFF),
     fill: Color(0x0A000000),
     fillEdge: Color(0x0F000000),
     sheenTop: Color(0x66FFFFFF),
@@ -799,7 +799,7 @@ class RouteSectionLabel extends StatelessWidget {
         padding: padding ?? const EdgeInsets.fromLTRB(8, 16, 8, 6),
         child: Row(
           children: [
-            Flexible(
+            Expanded(
               child: Text(
                 text,
                 maxLines: 1,

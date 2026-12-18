@@ -51,9 +51,11 @@ void main() {
   float facing = dot(n, vec2(-0.5547, -0.8321));
   float lit = max(facing, 0.0);
   float echo = max(-facing, 0.0);
-  float rim = smoothstep(-2.4, -0.6, d);
   col *= 1.0 - slope * echo * 0.16;
-  col += (rim * (lit * lit * 0.62 + echo * echo * 0.34 + 0.09) + slope * lit * 0.07) * uLight;
+  float rim = smoothstep(-2.4, -0.6, d);
+  // Keep the strongest reflections on the curves and the sides nearly clear.
+  float reflection = lit * lit * 0.28 + echo * echo * 0.15 + 0.02;
+  col += (rim * reflection + slope * lit * 0.07) * uLight;
 
   // Premultiplied, so a menu that is still fading in does not flash black.
   fragColor = vec4(clamp(col, vec3(0.0), vec3(alpha)), alpha);
