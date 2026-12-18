@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -60,8 +61,19 @@ func diagReconnect(eng *engine.Engine, dir string) {
 func dumpOnDisconnect(eng *engine.Engine) {
 	if dir := diagDir(); dir != "" {
 		eng.SetPreDisconnectHook(func() {
-			if eng.Status().Connected {
+			if !eng.Status().Connected {
+				return
+			}
+			// The stacks are captured first, so even a slow dump records the
+			// stalled tunnel; Disconnect itself waits at most a second.
+			done := make(chan struct{})
+			go func() {
 				writeDiagDump(eng, dir, "disconnect")
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
 			}
 		})
 	}
@@ -106,14 +118,18 @@ func writeDiagDump(eng *engine.Engine, dir, kind string) {
 	}
 	defer pruneDiagDumps(dir)
 	name := fmt.Sprintf("%s-%d-%s.txt", kind, os.Getpid(), time.Now().Format("20060102-150405"))
+
+	var stacks bytes.Buffer
+	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)
+
 	f, err := os.Create(filepath.Join(dir, name))
 	if err != nil {
 		return
 	}
 	defer f.Close()
 
-	// Status takes the engine lock; a stuck lock is itself a finding, so time
-	// out instead of blocking the goroutine dump.
+	// Status takes the engine lock and the logs can be large; on a starved CPU
+	// either can be slow, so time out instead of holding up the dump.
 	header := make(chan string, 1)
 	go func() {
 		st, _ := json.MarshalIndent(eng.Status(), "", "  ")
@@ -124,9 +140,9 @@ func writeDiagDump(eng *engine.Engine, dir, kind string) {
 	case h := <-header:
 		fmt.Fprint(f, h)
 	case <-time.After(3 * time.Second):
-		fmt.Fprint(f, "== status ==\nTIMED OUT after 3s (engine lock held)\n\n")
+		fmt.Fprint(f, "== status ==\nTIMED OUT after 3s (engine lock held or CPU starved)\n\n")
 	}
 
 	fmt.Fprintf(f, "== goroutines ==\n")
-	_ = pprof.Lookup("goroutine").WriteTo(f, 2)
+	_, _ = stacks.WriteTo(f)
 }

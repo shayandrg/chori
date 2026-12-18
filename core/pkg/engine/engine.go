@@ -947,6 +947,7 @@ type trackedDispatch struct {
 // all in-flight streams and pooled tunnels routed through the previous bridge.
 type closingOutboundHandler struct {
 	inner  outbound.Handler
+	gate   *dialGate
 	mu     sync.Mutex
 	closed bool
 	seq    uint64
@@ -1017,7 +1018,21 @@ func (h *closingOutboundHandler) Dispatch(ctx context.Context, link *transport.L
 		h.mu.Unlock()
 	}()
 
+	if h.gate != nil {
+		h.gate.dispatch(connCtx, link, h.inner.Dispatch)
+		return
+	}
 	h.inner.Dispatch(connCtx, link)
+}
+
+// newGatedOutboundHandler is newClosingOutboundHandler with the setup limit
+// for the "proxy" outbound, the one that opens a handshake per connection.
+func newGatedOutboundHandler(tag string, inner outbound.Handler) *closingOutboundHandler {
+	h := newClosingOutboundHandler(inner)
+	if tag == "proxy" {
+		h.gate = newDialGate()
+	}
+	return h
 }
 
 func (h *closingOutboundHandler) SenderSettings() *serial.TypedMessage {
@@ -1046,7 +1061,7 @@ func wrapInstalledOutbounds(inst *core.Instance, ohm outbound.Manager, tags ...s
 		}
 		_ = ohm.RemoveHandler(context.Background(), tag)
 		isolated := xraywrap.WrapIsolatedTunnelOutbound(inst, h)
-		_ = ohm.AddHandler(context.Background(), newSwappableOutboundHandler(tag, newClosingOutboundHandler(isolated)))
+		_ = ohm.AddHandler(context.Background(), newSwappableOutboundHandler(tag, newGatedOutboundHandler(tag, isolated)))
 	}
 }
 
@@ -1071,7 +1086,7 @@ func buildWrappedOutbound(inst *core.Instance, detour *conf.OutboundDetourConfig
 	if err != nil {
 		return nil, err
 	}
-	return newClosingOutboundHandler(xraywrap.WrapIsolatedTunnelOutbound(inst, h)), nil
+	return newGatedOutboundHandler(detour.Tag, xraywrap.WrapIsolatedTunnelOutbound(inst, h)), nil
 }
 
 func (e *Engine) IsPortAvailable(port int, allowLan bool) bool {
