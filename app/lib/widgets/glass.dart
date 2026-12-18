@@ -799,7 +799,7 @@ class RouteSectionLabel extends StatelessWidget {
         padding: padding ?? const EdgeInsets.fromLTRB(8, 16, 8, 6),
         child: Row(
           children: [
-            Expanded(
+            Flexible(
               child: Text(
                 text,
                 maxLines: 1,
