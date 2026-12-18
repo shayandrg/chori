@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -98,10 +99,11 @@ void main() {
       expect(find.text('Local HTTP/SOCKS5 on :2020'), findsNothing);
       expect(find.byTooltip('Show menu'), findsNothing);
       expect(find.textContaining('ms'), findsNothing);
-      final routeModeMenu = tester.widget<PopupMenuButton<Object>>(
+      expect(
         find.byKey(const ValueKey('route_mode_dropdown')),
+        findsOneWidget,
       );
-      expect(routeModeMenu.tooltip, '');
+      expect(find.byTooltip('Show menu'), findsNothing);
       final tunnelMenu = tester.widget<PopupMenuButton<Object>>(
         find.byKey(const ValueKey('tunnel_mode_dropdown')),
       );
@@ -228,10 +230,15 @@ void main() {
       await tester.pump();
       expect(find.text('Custom'), findsOneWidget);
 
-      // Mode picker lists the three modes by their plain names and switches
+      // Mode picker lists the three modes with their descriptions and switches
       await tester.tap(find.byKey(const ValueKey('tunnel_mode_dropdown')));
       await tester.pumpAndSettle();
       expect(find.text('System proxy'), findsOneWidget);
+      expect(find.text(TunnelMode.localProxy.subtitle), findsOneWidget);
+      expect(find.text(TunnelMode.systemProxy.subtitle), findsOneWidget);
+      expect(find.text(TunnelMode.tun.subtitle), findsOneWidget);
+      expect(find.text('127.0.0.1 · 0.0.0.0'), findsOneWidget);
+      expect(find.text('Tunnel everything'), findsOneWidget);
       await tester.tap(find.text('System proxy').last);
       await tester.pumpAndSettle();
       expect(mode, TunnelMode.systemProxy);
@@ -311,7 +318,7 @@ void main() {
 
       expect(find.byType(TextField), findsNothing);
       expect(find.text('Routes'), findsOneWidget);
-      expect(find.text('2 working'), findsOneWidget);
+      expect(find.text('2 working'), findsNothing);
       expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
       expect(find.byKey(const ValueKey('routes_more_menu')), findsOneWidget);
       for (final f in ['all', 'fragment', 'cdn', 'bridge']) {
@@ -1027,7 +1034,7 @@ void main() {
         // Switch to Routes tab: one list with both bridges, the active one marked In use
         await tester.tap(find.byKey(const ValueKey('nav_scan')));
         await tester.pumpAndSettle();
-        expect(find.text('2 working'), findsOneWidget);
+        expect(find.text('2 working'), findsNothing);
         expect(find.text('Bridge 1'), findsOneWidget);
         expect(find.text('Bridge 2  In use'), findsOneWidget);
 
@@ -2230,7 +2237,7 @@ void main() {
       expect(find.text('Pinned'), findsOneWidget);
       expect(find.text('Bridge 2'), findsOneWidget);
       expect(find.text('Bridge 1'), findsNothing);
-      expect(find.text('0 working'), findsOneWidget);
+      expect(find.text('0 working'), findsNothing);
     },
   );
 
@@ -2491,7 +2498,7 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
         );
         await tester.pump();
-        expect(find.text('0 working'), findsOneWidget);
+        expect(find.text('0 working'), findsNothing);
         expect(find.text('Pinned'), findsOneWidget);
         expect(find.text('Bridge 2'), findsOneWidget);
         expect(find.text('Bridge 1'), findsNothing);
@@ -2904,9 +2911,10 @@ void main() {
         ),
       );
 
-      // Direct internet speed sits in the header line; the running scan shows
-      // one status line with a count and a progress bar
-      expect(find.text('0 working · direct 3.50 MB/s'), findsOneWidget);
+      // Direct internet speed sits in the header line without n working;
+      // the running scan shows one status line with a count and a progress bar
+      expect(find.text('Direct 3.50 MB/s'), findsOneWidget);
+      expect(find.textContaining('working'), findsNothing);
       expect(find.byKey(const ValueKey('routes_scan_status')), findsOneWidget);
       expect(find.text('Scanning bridges · 0 of 42'), findsOneWidget);
       expect(
@@ -3251,6 +3259,7 @@ void main() {
 
       RouteMode routeMode = RouteMode.auto;
       ProxyChainItem selectedCdn = cdn1;
+      ProxyChainItem selectedBridge = bridge1;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -3265,7 +3274,7 @@ void main() {
                     isElevated: true,
                   ),
                   progress: const ScanProgress(),
-                  selectedChain: bridge1,
+                  selectedChain: selectedBridge,
                   selectedCdn: selectedCdn,
                   selectedMode: TunnelMode.localProxy,
                   selectedRouteMode: routeMode,
@@ -3277,7 +3286,14 @@ void main() {
                   onModeChanged: (_) {},
                   onRouteModeChanged: (rm) => setState(() => routeMode = rm),
                   onToggleConnect: () {},
-                  onSelectCdn: (c) => setState(() => selectedCdn = c),
+                  onSelectCdn: (c) => setState(() {
+                    selectedCdn = c;
+                    routeMode = RouteMode.cdn;
+                  }),
+                  onSelectChain: (b) => setState(() {
+                    selectedBridge = b;
+                    routeMode = RouteMode.bridge;
+                  }),
                 );
               },
             ),
@@ -3301,26 +3317,29 @@ void main() {
       expect(find.text('Cloudflare'), findsOneWidget);
       expect(find.byKey(const ValueKey('cdn_cloud_icon')), findsOneWidget);
 
-      // Switch Connection Mode to CDN, then pick www.gnome.org from route dropdown
+      // Tapping CDN opens CDNs Page 2 without switching routeMode; tapping www.gnome.org selects CDN + switches mode
       await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
       await tester.pumpAndSettle();
       expect(find.text('CDN'), findsOneWidget);
       expect(find.text('Bridge'), findsOneWidget);
       await tester.tap(find.text('CDN').last);
       await tester.pumpAndSettle();
+      expect(routeMode, RouteMode.auto);
+      expect(find.text('CDNs'), findsOneWidget);
+      await tester.tap(find.text('www.gnome.org').last);
+      await tester.pumpAndSettle();
       expect(routeMode, RouteMode.cdn);
-
-      await tester.tap(find.byKey(const ValueKey('bridge_route_dropdown')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.textContaining('www.gnome.org').last);
-      await tester.pumpAndSettle();
       expect(find.text('www.gnome.org'), findsOneWidget);
       expect(find.text('Fastly'), findsOneWidget);
 
-      // Switch Connection Mode to Bridge -> shows Bridge 1 and PL4 - Cloudflare
+      // Tapping Bridge opens Bridges Page 2 without switching routeMode; tapping Bridge 1 selects Bridge + switches mode
       await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Bridge').last);
+      await tester.pumpAndSettle();
+      expect(routeMode, RouteMode.cdn);
+      expect(find.text('Bridges'), findsOneWidget);
+      await tester.tap(find.text('Bridge 1').last);
       await tester.pumpAndSettle();
       expect(routeMode, RouteMode.bridge);
       expect(find.text('Bridge 1'), findsOneWidget);
@@ -3631,10 +3650,14 @@ void main() {
         expect(find.text('cdn1.test'), findsOneWidget);
         expect(find.text('Cloudflare'), findsOneWidget);
 
-        // Verify Connection Mode can switch to Fragment and shows Fragment 101 (fastest fragment mode)
+        // Verify Fragment card opens Fragments Page 2 without hot-swapping, then picking Fragment 101 switches VPN
         await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Fragment').last);
+        await tester.pumpAndSettle();
+        expect(connectPayload?['chainId'], 'cdn-cf-cdn1.test');
+        await tester.tap(find.text('Fragment 101').last);
+        await tester.pumpAndSettle();
         for (int i = 0; i < 20; i++) {
           await tester.pump(const Duration(milliseconds: 20));
           await tester.runAsync(
@@ -3662,7 +3685,8 @@ void main() {
           await tester.pump();
           if (find.text('Fragment 101  In use').evaluate().isNotEmpty) break;
         }
-        expect(find.text('4 working · direct 5.00 MB/s'), findsOneWidget);
+        expect(find.text('Direct 5.00 MB/s'), findsOneWidget);
+        expect(find.textContaining('working'), findsNothing);
         expect(find.text('Fragment 101  In use'), findsOneWidget);
         expect(find.text('Fragment 100'), findsOneWidget);
         expect(find.text('Cloudflare 1'), findsOneWidget);
@@ -4433,6 +4457,8 @@ void main() {
                   connectError: '',
                   onModeChanged: (_) {},
                   onRouteModeChanged: (m) => setState(() => routeMode = m),
+                  onSelectFragment: (_) =>
+                      setState(() => routeMode = RouteMode.fragment),
                   onToggleConnect: () {},
                   onGoToScan: () => scanTapCount++,
                   onGoToSettings: () => settingsTapCount++,
@@ -4464,16 +4490,23 @@ void main() {
       await tester.pump();
       expect(scanTapCount, 0);
 
-      // Route menu is a glass panel and marks Auto as Recommended in quiet
-      // grey, never green (green means connected)
+      // Route menu is a glass panel using GlassMenuRow, marks Auto bold with
+      // green Recommended and verified badge
       await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
       await tester.pumpAndSettle();
-      expect(find.byType(GlassMenu<Object>), findsOneWidget);
+      expect(find.byKey(const ValueKey('route_mode_menu')), findsOneWidget);
       expect(find.text('Recommended'), findsOneWidget);
       final recText = tester.widget<Text>(find.text('Recommended'));
-      expect(recText.style?.color, const Color(0xFFD2D6DF));
-      expect(recText.style?.color, isNot(ChoriPalette.dark.success));
+      expect(recText.style?.color, ChoriPalette.dark.success);
+      expect(find.byType(VerifiedCheckFillIcon), findsOneWidget);
+      final recIcon = tester.widget<VerifiedCheckFillIcon>(
+        find.byType(VerifiedCheckFillIcon),
+      );
+      expect(recIcon.color, const Color(0xFF0095F6));
       await tester.tap(find.text('Fragment').last);
+      await tester.pumpAndSettle();
+      expect(routeMode, RouteMode.auto);
+      await tester.tap(find.text('Fragment 101').last);
       await tester.pumpAndSettle();
       expect(routeMode, RouteMode.fragment);
       expect(
@@ -4606,8 +4639,9 @@ void main() {
       expect(fullScanTapped, isFalse);
       expect(stops, containsAll(['fragment', 'bridges']));
 
-      // Direct speed sits in the header line
-      expect(find.text('3 working · direct 6.00 MB/s'), findsOneWidget);
+      // Direct speed sits in the header line without n working
+      expect(find.text('Direct 6.00 MB/s'), findsOneWidget);
+      expect(find.textContaining('working'), findsNothing);
 
       // One list sorted by speed: Fragment (4 MB/s), CDN (2 MB/s), Bridge (1 MB/s).
       // Rows carry no address, protocol or layer chips.
@@ -6425,6 +6459,42 @@ void main() {
 
     expect(const EngineStatus().mode, TunnelMode.tun);
     expect(EngineStatus.fromJson(const {}).mode, TunnelMode.tun);
+
+    expect(TunnelMode.localProxy.subtitleFor(), '127.0.0.1 · 0.0.0.0');
+    expect(TunnelMode.tun.subtitleFor(), 'Tunnel everything');
+    expect(
+      TunnelMode.systemProxy.subtitleFor(operatingSystem: 'windows'),
+      'Windows proxy',
+    );
+    expect(
+      TunnelMode.systemProxy.subtitleFor(
+        operatingSystem: 'linux',
+        osReleaseContent: 'PRETTY_NAME="Ubuntu 24.04 LTS"\nNAME="Ubuntu"\nID=ubuntu\n',
+      ),
+      'Ubuntu proxy',
+    );
+    expect(
+      TunnelMode.systemProxy.subtitleFor(
+        operatingSystem: 'linux',
+        osReleaseContent: 'ID=debian\n',
+      ),
+      'Debian proxy',
+    );
+    expect(
+      TunnelMode.systemProxy.subtitleFor(
+        operatingSystem: 'linux',
+        osReleaseContent: '',
+      ),
+      'Linux proxy',
+    );
+    expect(
+      TunnelMode.systemProxy.subtitleFor(operatingSystem: 'macos'),
+      'macOS proxy',
+    );
+    expect(
+      TunnelMode.systemProxy.subtitleFor(operatingSystem: 'android'),
+      'Android proxy',
+    );
   });
 
   testWidgets(
@@ -6522,6 +6592,9 @@ void main() {
         find.byKey(const ValueKey('settings_tunnel_mode_dropdown')),
       );
       await tester.pumpAndSettle();
+      expect(find.text('127.0.0.1 · 0.0.0.0'), findsOneWidget);
+      expect(find.text(TunnelMode.systemProxy.subtitle), findsOneWidget);
+      expect(find.text('Tunnel everything'), findsOneWidget);
       await tester.tap(find.text('Local Proxy').last);
       await tester.pumpAndSettle();
       expect(mode, TunnelMode.localProxy);
@@ -7209,6 +7282,760 @@ void main() {
           reason: 'Hero status title should be centered horizontally at $size',
         );
       }
+    },
+  );
+
+  testWidgets(
+    'Routes page puts count before tab title, relative scanned time per tab, test status above tabs, taller Rescan button, and Bridge menu without Re-test/Clear bridges',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(480, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now();
+      final allAt = now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch;
+      final fragAt = now.subtract(const Duration(minutes: 4)).millisecondsSinceEpoch;
+      final cdnAt = now.subtract(const Duration(minutes: 9)).millisecondsSinceEpoch;
+      final bridgeAt = now.subtract(const Duration(minutes: 15)).millisecondsSinceEpoch;
+
+      const frag = ProxyChainItem(
+        index: 1,
+        label: 'Fragment 1',
+        hop: ConfigNode(
+          id: 'frag-tls-1',
+          protocol: 'vless',
+          remark: 'TLS',
+          address: '198.51.100.1',
+          port: 443,
+          rawUri: 'vless://x@198.51.100.1:443',
+        ),
+        hopDelayMs: 60,
+        chainDelayMs: 60,
+        speedBytesPerSec: 3 * 1024 * 1024,
+        testedAt: 1,
+      );
+      const cdn = ProxyChainItem(
+        index: 1,
+        label: 'Cloudflare 1',
+        hop: ConfigNode(
+          id: 'cdn-cf-1',
+          protocol: 'vless',
+          remark: 'CF',
+          address: '192.0.2.38',
+          port: 2087,
+          rawUri: 'vless://x@192.0.2.38:2087',
+        ),
+        hopDelayMs: 80,
+        chainDelayMs: 80,
+        speedBytesPerSec: 2 * 1024 * 1024,
+        testedAt: 2,
+      );
+      const bridge = ProxyChainItem(
+        index: 1,
+        label: 'Bridge 1',
+        hop: ConfigNode(
+          id: 'hop-1',
+          protocol: 'vless',
+          remark: 'DE-Edge',
+          address: '198.51.100.2',
+          port: 443,
+          rawUri: 'vless://x@198.51.100.2:443',
+        ),
+        hopDelayMs: 90,
+        chainDelayMs: 140,
+        speedBytesPerSec: 1024 * 1024,
+        testedAt: 3,
+      );
+
+      final calls = <String>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ChoriTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: ChainListPanel(
+              chains: const [bridge],
+              cdnItems: const [cdn],
+              fragmentItems: const [frag],
+              allScannedAt: allAt,
+              fragmentScannedAt: fragAt,
+              cdnScannedAt: cdnAt,
+              bridgeScannedAt: bridgeAt,
+              progress: const ScanProgress(),
+              selectedChain: bridge,
+              activeChainId: '',
+              sortMode: ChainSortMode.fastest,
+              onSortChanged: (_) {},
+              onSelectChain: (_) {},
+              onStartScan: () {},
+              onRetestBridges: () => calls.add('retest_bridges'),
+              onClearBridges: () => calls.add('clear_bridges'),
+              onClearAll: () => calls.add('clear_all'),
+              onOpenImport: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Rescan button has 44px height
+      final rescanRect = tester.getRect(find.byKey(const ValueKey('full_scan_button')));
+      expect(rescanRect.height, greaterThanOrEqualTo(44));
+
+      // Tab counts sit BEFORE tab titles: e.g. "3 All", "1 Fragment", "1 CDN", "1 Bridge"
+      final allTab = find.byKey(const ValueKey('route_filter_all'));
+      final fragTab = find.byKey(const ValueKey('route_filter_fragment'));
+      expect(
+        tester.getTopLeft(find.descendant(of: allTab, matching: find.text('3'))).dx,
+        lessThan(
+          tester.getTopLeft(find.descendant(of: allTab, matching: find.text('All'))).dx,
+        ),
+      );
+      expect(
+        tester.getTopLeft(find.descendant(of: fragTab, matching: find.text('1'))).dx,
+        lessThan(
+          tester.getTopLeft(find.descendant(of: fragTab, matching: find.text('Fragment'))).dx,
+        ),
+      );
+
+      // All tab shows Scanned 1 minute ago on the right of Fastest
+      final fastestRect = tester.getRect(find.text('Fastest'));
+      final allScannedRect = tester.getRect(find.text('Scanned 1 minute ago'));
+      expect(allScannedRect.left, greaterThan(fastestRect.right));
+      expect((allScannedRect.center.dy - fastestRect.center.dy).abs(), lessThan(4.0));
+
+      // Fragment, CDN, and Bridge tabs each show their separate scanned relative time
+      await tester.tap(fragTab);
+      await tester.pumpAndSettle();
+      expect(find.text('Scanned 4 minutes ago'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Scanned 9 minutes ago'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
+      await tester.pumpAndSettle();
+      expect(find.text('Scanned 15 minutes ago'), findsOneWidget);
+
+      // Three-dots menu on Bridge tab omits Re-test bridges & Clear bridges and shows Clear all
+      await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Re-test bridges'), findsNothing);
+      expect(find.text('Clear bridges'), findsNothing);
+      expect(find.text('Clear all'), findsOneWidget);
+      await tester.tap(find.text('Clear all'));
+      await tester.pumpAndSettle();
+      expect(calls, ['clear_all']);
+
+      // When scanning, status & progress bar sit ABOVE the filter tabs
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ChoriTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: ChainListPanel(
+              chains: const [bridge],
+              progress: const ScanProgress(
+                phase: 'real_ping',
+                running: true,
+                totalUnique: 10,
+                tcpChecked: 4,
+              ),
+              selectedChain: bridge,
+              activeChainId: '',
+              sortMode: ChainSortMode.fastest,
+              onSortChanged: (_) {},
+              onSelectChain: (_) {},
+              onStartScan: () {},
+              onOpenImport: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final statusRect = tester.getRect(find.byKey(const ValueKey('routes_scan_status')));
+      final tabsRect = tester.getRect(find.byKey(const ValueKey('route_filter_all')));
+      expect(statusRect.bottom, lessThanOrEqualTo(tabsRect.top));
+    },
+  );
+
+  testWidgets(
+    'ConnectionDeck Route popup matches button width, selects whole cards with white bg, no check/arrow icons, and second menu shows Saved + Scanned sections with scrollbar and plain names',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(900, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final now = DateTime.now();
+      final cdnScannedAt = now.subtract(const Duration(minutes: 3)).millisecondsSinceEpoch;
+      final fragScannedAt = now.subtract(const Duration(minutes: 7)).millisecondsSinceEpoch;
+      final bridgeScannedAt = now.millisecondsSinceEpoch;
+
+      const cdn1 = ProxyChainItem(
+        index: 1,
+        label: 'Cloudflare 1',
+        hop: ConfigNode(
+          id: 'cdn-cf-1',
+          protocol: 'vless',
+          remark: 'CF-1',
+          address: '192.0.2.38',
+          port: 2087,
+          rawUri: 'vless://x@192.0.2.38:2087',
+        ),
+        hopDelayMs: 60,
+        chainDelayMs: 60,
+        speedBytesPerSec: 3 * 1024 * 1024,
+        testedAt: 1,
+      );
+      const cdn2 = ProxyChainItem(
+        index: 2,
+        label: 'Fastly 1',
+        hop: ConfigNode(
+          id: 'cdn-fastly-1',
+          protocol: 'vmess',
+          remark: 'FS-1',
+          address: 'cdn.example.net',
+          port: 80,
+          rawUri: '',
+        ),
+        hopDelayMs: 90,
+        chainDelayMs: 90,
+        speedBytesPerSec: 2 * 1024 * 1024,
+        testedAt: 2,
+      );
+      const frag1 = ProxyChainItem(
+        index: 1,
+        label: 'Fragment 1',
+        hop: ConfigNode(
+          id: 'frag-tls-1',
+          protocol: 'vless',
+          remark: 'SNI Split',
+          address: '192.0.2.10',
+          port: 443,
+          rawUri: '',
+        ),
+        hopDelayMs: 70,
+        chainDelayMs: 70,
+        speedBytesPerSec: 4 * 1024 * 1024,
+        testedAt: 3,
+      );
+      const bridge1 = ProxyChainItem(
+        index: 1,
+        label: 'Bridge 1',
+        hop: ConfigNode(
+          id: 'b1',
+          protocol: 'vless',
+          remark: 'DE-Edge',
+          address: '198.51.100.5',
+          port: 443,
+          rawUri: 'vless://x@198.51.100.5:443',
+        ),
+        hopDelayMs: 85,
+        chainDelayMs: 140,
+        speedBytesPerSec: 1024 * 1024,
+        testedAt: 4,
+      );
+
+      ProxyChainItem? pickedCdn;
+      ProxyChainItem? pickedFragment;
+      ProxyChainItem? pickedBridge;
+      RouteMode? openedRoutesFor;
+      RouteMode routeMode = RouteMode.auto;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ChoriTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                return ConnectionDeck(
+                  status: const EngineStatus(),
+                  progress: const ScanProgress(),
+                  selectedChain: bridge1,
+                  selectedCdn: cdn1,
+                  selectedFragment: frag1,
+                  selectedMode: TunnelMode.localProxy,
+                  selectedRouteMode: routeMode,
+                  effectiveIsCdn: routeMode == RouteMode.cdn,
+                  effectiveIsFragment:
+                      routeMode == RouteMode.fragment ||
+                      routeMode == RouteMode.auto,
+                  chains: const [bridge1],
+                  cdnItems: const [cdn2],
+                  savedCdnItems: const [cdn1],
+                  fragmentItems: const [frag1],
+                  cdnScannedAt: cdnScannedAt,
+                  fragmentScannedAt: fragScannedAt,
+                  bridgeScannedAt: bridgeScannedAt,
+                  busyConnecting: false,
+                  connectError: '',
+                  onModeChanged: (_) {},
+                  onRouteModeChanged: (m) => setState(() => routeMode = m),
+                  onOpenRoutesForMode: (m) => setState(() => openedRoutesFor = m),
+                  onSelectCdn: (c) => setState(() {
+                    pickedCdn = c;
+                    routeMode = RouteMode.cdn;
+                  }),
+                  onSelectFragment: (f) => setState(() {
+                    pickedFragment = f;
+                    routeMode = RouteMode.fragment;
+                  }),
+                  onSelectChain: (b) => setState(() {
+                    pickedBridge = b;
+                    routeMode = RouteMode.bridge;
+                  }),
+                  onToggleConnect: () {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      final routeButtonRect = tester.getRect(
+        find.byKey(const ValueKey('route_mode_dropdown')),
+      );
+      final dockRect = tester.getRect(
+        find.byKey(const ValueKey('connect_dock')),
+      );
+      await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
+      await tester.pumpAndSettle();
+
+      final menuPanel = find.byKey(const ValueKey('route_mode_menu'));
+      expect(menuPanel, findsOneWidget);
+      final menuRect = tester.getRect(menuPanel);
+      // Automatic width expands beyond button width so Recommended never wraps/clips
+      expect(menuRect.width, greaterThanOrEqualTo(routeButtonRect.width));
+      // 8px gap between popup menu and bottom dock box (matching dock's 8px internal spacing)
+      expect(dockRect.top - menuRect.bottom, closeTo(8.0, 0.5));
+      expect(find.byIcon(Icons.check_rounded), findsNothing);
+
+      // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
+      final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(4));
+      final autoLabelText = tester.widget<Text>(
+        find.descendant(of: autoRow, matching: find.text('Auto')),
+      );
+      expect(autoLabelText.style?.fontWeight, FontWeight.w700);
+      final recommendedText = tester.widget<Text>(
+        find.descendant(of: autoRow, matching: find.text('Recommended')),
+      );
+      expect(recommendedText.style?.color, ChoriPalette.dark.success);
+      final verifiedBadgeFinder = find.descendant(
+        of: autoRow,
+        matching: find.byType(VerifiedCheckFillIcon),
+      );
+      expect(verifiedBadgeFinder, findsOneWidget);
+      expect(
+        tester.widget<VerifiedCheckFillIcon>(verifiedBadgeFinder).color,
+        const Color(0xFF0095F6),
+      );
+      expect(
+        tester.getTopLeft(verifiedBadgeFinder).dx,
+        greaterThan(
+          tester.getTopRight(find.descendant(of: autoRow, matching: find.text('Recommended'))).dx,
+        ),
+      );
+      expect(
+        find.descendant(of: autoRow, matching: find.text('Fragment 1')),
+        findsOneWidget,
+      );
+      expect(
+        tester.getTopLeft(find.descendant(of: autoRow, matching: find.text('Fragment 1'))).dy,
+        greaterThan(
+          tester.getTopLeft(find.descendant(of: autoRow, matching: find.text('Auto'))).dy,
+        ),
+      );
+      expect(
+        find.descendant(of: autoRow, matching: find.byIcon(Icons.chevron_right_rounded)),
+        findsNothing,
+      );
+
+      // Counts sit on the right of CDN/Fragment/Bridge cards (not Auto), with arrow right to the right of count
+      expect(find.descendant(of: menuPanel, matching: find.text('4')), findsNothing);
+      expect(find.descendant(of: autoRow, matching: find.text('4')), findsNothing);
+      expect(find.descendant(of: menuPanel, matching: find.text('2')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.text('1')), findsNWidgets(2));
+      expect(
+        find.descendant(of: menuPanel, matching: find.byIcon(Icons.chevron_right_rounded)),
+        findsNWidgets(3),
+      );
+      final cdnRow = find.byKey(const ValueKey('route_mode_option_cdn'));
+      final cdnLabelRect = tester.getRect(
+        find.descendant(of: cdnRow, matching: find.text('CDN')),
+      );
+      final cdnCountRect = tester.getRect(
+        find.descendant(of: cdnRow, matching: find.text('2')),
+      );
+      final cdnArrowRect = tester.getRect(
+        find.descendant(of: cdnRow, matching: find.byIcon(Icons.chevron_right_rounded)),
+      );
+      expect(cdnCountRect.left, greaterThan(cdnLabelRect.right));
+      expect(cdnArrowRect.left, greaterThan(cdnCountRect.right));
+
+      // Auto is selected with Settings GlassMenu selection tint
+      BoxDecoration? rowBg(Key key) {
+        final ink = tester.widget<Ink>(
+          find.descendant(of: find.byKey(key), matching: find.byType(Ink)),
+        );
+        return ink.decoration as BoxDecoration?;
+      }
+      expect(rowBg(const ValueKey('route_mode_option_auto'))?.color, const Color(0x24FFFFFF));
+      expect(rowBg(const ValueKey('route_mode_option_cdn'))?.color, isNull);
+
+      // Tap whole CDN card -> Page 2 slides in without changing active routeMode (stays Auto)
+      await tester.tap(cdnRow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      final page1MidRect = tester.getRect(find.byKey(const ValueKey('route_page_modes')));
+      final page2MidRect = tester.getRect(find.byKey(const ValueKey('route_page_cdn')));
+      final forwardMidMenuRect = tester.getRect(menuPanel);
+      expect(page2MidRect.left, closeTo(page1MidRect.right, 0.5));
+      await tester.pumpAndSettle();
+      final cdnMenuRect = tester.getRect(menuPanel);
+      // Submenu minWidth is Page 1 width; if content is wider it expands smoothly without shrinking below Page 1
+      expect(cdnMenuRect.width, greaterThanOrEqualTo(menuRect.width));
+      expect(forwardMidMenuRect.width, greaterThanOrEqualTo(menuRect.width - 0.5));
+      expect(forwardMidMenuRect.width, lessThanOrEqualTo(cdnMenuRect.width + 0.5));
+      expect(
+        forwardMidMenuRect.height,
+        greaterThan(math.min(menuRect.height, cdnMenuRect.height)),
+      );
+      expect(
+        forwardMidMenuRect.height,
+        lessThan(math.max(menuRect.height, cdnMenuRect.height)),
+      );
+
+      // Method tap only opens submenu; VPN routeMode remains Auto until a real item is selected
+      expect(routeMode, RouteMode.auto);
+      expect(find.byKey(const ValueKey('route_page_modes')), findsNothing);
+      expect(find.byKey(const ValueKey('route_page_cdn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('route_submenu_back_button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('route_submenu_open_routes_button')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.text('CDNs')), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.open_in_new_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsNothing);
+      expect(dockRect.top - tester.getRect(menuPanel).bottom, closeTo(8.0, 0.5));
+
+      // Header has separate circular back button (glassy), plural title, and transparent circular external-link button
+      final backMat = tester.widget<Material>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('route_submenu_back_button')),
+          matching: find.byType(Material),
+        ).first,
+      );
+      expect(backMat.shape, isA<CircleBorder>());
+      final openRoutesMat = tester.widget<Material>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('route_submenu_open_routes_button')),
+          matching: find.byType(Material),
+        ).first,
+      );
+      expect(openRoutesMat.shape, isA<CircleBorder>());
+      expect(
+        tester.getTopRight(find.byKey(const ValueKey('route_submenu_back_button'))).dx,
+        lessThan(tester.getTopLeft(find.descendant(of: menuPanel, matching: find.text('CDNs'))).dx),
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('route_submenu_open_routes_button'))).dx,
+        greaterThan(tester.getTopRight(find.descendant(of: menuPanel, matching: find.text('CDNs'))).dx),
+      );
+
+      // Single explicit Scrollbar (desktop implicit Scrollable scrollbar disabled),
+      // Saved & Scanned section headers using RouteSectionLabel, plain names + speed subtitle
+      final scrollbarFinder = find.descendant(
+        of: menuPanel,
+        matching: find.byType(Scrollbar),
+      );
+      expect(scrollbarFinder, findsOneWidget);
+      final scrollbar = tester.widget<Scrollbar>(scrollbarFinder);
+      expect(scrollbar.thumbVisibility, isTrue);
+      expect(
+        find.descendant(of: menuPanel, matching: find.bySubtype<RawScrollbar>()),
+        findsOneWidget,
+      );
+      await tester.drag(
+        find.descendant(
+          of: menuPanel,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        const Offset(0, -20),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(scrollbarFinder, findsOneWidget);
+      expect(
+        find.descendant(of: menuPanel, matching: find.bySubtype<RawScrollbar>()),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menuPanel, matching: find.byType(RouteSectionLabel)),
+        findsNWidgets(2),
+      );
+      expect(find.descendant(of: menuPanel, matching: find.text('Saved')), findsOneWidget);
+      expect(
+        find.descendant(of: menuPanel, matching: find.text('Scanned 3 minutes ago')),
+        findsOneWidget,
+      );
+      // Since active route is still Auto, neither CDN row shows active selection tint yet
+      expect(rowBg(const ValueKey('route_submenu_item_cdn-cf-1'))?.color, isNull);
+      expect(rowBg(const ValueKey('route_submenu_item_cdn-fastly-1'))?.color, isNull);
+      expect(find.descendant(of: menuPanel, matching: find.text('192.0.2.38')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.text('3.00 MB/s')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.text('cdn.example.net')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.text('2.00 MB/s')), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.descendant(of: menuPanel, matching: find.text('3.00 MB/s'))).dy,
+        greaterThan(
+          tester.getTopLeft(find.descendant(of: menuPanel, matching: find.text('192.0.2.38'))).dy,
+        ),
+      );
+      expect(find.descendant(of: menuPanel, matching: find.textContaining('ms')), findsNothing);
+      expect(find.descendant(of: menuPanel, matching: find.text('Cloudflare 1')), findsNothing);
+
+      // Tap back button -> Page 1 pushes Page 2 back in lockstep and Auto remains selected
+      await tester.tap(find.byKey(const ValueKey('route_submenu_back_button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      final backMidMenuRect = tester.getRect(menuPanel);
+      expect(
+        tester.getRect(find.byKey(const ValueKey('route_page_cdn'))).left,
+        closeTo(
+          tester.getRect(find.byKey(const ValueKey('route_page_modes'))).right,
+          0.5,
+        ),
+      );
+      expect(
+        backMidMenuRect.height,
+        greaterThan(math.min(menuRect.height, cdnMenuRect.height)),
+      );
+      expect(
+        backMidMenuRect.height,
+        lessThan(math.max(menuRect.height, cdnMenuRect.height)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('route_page_modes')), findsOneWidget);
+      expect(find.byKey(const ValueKey('route_page_cdn')), findsNothing);
+      expect(rowBg(const ValueKey('route_mode_option_auto'))?.color, const Color(0x24FFFFFF));
+      expect(rowBg(const ValueKey('route_mode_option_cdn'))?.color, isNull);
+
+      // Tap Bridge card (narrower submenu content) -> inherits Page 1 width with zero width jump mid-slide or settled
+      await tester.tap(find.byKey(const ValueKey('route_mode_option_bridge')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(tester.getRect(menuPanel).width, closeTo(menuRect.width, 0.5));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: menuPanel, matching: find.text('Bridges')), findsOneWidget);
+      expect(tester.getRect(menuPanel).width, closeTo(menuRect.width, 0.5));
+      await tester.tap(find.byKey(const ValueKey('route_submenu_back_button')));
+      await tester.pumpAndSettle();
+
+      // Tap Fragment card -> slides to Fragments page without changing routeMode; picking Fragment 1 switches routeMode
+      await tester.tap(find.byKey(const ValueKey('route_mode_option_fragment')));
+      await tester.pumpAndSettle();
+      expect(routeMode, RouteMode.auto);
+      expect(find.descendant(of: menuPanel, matching: find.text('Fragments')), findsOneWidget);
+      expect(
+        find.descendant(of: menuPanel, matching: find.text('Scanned 7 minutes ago')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menuPanel, matching: find.text('Fragment 1')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menuPanel, matching: find.text('4.00 MB/s')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menuPanel, matching: find.text('SNI Split')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.descendant(of: menuPanel, matching: find.text('Fragment 1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(pickedFragment?.hop.id, 'frag-tls-1');
+      expect(pickedCdn, isNull);
+      expect(pickedBridge, isNull);
+      expect(routeMode, RouteMode.fragment);
+      expect(find.byKey(const ValueKey('route_mode_menu')), findsNothing);
+
+      // Reopen Route popup, open Fragments -> Fragment 1 is now highlighted, external link opens Routes for Fragment
+      await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('route_mode_option_fragment')));
+      await tester.pumpAndSettle();
+      expect(rowBg(const ValueKey('route_submenu_item_frag-tls-1'))?.color, const Color(0x24FFFFFF));
+      await tester.tap(find.byKey(const ValueKey('route_submenu_open_routes_button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('route_mode_menu')), findsNothing);
+      expect(openedRoutesFor, RouteMode.fragment);
+    },
+  );
+
+  testWidgets(
+    'HomeScreen centers app UI within 860px max height on tall screens while preserving full-height phone layout',
+    (WidgetTester tester) async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await tester.runAsync(
+          () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+        );
+        server!;
+        server.listen((req) async {
+          if (req.uri.path == '/api/status') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'connected': false, 'platform': 'windows'}))
+              ..close();
+            return;
+          }
+          if (req.uri.path == '/api/main-config') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'id': 'm1',
+                  'protocol': 'vless',
+                  'remark': 'PL4 - Cloudflare',
+                  'address': 'tonami.exmpl.test',
+                  'port': 2087,
+                  'rawUri': kDefaultMainConfigUri,
+                }),
+              )
+              ..close();
+            return;
+          }
+          if (req.uri.path == '/api/events') {
+            req.response.headers.set('Content-Type', 'text/event-stream');
+            req.response.write(': ping\n\n');
+            await req.response.flush();
+            await req.response.close();
+            return;
+          }
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'ok': true}))
+            ..close();
+        });
+
+        final client = CoreClient(
+          DaemonEndpoint(port: server.port, token: 'tok'),
+        );
+        final storage = MemoryAppStorage();
+
+        addTearDown(() async {
+          tester.binding.setSurfaceSize(null);
+          client.dispose();
+          await tester.runAsync(() => server.close(force: true));
+        });
+
+        await tester.binding.setSurfaceSize(const Size(1080, 1920));
+        await tester.pumpWidget(
+          ChoriConnectApp(clientOverride: client, storageOverride: storage),
+        );
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+          if (find.byKey(const ValueKey('nav_connect')).evaluate().isNotEmpty) {
+            break;
+          }
+        }
+        expect(find.byKey(const ValueKey('nav_connect')), findsOneWidget);
+
+        // Tall portrait screen (1080x1920): whole stage centered at 860px max height.
+        final scaffoldRectPortrait = tester.getRect(find.byType(Scaffold));
+        expect(scaffoldRectPortrait.height, closeTo(860.0, 0.5));
+        expect(scaffoldRectPortrait.top, closeTo((1920.0 - 860.0) / 2, 1.0));
+        expect(scaffoldRectPortrait.bottom, closeTo((1920.0 + 860.0) / 2, 1.0));
+
+        final navRectPortrait = tester.getRect(
+          find.byType(ChoriGlassBottomNav),
+        );
+        expect(navRectPortrait.bottom, closeTo(scaffoldRectPortrait.bottom, 0.5));
+        expect(navRectPortrait.center.dx, closeTo(540.0, 1.0));
+        expect(
+          tester.getCenter(find.byKey(const ValueKey('connect_dock'))).dx,
+          closeTo(540.0, 1.0),
+        );
+        expect(
+          tester
+              .getCenter(find.byKey(const ValueKey('connect_status_title')))
+              .dx,
+          closeTo(540.0, 1.0),
+        );
+
+        final navPillRect = tester.getRect(
+          find.descendant(
+            of: find.byType(ChoriGlassBottomNav),
+            matching: find.byType(Glass),
+          ).first,
+        );
+        expect(navPillRect.width, closeTo(kChoriContentMaxWidth, 0.5));
+        expect(
+          tester.getSize(find.byKey(const ValueKey('connect_dock'))).width,
+          closeTo(kChoriContentMaxWidth, 0.5),
+        );
+
+        // Switch across tabs inside centered stage and verify matching 520px width.
+        await tester.tap(find.byKey(const ValueKey('nav_scan')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('routes_header'))).width,
+          closeTo(kChoriContentMaxWidth, 0.5),
+        );
+        await tester.tap(find.byKey(const ValueKey('nav_settings')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('settings_content'))).width,
+          closeTo(kChoriContentMaxWidth, 0.5),
+        );
+        await tester.tap(find.byKey(const ValueKey('nav_connect')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Landscape fullscreen desktop (1920x1080): centered within 860px height.
+        await tester.binding.setSurfaceSize(const Size(1920, 1080));
+        await tester.pumpAndSettle();
+        final scaffoldRectLandscape = tester.getRect(find.byType(Scaffold));
+        expect(scaffoldRectLandscape.height, closeTo(860.0, 0.5));
+        expect(scaffoldRectLandscape.top, closeTo(110.0, 1.0));
+        expect(
+          tester.getRect(find.byType(ChoriGlassBottomNav)).bottom,
+          closeTo(970.0, 1.0),
+        );
+        expect(
+          tester.getCenter(find.byKey(const ValueKey('connect_dock'))).dx,
+          closeTo(960.0, 1.0),
+        );
+
+        // Phone with system bars (412x915 logical dp, 40dp top + 24dp bottom -> usable height 851 <= 860): sits edge-to-edge.
+        final double dpr = tester.view.devicePixelRatio;
+        tester.view.padding = FakeViewPadding(
+          top: 40 * dpr,
+          bottom: 24 * dpr,
+        );
+        addTearDown(tester.view.resetPadding);
+        await tester.binding.setSurfaceSize(const Size(412, 915));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.byType(ChoriGlassBottomNav)).bottom,
+          closeTo(915.0, 0.5),
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 20));
+        await tester.runAsync(() async {
+          client.dispose();
+          await server.close(force: true);
+        });
+      }, _PassthroughHttpOverrides());
     },
   );
 }

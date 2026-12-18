@@ -304,3 +304,137 @@ class _ScanningRadarPainter extends CustomPainter {
     return oldDelegate.color != color || oldDelegate.animation != animation;
   }
 }
+
+/// Verified badge checkmark icon matching Iconify `mage:verified-check-fill`.
+class VerifiedCheckFillIcon extends StatelessWidget {
+  const VerifiedCheckFillIcon({
+    super.key,
+    this.size = 14,
+    this.color = const Color(0xFF0095F6),
+  });
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _VerifiedCheckFillPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _VerifiedCheckFillPainter extends CustomPainter {
+  const _VerifiedCheckFillPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 24.0, size.height / 24.0);
+    final path = Path()
+      ..fillType = PathFillType.evenOdd
+      ..moveTo(22.020, 11.164)
+      ..arcToPoint(const Offset(21.450, 10.494), radius: const Radius.elliptical(1.840, 1.840), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(20.120, 9.494)
+      ..arcToPoint(const Offset(19.980, 9.294), radius: const Radius.elliptical(0.350, 0.350), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(19.980, 9.044), radius: const Radius.elliptical(0.360, 0.360), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(20.530, 7.414)
+      ..arcToPoint(const Offset(20.590, 6.514), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(20.230, 5.674), radius: const Radius.elliptical(1.800, 1.800), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(19.530, 5.104), radius: const Radius.elliptical(1.860, 1.860), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(18.680, 4.934), radius: const Radius.elliptical(1.750, 1.750), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(17.180, 4.934)
+      ..arcToPoint(const Offset(16.790, 4.634), radius: const Radius.elliptical(0.410, 0.410), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(16.360, 3.134)
+      ..arcToPoint(const Offset(15.900, 2.324), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(15.120, 1.834), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(14.200, 1.774), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(13.370, 2.164), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(12.230, 3.064)
+      ..arcToPoint(const Offset(12.000, 3.154), radius: const Radius.elliptical(0.350, 0.350), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(11.780, 3.104), radius: const Radius.elliptical(0.360, 0.360), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(10.650, 2.204)
+      ..arcToPoint(const Offset(9.850, 1.824), radius: const Radius.elliptical(1.850, 1.850), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(8.970, 1.824), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(8.190, 2.254), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(7.680, 3.044), radius: const Radius.elliptical(2.100, 2.100), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(7.250, 4.554)
+      ..arcToPoint(const Offset(7.100, 4.774), radius: const Radius.elliptical(0.380, 0.380), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(6.830, 4.844), radius: const Radius.elliptical(0.400, 0.400), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(5.410, 4.844)
+      ..arcToPoint(const Offset(4.520, 5.024), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(3.810, 5.594), radius: const Radius.elliptical(1.800, 1.800), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(3.450, 6.424), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..cubicTo(3.400, 6.717, 3.420, 7.019, 3.510, 7.304)
+      ..lineTo(4.000, 8.993)
+      ..arcToPoint(const Offset(3.860, 9.443), radius: const Radius.elliptical(0.410, 0.410), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(2.530, 10.443)
+      ..cubicTo(2.288, 10.623, 2.090, 10.855, 1.950, 11.123)
+      ..arcToPoint(const Offset(1.950, 12.833), radius: const Radius.elliptical(1.930, 1.930), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(2.530, 13.513), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(3.860, 14.513)
+      ..arcToPoint(const Offset(4.000, 14.963), radius: const Radius.elliptical(0.410, 0.410), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(3.450, 16.593)
+      ..arcToPoint(const Offset(3.380, 17.503), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..cubicTo(3.430, 17.801, 3.554, 18.083, 3.740, 18.323)
+      ..cubicTo(3.923, 18.573, 4.168, 18.773, 4.450, 18.903)
+      ..cubicTo(4.715, 19.029, 5.007, 19.087, 5.300, 19.073)
+      ..lineTo(6.790, 19.073)
+      ..arcToPoint(const Offset(7.040, 19.153), radius: const Radius.elliptical(0.380, 0.380), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(7.180, 19.363), radius: const Radius.elliptical(0.340, 0.340), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(7.610, 20.873)
+      ..arcToPoint(const Offset(8.070, 21.673), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(10.610, 21.843), radius: const Radius.elliptical(1.890, 1.890), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(11.760, 20.933)
+      ..arcToPoint(const Offset(12.250, 20.933), radius: const Radius.elliptical(0.390, 0.390), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(13.380, 21.833)
+      ..cubicTo(13.620, 22.035, 13.910, 22.170, 14.220, 22.223)
+      ..quadraticBezierTo(14.390, 22.238, 14.560, 22.223)
+      ..arcToPoint(const Offset(15.140, 22.133), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(16.380, 20.853), radius: const Radius.elliptical(1.870, 1.870), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(16.820, 19.333)
+      ..arcToPoint(const Offset(16.960, 19.123), radius: const Radius.elliptical(0.340, 0.340), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(17.230, 19.043), radius: const Radius.elliptical(0.400, 0.400), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(18.660, 19.043)
+      ..arcToPoint(const Offset(19.550, 18.873), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(20.610, 17.473), radius: const Radius.elliptical(1.910, 1.910), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(20.540, 16.553), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..lineTo(20.000, 14.933)
+      ..arcToPoint(const Offset(20.000, 14.683), radius: const Radius.elliptical(0.360, 0.360), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(20.140, 14.483), radius: const Radius.elliptical(0.350, 0.350), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(21.470, 13.483)
+      ..arcToPoint(const Offset(22.040, 12.803), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(22.250, 11.943), radius: const Radius.elliptical(1.800, 1.800), rotation: 0.000, largeArc: false, clockwise: false)
+      ..arcToPoint(const Offset(22.020, 11.163), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: false)
+      ..moveTo(16.580, 10.403)
+      ..lineTo(12.160, 14.823)
+      ..arcToPoint(const Offset(11.570, 15.223), radius: const Radius.elliptical(2.000, 2.000), rotation: 0.000, largeArc: false, clockwise: true)
+      ..cubicTo(11.348, 15.313, 11.110, 15.361, 10.870, 15.363)
+      ..arcToPoint(const Offset(10.160, 15.213), radius: const Radius.elliptical(1.700, 1.700), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(9.560, 14.813), radius: const Radius.elliptical(1.900, 1.900), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(7.380, 12.623)
+      ..arcToPoint(const Offset(8.790, 11.213), radius: const Radius.elliptical(1.000, 1.000), rotation: 0.000, largeArc: false, clockwise: true)
+      ..lineTo(10.870, 13.293)
+      ..lineTo(15.170, 8.983)
+      ..arcToPoint(const Offset(16.580, 8.983), radius: const Radius.elliptical(1.000, 1.000), rotation: 0.000, largeArc: false, clockwise: true)
+      ..arcToPoint(const Offset(16.580, 10.443), radius: const Radius.elliptical(1.000, 1.000), rotation: 0.000, largeArc: false, clockwise: true)
+      ..close();
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawPath(path, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _VerifiedCheckFillPainter oldDelegate) {
+    return oldDelegate.color != color;
+  }
+}

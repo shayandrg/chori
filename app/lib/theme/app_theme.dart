@@ -77,6 +77,19 @@ class ChoriPalette {
   );
 }
 
+/// Shared maximum content width across all pages (Connect, Routes, Settings,
+/// Routing), the update banner, and the floating bottom navigation bar.
+const double kChoriContentMaxWidth = 520.0;
+
+/// Horizontal inset that centers content at [kChoriContentMaxWidth] on wider
+/// viewports and keeps a comfortable edge margin on narrow screens.
+double choriContentSideInset(double availableWidth) {
+  final double minInset = availableWidth < 360 ? 12.0 : 16.0;
+  return availableWidth > kChoriContentMaxWidth + minInset * 2
+      ? (availableWidth - kChoriContentMaxWidth) / 2
+      : minInset;
+}
+
 /// Monospace stack for figures (speeds, pings, ports, addresses).
 const List<String> kChoriMonoFallback = [
   'Cascadia Mono',
@@ -123,7 +136,8 @@ class ChoriTheme {
       scaffoldBackgroundColor: p.canvas,
       dividerColor: p.border,
       textTheme: text,
-      splashFactory: InkSparkle.splashFactory,
+      // InkSparkle adds deliberate grain while it grows; a plain ripple stays clean.
+      splashFactory: InkRipple.splashFactory,
       cardTheme: CardThemeData(
         color: p.surface,
         elevation: 0,

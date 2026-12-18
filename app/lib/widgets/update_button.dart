@@ -63,7 +63,9 @@ class _UpdateBarState extends State<UpdateBar> {
                   child: Center(
                     heightFactor: 1,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 520),
+                      constraints: const BoxConstraints(
+                        maxWidth: kChoriContentMaxWidth,
+                      ),
                       child: Glass(
                         key: const ValueKey('update_bar'),
                         radius: 24,
@@ -149,14 +151,11 @@ class _UpdateBarState extends State<UpdateBar> {
                                 shadowColor: Colors.transparent,
                                 enabledMouseCursor: SystemMouseCursors.click,
                                 disabledMouseCursor: SystemMouseCursors.basic,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                  side: _busy
-                                      ? BorderSide(
-                                          color: glassFillEdge(context),
-                                        )
-                                      : BorderSide.none,
-                                ),
+                                shape: _busy
+                                    ? glassFillShape(context, radius: 18)
+                                    : RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
                                 textStyle: textTheme.labelLarge?.copyWith(
                                   fontWeight: FontWeight.w600,
                                 ),

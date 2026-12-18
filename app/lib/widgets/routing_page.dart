@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'glass.dart';
+import 'glass_segmented.dart';
 
 class RoutingPage extends StatefulWidget {
   const RoutingPage({
@@ -192,7 +193,8 @@ class _RoutingPageState extends State<RoutingPage> {
                 maxLines: 8,
                 style: choriMono(Theme.of(ctx).textTheme.bodySmall),
                 decoration: const InputDecoration(
-                  hintText: 'Paste JSON array of v2rayN / Chori routing rules...',
+                  hintText:
+                      'Paste JSON array of v2rayN / Chori routing rules...',
                 ),
               ),
             ),
@@ -261,9 +263,8 @@ class _RoutingPageState extends State<RoutingPage> {
   }
 
   Future<void> _exportV2rayNJson() async {
-    final jsonStr = const JsonEncoder.withIndent(
-      '  ',
-    ).convert(_routing.rules.map((r) => r.toV2rayNJson()).toList());
+    final jsonStr = const JsonEncoder.withIndent('  ')
+        .convert(_routing.rules.map((r) => r.toV2rayNJson()).toList());
     await Clipboard.setData(ClipboardData(text: jsonStr));
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -317,7 +318,8 @@ class _RoutingPageState extends State<RoutingPage> {
         _routing.hasEnabledProcessRules && widget.currentMode != TunnelMode.tun;
     final bool isGeoBusy = _updatingGeo || widget.geoStatus.updating;
 
-    final List<GeoSourceOption> providers = widget.geoStatus.providers.isNotEmpty
+    final List<GeoSourceOption> providers =
+        widget.geoStatus.providers.isNotEmpty
         ? widget.geoStatus.providers
         : const [
             GeoSourceOption(
@@ -353,12 +355,11 @@ class _RoutingPageState extends State<RoutingPage> {
             ),
           ];
 
-    final ButtonStyle headerButtonStyle = OutlinedButton.styleFrom(
-      minimumSize: const Size(0, 36),
+    final ButtonStyle headerButtonStyle = glassButtonStyle(
+      context,
+      radius: 12,
+      minHeight: 36,
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      backgroundColor: glassFillColor(context),
-      side: BorderSide(color: glassFillEdge(context)),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     );
     final double headerSpace = 8 + _headerHeight + 8;
 
@@ -369,10 +370,8 @@ class _RoutingPageState extends State<RoutingPage> {
           final double maxW = constraints.maxWidth.isFinite
               ? constraints.maxWidth
               : 420.0;
-          const double maxContentW = 680.0;
-          final double minHPad = maxW < 360 ? 12.0 : 16.0;
-          final double hPad = math.max(minHPad, (maxW - maxContentW) / 2);
-          final double headerSideInset = math.max(12.0, (maxW - maxContentW) / 2);
+          final double hPad = choriContentSideInset(maxW);
+          final double headerSideInset = hPad;
 
           return Stack(
             children: [
@@ -385,747 +384,695 @@ class _RoutingPageState extends State<RoutingPage> {
                     24 + MediaQuery.paddingOf(context).bottom,
                   ),
                   children: [
-                if (showVpnBanner) ...[
-                            Container(
-                              key: const ValueKey('process_vpn_required_banner'),
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: p.warning.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(
-                                  color: p.warning.withValues(alpha: 0.45),
+                    if (showVpnBanner) ...[
+                      Container(
+                        key: const ValueKey('process_vpn_required_banner'),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: p.warning.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: p.warning.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: _ResponsiveSettingRow(
+                          leading: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Icon(
+                                  Icons.shield_outlined,
+                                  color: p.warning,
+                                  size: 20,
                                 ),
                               ),
-                              child: _ResponsiveSettingRow(
-                                leading: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Icon(
-                                        Icons.shield_outlined,
-                                        color: p.warning,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        'App / Process rules only work in System VPN mode. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
-                                        style: textTheme.bodySmall?.copyWith(
-                                          color: p.ink,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  'App / Process rules only work in System VPN mode. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: p.ink,
+                                  ),
                                 ),
-                                trailing: widget.onSwitchToVpnMode != null
-                                    ? TextButton(
-                                        onPressed: () async {
-                                          await widget.onSwitchToVpnMode!();
-                                        },
-                                        child: const Text('Switch to VPN'),
-                                      )
-                                    : const SizedBox.shrink(),
+                              ),
+                            ],
+                          ),
+                          trailing: widget.onSwitchToVpnMode != null
+                              ? TextButton(
+                                  onPressed: () async {
+                                    await widget.onSwitchToVpnMode!();
+                                  },
+                                  child: const Text('Switch to VPN'),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    _SectionHeader(
+                      title: 'Rules (${_routing.rules.length})',
+                      subtitle:
+                          'Evaluated top-to-bottom. First matching rule wins.',
+                    ),
+                    const SizedBox(height: 8),
+                    Glass(
+                      radius: 20,
+                      shadow: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_routing.rules.isEmpty)
+                            Container(
+                              padding: const EdgeInsets.all(20),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: glassFillEdge(context),
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                'No rules yet. Tap "Add Rule" to route specific domains, IPs, ports, or apps.',
+                                textAlign: TextAlign.center,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: p.subtleInk,
+                                ),
+                              ),
+                            )
+                          else
+                            ReorderableListView.builder(
+                              key: const ValueKey('routing_rules_list'),
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              buildDefaultDragHandles: false,
+                              proxyDecorator: (child, index, animation) {
+                                return Material(
+                                  color: p.surface.withValues(alpha: 0.94),
+                                  elevation: 8,
+                                  borderRadius: BorderRadius.circular(14),
+                                  child: child,
+                                );
+                              },
+                              itemCount: _routing.rules.length,
+                              onReorder: _reorderRule,
+                              itemBuilder: (context, i) {
+                                final rule = _routing.rules[i];
+                                if (rule.isLockedBuiltin) {
+                                  return _LockedSystemRuleRow(
+                                    key: ValueKey('routing_rule_${rule.id}'),
+                                    ruleId: rule.id,
+                                    title: rule.name,
+                                    subtitle: rule.summary,
+                                    action: rule.action,
+                                    enabled: rule.enabled,
+                                    onToggle: (v) => _toggleRule(i, v),
+                                    showBottomBorder: true,
+                                  );
+                                }
+                                return _RuleRow(
+                                  key: ValueKey('routing_rule_${rule.id}'),
+                                  index: i,
+                                  rule: rule,
+                                  isVpnActive:
+                                      widget.currentMode == TunnelMode.tun,
+                                  onToggle: (v) => _toggleRule(i, v),
+                                  onTap: () =>
+                                      _openRuleEditor(existing: rule, index: i),
+                                );
+                              },
+                            ),
+                          const _LockedSystemRuleRow(
+                            title: 'Local & LAN Networks',
+                            subtitle: 'localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16',
+                            action: RoutingAction.direct,
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: glassFillEdge(context),
+                          ),
+                          _LockedSystemRuleRow(
+                            title: 'Everything Else (Default)',
+                            subtitle: 'Catch-all fallback when no rule matches',
+                            action: _routing.finalAction,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    const _SectionHeader(
+                      title: 'Default Behavior',
+                      subtitle: 'Fallback outbound and domain IP resolution',
+                    ),
+                    const SizedBox(height: 8),
+                    Glass(
+                      radius: 20,
+                      shadow: false,
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _ResponsiveSettingRow(
+                            leading: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'All other traffic',
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: p.ink,
+                                  ),
+                                ),
+                                Text(
+                                  'Action when no rule matches',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: p.subtleInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            trailing: _ActionSwitch(
+                              actions: const [
+                                RoutingAction.proxy,
+                                RoutingAction.direct,
+                              ],
+                              value: _routing.finalAction,
+                              segmentWidth: 76,
+                              onChanged: (action) => _commitRouting(
+                                _routing.copyWith(
+                                  presetId: 'custom',
+                                  finalAction: action,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 16),
-                          ],
-                          _SectionHeader(
-                            title: 'Rules (${_routing.rules.length})',
-                            subtitle:
-                                'Evaluated top-to-bottom. First matching rule wins.',
                           ),
-                          const SizedBox(height: 8),
-                          Glass(
-                            radius: 20,
-                            shadow: false,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                          const SizedBox(height: 12),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: glassFillEdge(context),
+                          ),
+                          const SizedBox(height: 12),
+                          _ResponsiveSettingRow(
+                            leading: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                if (_routing.rules.isEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.all(20),
-                                    decoration: BoxDecoration(
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: glassFillEdge(context),
-                                        ),
+                                Text(
+                                  'Domain resolution',
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: p.ink,
+                                  ),
+                                ),
+                                Text(
+                                  'IPIfNonMatch lets geoip:ir work in Proxy mode too',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: p.subtleInk,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            trailing: PopupMenuButton<String>(
+                              tooltip: '',
+                              initialValue: _routing.domainStrategy,
+                              color: Colors.transparent,
+                              surfaceTintColor: Colors.transparent,
+                              shadowColor: Colors.transparent,
+                              elevation: 0,
+                              menuPadding: EdgeInsets.zero,
+                              shape: kGlassMenuShape,
+                              onSelected: (ds) {
+                                _commitRouting(
+                                  _routing.copyWith(domainStrategy: ds),
+                                );
+                              },
+                              itemBuilder: (ctx) => [
+                                GlassMenu<String>(
+                                  items: [
+                                    for (final opt in [
+                                      (
+                                        'IPIfNonMatch',
+                                        'IPIfNonMatch (Recommended)',
                                       ),
-                                    ),
-                                    child: Text(
-                                      'No rules yet. Tap "Add Rule" to route specific domains, IPs, ports, or apps.',
-                                      textAlign: TextAlign.center,
-                                      style: textTheme.bodySmall?.copyWith(
+                                      ('IPOnDemand', 'IPOnDemand'),
+                                      ('AsIs', 'AsIs (Domain only)'),
+                                    ])
+                                      GlassMenuOption(
+                                        value: opt.$1,
+                                        label: opt.$2,
+                                        selected:
+                                            _routing.domainStrategy == opt.$1,
+                                      ),
+                                  ],
+                                ),
+                              ],
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                  decoration: glassFillDecoration(
+                                    context,
+                                    radius: 12,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _routing.domainStrategy,
+                                        style: choriMono(textTheme.bodySmall)
+                                            .copyWith(color: p.ink),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 16,
                                         color: p.subtleInk,
                                       ),
-                                    ),
-                                  )
-                                else
-                                  ReorderableListView.builder(
-                                    key: const ValueKey('routing_rules_list'),
-                                    shrinkWrap: true,
-                                    physics:
-                                        const NeverScrollableScrollPhysics(),
-                                    buildDefaultDragHandles: false,
-                                    proxyDecorator: (child, index, animation) {
-                                      return Material(
-                                        color: p.surface.withValues(
-                                          alpha: 0.94,
-                                        ),
-                                        elevation: 8,
-                                        borderRadius: BorderRadius.circular(14),
-                                        child: child,
-                                      );
-                                    },
-                                    itemCount: _routing.rules.length,
-                                    onReorder: _reorderRule,
-                                    itemBuilder: (context, i) {
-                                      final rule = _routing.rules[i];
-                                      if (rule.isLockedBuiltin) {
-                                        return _LockedSystemRuleRow(
-                                          key: ValueKey(
-                                            'routing_rule_${rule.id}',
-                                          ),
-                                          ruleId: rule.id,
-                                          title: rule.name,
-                                          subtitle: rule.summary,
-                                          action: rule.action,
-                                          enabled: rule.enabled,
-                                          onToggle: (v) => _toggleRule(i, v),
-                                          showBottomBorder: true,
-                                        );
-                                      }
-                                      return _RuleRow(
-                                        key: ValueKey('routing_rule_${rule.id}'),
-                                        index: i,
-                                        rule: rule,
-                                        isVpnActive:
-                                            widget.currentMode ==
-                                            TunnelMode.tun,
-                                        onToggle: (v) => _toggleRule(i, v),
-                                        onTap: () => _openRuleEditor(
-                                          existing: rule,
-                                          index: i,
-                                        ),
-                                      );
-                                    },
+                                    ],
                                   ),
-                                const _LockedSystemRuleRow(
-                                  title: 'Local & LAN Networks',
-                                  subtitle:
-                                      'localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16',
-                                  action: RoutingAction.direct,
                                 ),
-                                Divider(
-                                  height: 1,
-                                  thickness: 1,
-                                  color: glassFillEdge(context),
-                                ),
-                                _LockedSystemRuleRow(
-                                  title: 'Everything Else (Default)',
-                                  subtitle: 'Catch-all fallback when no rule matches',
-                                  action: _routing.finalAction,
-                                ),
-                              ],
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 22),
-                          const _SectionHeader(
-                            title: 'Default Behavior',
-                            subtitle:
-                                'Fallback outbound and domain IP resolution',
-                          ),
-                          const SizedBox(height: 8),
-                          Glass(
-                            radius: 20,
-                            shadow: false,
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _ResponsiveSettingRow(
-                                  leading: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'All other traffic',
-                                        style: textTheme.bodyMedium?.copyWith(
-                                          color: p.ink,
-                                        ),
-                                      ),
-                                      Text(
-                                        'Action when no rule matches',
-                                        style: textTheme.bodySmall?.copyWith(
-                                          color: p.subtleInk,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  trailing: SegmentedButton<RoutingAction>(
-                                    segments: const [
-                                      ButtonSegment(
-                                        value: RoutingAction.proxy,
-                                        label: Text('Proxy'),
-                                      ),
-                                      ButtonSegment(
-                                        value: RoutingAction.direct,
-                                        label: Text('Direct'),
-                                      ),
-                                    ],
-                                    selected: {_routing.finalAction},
-                                    onSelectionChanged: (sel) {
-                                      _commitRouting(
-                                        _routing.copyWith(
-                                          presetId: 'custom',
-                                          finalAction: sel.first,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Divider(
-                                  height: 1,
-                                  thickness: 1,
-                                  color: glassFillEdge(context),
-                                ),
-                                const SizedBox(height: 12),
-                                _ResponsiveSettingRow(
-                                  leading: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Domain resolution',
-                                        style: textTheme.bodyMedium?.copyWith(
-                                          color: p.ink,
-                                        ),
-                                      ),
-                                      Text(
-                                        'IPIfNonMatch lets geoip:ir work in Proxy mode too',
-                                        style: textTheme.bodySmall?.copyWith(
-                                          color: p.subtleInk,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  trailing: PopupMenuButton<String>(
-                                    tooltip: '',
-                                    initialValue: _routing.domainStrategy,
-                                    color: Colors.transparent,
-                                    surfaceTintColor: Colors.transparent,
-                                    shadowColor: Colors.transparent,
-                                    elevation: 0,
-                                    menuPadding: EdgeInsets.zero,
-                                    shape: kGlassMenuShape,
-                                    onSelected: (ds) {
-                                      _commitRouting(
-                                        _routing.copyWith(domainStrategy: ds),
-                                      );
-                                    },
-                                    itemBuilder: (ctx) => [
-                                      GlassMenu<String>(
-                                        items: [
-                                          for (final opt in [
-                                            (
-                                              'IPIfNonMatch',
-                                              'IPIfNonMatch (Recommended)',
-                                            ),
-                                            ('IPOnDemand', 'IPOnDemand'),
-                                            ('AsIs', 'AsIs (Domain only)'),
-                                          ])
-                                            GlassMenuOption(
-                                              value: opt.$1,
-                                              label: opt.$2,
-                                              selected:
-                                                  _routing.domainStrategy ==
-                                                  opt.$1,
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.click,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
-                                        ),
-                                        decoration: glassFillDecoration(
-                                          context,
-                                          radius: 12,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              _routing.domainStrategy,
-                                              style: choriMono(
-                                                textTheme.bodySmall,
-                                              ).copyWith(color: p.ink),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Icon(
-                                              Icons
-                                                  .keyboard_arrow_down_rounded,
-                                              size: 16,
-                                              color: p.subtleInk,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          const _SectionHeader(
-                            title: 'Geo Databases (geoip.dat & geosite.dat)',
-                            subtitle:
-                                'Used for geosite:ir, geoip:ir, and country/category lists',
-                          ),
-                          const SizedBox(height: 8),
-                          Glass(
-                            radius: 20,
-                            shadow: false,
-                            padding: const EdgeInsets.all(14),
-                            child: GlassInputTheme(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    const _SectionHeader(
+                      title: 'Geo Databases (geoip.dat & geosite.dat)',
+                      subtitle: 'Used for geosite:ir, geoip:ir, and country/category lists',
+                    ),
+                    const SizedBox(height: 8),
+                    Glass(
+                      radius: 20,
+                      shadow: false,
+                      padding: const EdgeInsets.all(14),
+                      child: GlassInputTheme(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _ResponsiveSettingRow(
+                              breakpoint: 430,
+                              leading: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  _ResponsiveSettingRow(
-                                    breakpoint: 430,
-                                    leading: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'Database Provider',
-                                          style: textTheme.bodyMedium?.copyWith(
-                                            color: p.ink,
-                                          ),
-                                        ),
-                                        Text(
-                                          providers
-                                              .firstWhere(
-                                                (o) =>
-                                                    o.id == _geoCfg.providerId,
-                                                orElse: () => providers.first,
-                                              )
-                                              .description,
-                                          style: textTheme.bodySmall?.copyWith(
-                                            color: p.subtleInk,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    trailing: PopupMenuButton<String>(
-                                      key: const ValueKey(
-                                        'geo_provider_dropdown',
-                                      ),
-                                      tooltip: '',
-                                      initialValue: _geoCfg.providerId,
-                                      color: Colors.transparent,
-                                      surfaceTintColor: Colors.transparent,
-                                      shadowColor: Colors.transparent,
-                                      elevation: 0,
-                                      menuPadding: EdgeInsets.zero,
-                                      shape: kGlassMenuShape,
-                                      onSelected: (pid) {
-                                        final next = _geoCfg.copyWith(
-                                          providerId: pid,
-                                        );
-                                        setState(() => _geoCfg = next);
-                                        widget.onGeoConfigChanged(next);
-                                      },
-                                      itemBuilder: (ctx) => [
-                                        GlassMenu<String>(
-                                          items: [
-                                            for (final opt in providers)
-                                              GlassMenuOption(
-                                                value: opt.id,
-                                                label: opt.name,
-                                                selected:
-                                                    _geoCfg.providerId ==
-                                                    opt.id,
-                                              ),
-                                          ],
-                                        ),
-                                      ],
-                                      child: MouseRegion(
-                                        cursor: SystemMouseCursors.click,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 8,
-                                          ),
-                                          decoration: glassFillDecoration(
-                                            context,
-                                            radius: 12,
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Flexible(
-                                                child: ConstrainedBox(
-                                                  constraints: BoxConstraints(
-                                                    maxWidth: math.min(
-                                                      220.0,
-                                                      MediaQuery.sizeOf(
-                                                            context,
-                                                          ).width -
-                                                          96,
-                                                    ),
-                                                  ),
-                                                  child: Text(
-                                                    providers
-                                                        .firstWhere(
-                                                          (o) =>
-                                                              o.id ==
-                                                              _geoCfg
-                                                                  .providerId,
-                                                          orElse: () =>
-                                                              providers.first,
-                                                        )
-                                                        .name,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: textTheme.bodySmall
-                                                        ?.copyWith(
-                                                          color: p.ink,
-                                                        ),
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              Icon(
-                                                Icons
-                                                    .keyboard_arrow_down_rounded,
-                                                size: 16,
-                                                color: p.subtleInk,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
+                                  Text(
+                                    'Database Provider',
+                                    style: textTheme.bodyMedium?.copyWith(
+                                      color: p.ink,
                                     ),
                                   ),
-                                  if (_geoCfg.providerId == 'custom') ...[
-                                    const SizedBox(height: 12),
-                                    TextField(
-                                      controller: _customGeoUrlCtrl,
-                                      style: choriMono(textTheme.bodySmall),
-                                      decoration: const InputDecoration(
-                                        hintText:
-                                            'https://example.com/releases/latest/download/{0}.dat',
-                                      ),
-                                      onChanged: (v) {
-                                        final next = _geoCfg.copyWith(
-                                          customUrl: v.trim(),
-                                        );
-                                        _geoCfg = next;
-                                        widget.onGeoConfigChanged(next);
-                                      },
-                                    ),
-                                  ],
-                                  const SizedBox(height: 12),
-                                  Divider(
-                                    height: 1,
-                                    thickness: 1,
-                                    color: glassFillEdge(context),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          'Auto-update interval',
-                                          style: textTheme.bodyMedium?.copyWith(
-                                            color: p.ink,
-                                          ),
-                                        ),
-                                      ),
-                                      PopupMenuButton<int>(
-                                        key: const ValueKey(
-                                          'geo_interval_dropdown',
-                                        ),
-                                        tooltip: '',
-                                        initialValue: _geoCfg.autoUpdateHours,
-                                        color: Colors.transparent,
-                                        surfaceTintColor: Colors.transparent,
-                                        shadowColor: Colors.transparent,
-                                        elevation: 0,
-                                        menuPadding: EdgeInsets.zero,
-                                        shape: kGlassMenuShape,
-                                        onSelected: (hrs) {
-                                          final next = _geoCfg.copyWith(
-                                            autoUpdateHours: hrs,
-                                          );
-                                          setState(() => _geoCfg = next);
-                                          widget.onGeoConfigChanged(next);
-                                        },
-                                        itemBuilder: (ctx) => [
-                                          GlassMenu<int>(
-                                            items: [
-                                              for (final opt in [
-                                                (0, 'Manual only'),
-                                                (12, 'Every 12 hours'),
-                                                (24, 'Daily (24h)'),
-                                                (168, 'Weekly (7 days)'),
-                                              ])
-                                                GlassMenuOption(
-                                                  value: opt.$1,
-                                                  label: opt.$2,
-                                                  selected:
-                                                      _geoCfg.autoUpdateHours ==
-                                                      opt.$1,
-                                                ),
-                                            ],
-                                          ),
-                                        ],
-                                        child: MouseRegion(
-                                          cursor: SystemMouseCursors.click,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 8,
-                                            ),
-                                            decoration: glassFillDecoration(
-                                              context,
-                                              radius: 12,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Text(
-                                                  _intervalLabel(
-                                                    _geoCfg.autoUpdateHours,
-                                                  ),
-                                                  style: textTheme.bodySmall
-                                                      ?.copyWith(color: p.ink),
-                                                ),
-                                                const SizedBox(width: 4),
-                                                Icon(
-                                                  Icons
-                                                      .keyboard_arrow_down_rounded,
-                                                  size: 16,
-                                                  color: p.subtleInk,
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Divider(
-                                    height: 1,
-                                    thickness: 1,
-                                    color: glassFillEdge(context),
-                                  ),
-                                  const SizedBox(height: 12),
-                                  _ResponsiveSettingRow(
-                                    leading: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _geoStatusSummary(widget.geoStatus),
-                                          style: textTheme.bodySmall?.copyWith(
-                                            color: p.mutedInk,
-                                          ),
-                                        ),
-                                        if (widget
-                                            .geoStatus
-                                            .lastError
-                                            .isNotEmpty)
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                              top: 4,
-                                            ),
-                                            child: Text(
-                                              widget.geoStatus.lastError,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.bodySmall
-                                                  ?.copyWith(color: p.danger),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    trailing: OutlinedButton.icon(
-                                      key: const ValueKey(
-                                        'update_geodata_button',
-                                      ),
-                                      onPressed: isGeoBusy
-                                          ? null
-                                          : _handleUpdateGeo,
-                                      icon: isGeoBusy
-                                          ? SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: p.ink,
-                                              ),
-                                            )
-                                          : const Icon(
-                                              Icons.sync_rounded,
-                                              size: 16,
-                                            ),
-                                      label: Text(
-                                        isGeoBusy
-                                            ? 'Updating...'
-                                            : 'Update Now',
-                                      ),
+                                  Text(
+                                    providers
+                                        .firstWhere(
+                                          (o) => o.id == _geoCfg.providerId,
+                                          orElse: () => providers.first,
+                                        )
+                                        .description,
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: p.subtleInk,
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
-                          ),
-              ],
-            ),
-          ),
-          Positioned(
-            left: headerSideInset,
-            right: headerSideInset,
-            top: 8,
-            child: Glass(
-              key: const ValueKey('routing_header'),
-              radius: 22,
-              child: MeasureSize(
-                onChange: (size) {
-                  if (mounted && size.height != _headerHeight) {
-                    setState(() => _headerHeight = size.height);
-                  }
-                },
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    maxW < 360 ? 4 : 8,
-                    12,
-                    maxW < 360 ? 4 : 6,
-                    12,
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        key: const ValueKey('routing_back_button'),
-                        tooltip: 'Back to Settings',
-                        visualDensity: maxW < 360
-                            ? VisualDensity.compact
-                            : VisualDensity.standard,
-                        onPressed:
-                            widget.onBack ??
-                            () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                      const SizedBox(width: 2),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'Routing',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.headlineSmall?.copyWith(
-                                fontSize: maxW < 360 ? 21 : 24,
-                                fontWeight: FontWeight.w500,
-                                color: p.ink,
+                              trailing: PopupMenuButton<String>(
+                                key: const ValueKey('geo_provider_dropdown'),
+                                tooltip: '',
+                                initialValue: _geoCfg.providerId,
+                                color: Colors.transparent,
+                                surfaceTintColor: Colors.transparent,
+                                shadowColor: Colors.transparent,
+                                elevation: 0,
+                                menuPadding: EdgeInsets.zero,
+                                shape: kGlassMenuShape,
+                                onSelected: (pid) {
+                                  final next = _geoCfg.copyWith(
+                                    providerId: pid,
+                                  );
+                                  setState(() => _geoCfg = next);
+                                  widget.onGeoConfigChanged(next);
+                                },
+                                itemBuilder: (ctx) => [
+                                  GlassMenu<String>(
+                                    items: [
+                                      for (final opt in providers)
+                                        GlassMenuOption(
+                                          value: opt.id,
+                                          label: opt.name,
+                                          selected:
+                                              _geoCfg.providerId == opt.id,
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    decoration: glassFillDecoration(
+                                      context,
+                                      radius: 12,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth: math.min(
+                                                220.0,
+                                                MediaQuery.sizeOf(context)
+                                                        .width -
+                                                    96,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              providers
+                                                  .firstWhere(
+                                                    (o) =>
+                                                        o.id ==
+                                                        _geoCfg.providerId,
+                                                    orElse: () =>
+                                                        providers.first,
+                                                  )
+                                                  .name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall
+                                                  ?.copyWith(color: p.ink),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Icon(
+                                          Icons.keyboard_arrow_down_rounded,
+                                          size: 16,
+                                          color: p.subtleInk,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _routing.rules.length == 1
-                                  ? '1 rule · top-to-bottom'
-                                  : '${_routing.rules.length} rules · top-to-bottom',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: choriMono(
-                                textTheme.bodySmall,
-                              ).copyWith(color: glassSecondaryInk(context)),
+                            if (_geoCfg.providerId == 'custom') ...[
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _customGeoUrlCtrl,
+                                style: choriMono(textTheme.bodySmall),
+                                decoration: const InputDecoration(
+                                  hintText: 'https://example.com/releases/latest/download/{0}.dat',
+                                ),
+                                onChanged: (v) {
+                                  final next = _geoCfg.copyWith(
+                                    customUrl: v.trim(),
+                                  );
+                                  _geoCfg = next;
+                                  widget.onGeoConfigChanged(next);
+                                },
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: glassFillEdge(context),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Auto-update interval',
+                                    style: textTheme.bodyMedium?.copyWith(
+                                      color: p.ink,
+                                    ),
+                                  ),
+                                ),
+                                PopupMenuButton<int>(
+                                  key: const ValueKey('geo_interval_dropdown'),
+                                  tooltip: '',
+                                  initialValue: _geoCfg.autoUpdateHours,
+                                  color: Colors.transparent,
+                                  surfaceTintColor: Colors.transparent,
+                                  shadowColor: Colors.transparent,
+                                  elevation: 0,
+                                  menuPadding: EdgeInsets.zero,
+                                  shape: kGlassMenuShape,
+                                  onSelected: (hrs) {
+                                    final next = _geoCfg.copyWith(
+                                      autoUpdateHours: hrs,
+                                    );
+                                    setState(() => _geoCfg = next);
+                                    widget.onGeoConfigChanged(next);
+                                  },
+                                  itemBuilder: (ctx) => [
+                                    GlassMenu<int>(
+                                      items: [
+                                        for (final opt in [
+                                          (0, 'Manual only'),
+                                          (12, 'Every 12 hours'),
+                                          (24, 'Daily (24h)'),
+                                          (168, 'Weekly (7 days)'),
+                                        ])
+                                          GlassMenuOption(
+                                            value: opt.$1,
+                                            label: opt.$2,
+                                            selected:
+                                                _geoCfg.autoUpdateHours ==
+                                                opt.$1,
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      ),
+                                      decoration: glassFillDecoration(
+                                        context,
+                                        radius: 12,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _intervalLabel(
+                                              _geoCfg.autoUpdateHours,
+                                            ),
+                                            style: textTheme.bodySmall
+                                                ?.copyWith(color: p.ink),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            size: 16,
+                                            color: p.subtleInk,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: glassFillEdge(context),
+                            ),
+                            const SizedBox(height: 12),
+                            _ResponsiveSettingRow(
+                              leading: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _geoStatusSummary(widget.geoStatus),
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: p.mutedInk,
+                                    ),
+                                  ),
+                                  if (widget.geoStatus.lastError.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        widget.geoStatus.lastError,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: p.danger,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              trailing: OutlinedButton.icon(
+                                key: const ValueKey('update_geodata_button'),
+                                onPressed: isGeoBusy ? null : _handleUpdateGeo,
+                                icon: isGeoBusy
+                                    ? SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: p.ink,
+                                        ),
+                                      )
+                                    : const Icon(Icons.sync_rounded, size: 16),
+                                label: Text(
+                                  isGeoBusy ? 'Updating...' : 'Update Now',
+                                ),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      OutlinedButton.icon(
-                        key: const ValueKey('add_routing_rule_button'),
-                        style: headerButtonStyle.copyWith(
-                          padding: WidgetStatePropertyAll(
-                            EdgeInsets.symmetric(
-                              horizontal: maxW < 360 ? 10 : 14,
+                    ),
+                  ],
+                ),
+              ),
+              Positioned(
+                left: headerSideInset,
+                right: headerSideInset,
+                top: 8,
+                child: Glass(
+                  key: const ValueKey('routing_header'),
+                  radius: 22,
+                  child: MeasureSize(
+                    onChange: (size) {
+                      if (mounted && size.height != _headerHeight) {
+                        setState(() => _headerHeight = size.height);
+                      }
+                    },
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        maxW < 360 ? 4 : 8,
+                        12,
+                        maxW < 360 ? 4 : 6,
+                        12,
+                      ),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            key: const ValueKey('routing_back_button'),
+                            tooltip: 'Back to Settings',
+                            visualDensity: maxW < 360
+                                ? VisualDensity.compact
+                                : VisualDensity.standard,
+                            onPressed:
+                                widget.onBack ??
+                                () => Navigator.of(context).maybePop(),
+                            icon: const Icon(Icons.arrow_back_rounded),
+                          ),
+                          const SizedBox(width: 2),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Routing',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: textTheme.headlineSmall?.copyWith(
+                                    fontSize: maxW < 360 ? 21 : 24,
+                                    fontWeight: FontWeight.w500,
+                                    color: p.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _routing.rules.length == 1
+                                      ? '1 rule · top-to-bottom'
+                                      : '${_routing.rules.length} rules · top-to-bottom',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: choriMono(
+                                    textTheme.bodySmall,
+                                  ).copyWith(color: glassSecondaryInk(context)),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        onPressed: () => _openRuleEditor(),
-                        icon: const Icon(Icons.add_rounded, size: 16),
-                        label: const Text('Add Rule'),
-                      ),
-                      SizedBox(width: maxW < 360 ? 0 : 4),
-                      PopupMenuButton<String>(
-                        tooltip: 'More',
-                        padding: maxW < 360
-                            ? const EdgeInsets.all(6)
-                            : const EdgeInsets.all(8),
-                        color: Colors.transparent,
-                        surfaceTintColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        elevation: 0,
-                        menuPadding: EdgeInsets.zero,
-                        shape: kGlassMenuShape,
-                        onSelected: (val) {
-                          switch (val) {
-                            case 'import':
-                              _importV2rayNJson();
-                            case 'export':
-                              _exportV2rayNJson();
-                            case 'reset':
-                              _resetToDefault();
-                          }
-                        },
-                        itemBuilder: (ctx) => [
-                          const GlassMenu<String>(
-                            items: [
-                              GlassMenuOption(
-                                value: 'import',
-                                label: 'Import v2rayN JSON',
-                                icon: Icons.file_download_outlined,
+                          const SizedBox(width: 4),
+                          OutlinedButton.icon(
+                            key: const ValueKey('add_routing_rule_button'),
+                            style: headerButtonStyle.copyWith(
+                              padding: WidgetStatePropertyAll(
+                                EdgeInsets.symmetric(
+                                  horizontal: maxW < 360 ? 10 : 14,
+                                ),
                               ),
-                              GlassMenuOption(
-                                value: 'export',
-                                label: 'Copy Rules as JSON',
-                                icon: Icons.copy_all_rounded,
-                              ),
-                              GlassMenuGap(),
-                              GlassMenuOption(
-                                value: 'reset',
-                                label: 'Reset to Default',
-                                icon: Icons.restore_rounded,
+                            ),
+                            onPressed: () => _openRuleEditor(),
+                            icon: const Icon(Icons.add_rounded, size: 16),
+                            label: const Text('Add Rule'),
+                          ),
+                          SizedBox(width: maxW < 360 ? 0 : 4),
+                          PopupMenuButton<String>(
+                            tooltip: 'More',
+                            padding: maxW < 360
+                                ? const EdgeInsets.all(6)
+                                : const EdgeInsets.all(8),
+                            color: Colors.transparent,
+                            surfaceTintColor: Colors.transparent,
+                            shadowColor: Colors.transparent,
+                            elevation: 0,
+                            menuPadding: EdgeInsets.zero,
+                            shape: kGlassMenuShape,
+                            onSelected: (val) {
+                              switch (val) {
+                                case 'import':
+                                  _importV2rayNJson();
+                                case 'export':
+                                  _exportV2rayNJson();
+                                case 'reset':
+                                  _resetToDefault();
+                              }
+                            },
+                            itemBuilder: (ctx) => [
+                              const GlassMenu<String>(
+                                items: [
+                                  GlassMenuOption(
+                                    value: 'import',
+                                    label: 'Import v2rayN JSON',
+                                    icon: Icons.file_download_outlined,
+                                  ),
+                                  GlassMenuOption(
+                                    value: 'export',
+                                    label: 'Copy Rules as JSON',
+                                    icon: Icons.copy_all_rounded,
+                                  ),
+                                  GlassMenuGap(),
+                                  GlassMenuOption(
+                                    value: 'reset',
+                                    label: 'Reset to Default',
+                                    icon: Icons.restore_rounded,
+                                  ),
+                                ],
                               ),
                             ],
+                            icon: Icon(
+                              Icons.more_horiz_rounded,
+                              color: glassSecondaryInk(context),
+                            ),
                           ),
                         ],
-                        icon: Icon(
-                          Icons.more_horiz_rounded,
-                          color: glassSecondaryInk(context),
-                        ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ],
+            ],
           );
         },
       ),
@@ -1248,11 +1195,9 @@ class _ActionBadge extends StatelessWidget {
       ),
       child: Text(
         action.label.toUpperCase(),
-        style: choriMono(Theme.of(context).textTheme.labelSmall).copyWith(
-          color: color,
-          fontWeight: FontWeight.w700,
-          fontSize: 10.5,
-        ),
+        style: choriMono(
+          Theme.of(context).textTheme.labelSmall,
+        ).copyWith(color: color, fontWeight: FontWeight.w700, fontSize: 10.5),
       ),
     );
   }
@@ -1340,9 +1285,8 @@ class _RuleRow extends StatelessWidget {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color:
-                                  (isVpnActive ? p.mutedInk : p.warning)
-                                      .withValues(alpha: 0.14),
+                              color: (isVpnActive ? p.mutedInk : p.warning)
+                                  .withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
@@ -1361,9 +1305,8 @@ class _RuleRow extends StatelessWidget {
                       rule.summary,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: choriMono(
-                        textTheme.bodySmall,
-                      ).copyWith(color: p.subtleInk, fontSize: 12),
+                      style: choriMono(textTheme.bodySmall)
+                          .copyWith(color: p.subtleInk, fontSize: 12),
                     ),
                   ],
                 ),
@@ -1541,10 +1484,7 @@ class _RuleEditorResult {
 }
 
 class _RuleEditorDialog extends StatefulWidget {
-  const _RuleEditorDialog({
-    this.existing,
-    required this.onFetchProcesses,
-  });
+  const _RuleEditorDialog({this.existing, required this.onFetchProcesses});
 
   final RoutingRule? existing;
   final Future<List<RunningProcess>> Function() onFetchProcesses;
@@ -1612,9 +1552,8 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
   Future<void> _pickProcess() async {
     final picked = await showDialog<List<String>>(
       context: context,
-      builder: (ctx) => _ProcessPickerDialog(
-        onFetchProcesses: widget.onFetchProcesses,
-      ),
+      builder: (ctx) =>
+          _ProcessPickerDialog(onFetchProcesses: widget.onFetchProcesses),
     );
     if (picked == null || picked.isEmpty || !mounted) return;
     setState(() {
@@ -1717,7 +1656,9 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                 children: [
                   Expanded(
                     child: Text(
-                      widget.existing == null ? 'Add Routing Rule' : 'Edit Rule',
+                      widget.existing == null
+                          ? 'Add Routing Rule'
+                          : 'Edit Rule',
                       style: textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -1751,28 +1692,11 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                         style: textTheme.bodySmall?.copyWith(color: p.mutedInk),
                       ),
                       const SizedBox(height: 6),
-                      SegmentedButton<RoutingAction>(
-                        showSelectedIcon: size.width >= 380,
-                        segments: const [
-                          ButtonSegment(
-                            value: RoutingAction.proxy,
-                            label: Text('Proxy'),
-                            icon: Icon(Icons.vpn_lock_rounded, size: 16),
-                          ),
-                          ButtonSegment(
-                            value: RoutingAction.direct,
-                            label: Text('Direct'),
-                            icon: Icon(Icons.alt_route_rounded, size: 16),
-                          ),
-                          ButtonSegment(
-                            value: RoutingAction.block,
-                            label: Text('Block'),
-                            icon: Icon(Icons.block_rounded, size: 16),
-                          ),
-                        ],
-                        selected: {_action},
-                        onSelectionChanged: (s) =>
-                            setState(() => _action = s.first),
+                      _ActionSwitch(
+                        actions: RoutingAction.values,
+                        value: _action,
+                        showIcons: size.width >= 380,
+                        onChanged: (a) => setState(() => _action = a),
                       ),
                       const SizedBox(height: 16),
 
@@ -1781,8 +1705,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                         key: const ValueKey('editor_section_domain'),
                         icon: Icons.language_rounded,
                         title: '1. Domain',
-                        subtitle:
-                            'Hostnames, *.wildcard, or geosite:ir (separate with commas)',
+                        subtitle: 'Hostnames, *.wildcard, or geosite:ir (separate with commas)',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -1917,8 +1840,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                         key: const ValueKey('editor_section_process'),
                         icon: Icons.apps_rounded,
                         title: '4. Process (System VPN Only)',
-                        subtitle:
-                            'Match app executable or folder path (like Proxifier)',
+                        subtitle: 'Match app executable or folder path (like Proxifier)',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -1945,8 +1867,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                                     controller: _procCtrl,
                                     style: choriMono(textTheme.bodySmall),
                                     decoration: const InputDecoration(
-                                      hintText:
-                                          'Discord.exe, chrome.exe, or C:/Games/',
+                                      hintText: 'Discord.exe, chrome.exe, or C:/Games/',
                                     ),
                                     onSubmitted: (_) =>
                                         _addCommaTokens(_procCtrl, _processes),
@@ -1994,24 +1915,25 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                         icon: Icons.swap_horiz_rounded,
                         title: '5. Protocol',
                         subtitle: 'Transport protocol to match',
-                        child: SegmentedButton<String>(
-                          segments: const [
-                            ButtonSegment(
-                              value: '',
-                              label: Text('All'),
-                            ),
-                            ButtonSegment(
-                              value: 'tcp',
-                              label: Text('TCP'),
-                            ),
-                            ButtonSegment(
-                              value: 'udp',
-                              label: Text('UDP'),
-                            ),
-                          ],
-                          selected: {_network},
-                          onSelectionChanged: (sel) =>
-                              setState(() => _network = sel.first),
+                        child: Builder(
+                          builder: (context) {
+                            const networks = ['', 'tcp', 'udp'];
+                            const labels = ['All', 'TCP', 'UDP'];
+                            return GlassSegmented(
+                              selected: math.max(0, networks.indexOf(_network)),
+                              onChanged: (i) =>
+                                  setState(() => _network = networks[i]),
+                              children: [
+                                for (int i = 0; i < networks.length; i++)
+                                  GlassSegmentItem(
+                                    label: labels[i],
+                                    selected: _network == networks[i],
+                                    onTap: () =>
+                                        setState(() => _network = networks[i]),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ),
 
@@ -2034,9 +1956,9 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                     TextButton.icon(
                       key: const ValueKey('delete_routing_rule_button'),
                       style: TextButton.styleFrom(foregroundColor: p.danger),
-                      onPressed: () => Navigator.of(
-                        context,
-                      ).pop(const _RuleEditorResult.deleted()),
+                      onPressed: () =>
+                          Navigator.of(context)
+                              .pop(const _RuleEditorResult.deleted()),
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
                       label: const Text('Delete'),
                     ),
@@ -2150,9 +2072,8 @@ class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
                   Expanded(
                     child: Text(
                       'Select Running App(s)',
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
                     ),
                   ),
                   IconButton(
@@ -2177,10 +2098,7 @@ class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
                     ? const Center(child: CircularProgressIndicator())
                     : _error.isNotEmpty
                     ? Center(
-                        child: Text(
-                          _error,
-                          style: TextStyle(color: p.danger),
-                        ),
+                        child: Text(_error, style: TextStyle(color: p.danger)),
                       )
                     : ListView.builder(
                         itemCount: filtered.length,
@@ -2243,6 +2161,48 @@ class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Proxy / Direct / Block picker shared by the default rule and the rule
+/// editor.
+class _ActionSwitch extends StatelessWidget {
+  const _ActionSwitch({
+    required this.actions,
+    required this.value,
+    required this.onChanged,
+    this.showIcons = false,
+    this.segmentWidth,
+  });
+
+  final List<RoutingAction> actions;
+  final RoutingAction value;
+  final ValueChanged<RoutingAction> onChanged;
+  final bool showIcons;
+  final double? segmentWidth;
+
+  static IconData _icon(RoutingAction a) => switch (a) {
+    RoutingAction.proxy => Icons.vpn_lock_rounded,
+    RoutingAction.direct => Icons.alt_route_rounded,
+    RoutingAction.block => Icons.block_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassSegmented(
+      selected: math.max(0, actions.indexOf(value)),
+      onChanged: (i) => onChanged(actions[i]),
+      segmentWidth: segmentWidth,
+      children: [
+        for (final a in actions)
+          GlassSegmentItem(
+            label: a.label,
+            icon: showIcons ? _icon(a) : null,
+            selected: a == value,
+            onTap: () => onChanged(a),
+          ),
+      ],
     );
   }
 }

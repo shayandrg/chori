@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import 'glass.dart';
+import 'glass_segmented.dart';
 import 'route_icons.dart';
 
 /// Bottom navigation: Routes, Connect, Settings.
 ///
-/// A floating glass bar. The selected tab sits under a brighter lens that
-/// slides between tabs.
+/// A floating glass bar. The selected tab sits on a brighter pill. While it
+/// moves, or is held and dragged, the pill lifts into a clear lens that bends
+/// and magnifies the labels under it.
 class ChoriGlassBottomNav extends StatelessWidget {
   const ChoriGlassBottomNav({
     super.key,
@@ -38,7 +40,6 @@ class ChoriGlassBottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ink2 = glassSecondaryInk(context);
-    final bool still = MediaQuery.disableAnimationsOf(context);
     final connectStatus = _connectStatus;
     final String connectStatusLabel = switch (connectStatus) {
       _ConnectNavStatus.connecting => 'connecting',
@@ -52,76 +53,48 @@ class ChoriGlassBottomNav extends StatelessWidget {
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: SizedBox(
+          constraints: const BoxConstraints(maxWidth: kChoriContentMaxWidth),
+          child: GlassSegmented(
+            selected: currentIndex,
+            onChanged: onChanged,
+            surface: GlassSegmentedSurface.glass,
+            radius: 30,
+            padding: 6,
+            gap: _gap,
             height: 60,
-            child: Glass(
-              radius: 30,
-              padding: const EdgeInsets.all(6),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final double tabW = (constraints.maxWidth - _gap * 2) / 3;
-                  return Stack(
-                    children: [
-                      AnimatedPositioned(
-                        duration: still
-                            ? Duration.zero
-                            : const Duration(milliseconds: 420),
-                        curve: Curves.easeInOutCubic,
-                        left: currentIndex * (tabW + _gap),
-                        top: 0,
-                        bottom: 0,
-                        width: tabW,
-                        child: const GlassLens(radius: 24),
-                      ),
-                      Positioned.fill(
-                        // Stretch so each tab, selected or not, is clickable
-                        // across its whole slot, not just its label.
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _NavItem(
-                              key: const ValueKey('nav_scan'),
-                              label: 'Routes',
-                              iconBuilder: (color) =>
-                                  AutoRouteIcon(size: 18, color: color),
-                              selected: currentIndex == 0,
-                              idleColor: ink2,
-                              isScanning: isScanning,
-                              showScanningOverlay: true,
-                              statusLabel: isScanning ? 'scanning' : '',
-                              onTap: () => onChanged(0),
-                            ),
-                            const SizedBox(width: _gap),
-                            _NavItem(
-                              key: const ValueKey('nav_connect'),
-                              label: 'Connect',
-                              iconBuilder: (color) => _ConnectStatusIcon(
-                                status: connectStatus,
-                                defaultColor: color,
-                              ),
-                              selected: currentIndex == 1,
-                              idleColor: ink2,
-                              statusLabel: connectStatusLabel,
-                              onTap: () => onChanged(1),
-                            ),
-                            const SizedBox(width: _gap),
-                            _NavItem(
-                              key: const ValueKey('nav_settings'),
-                              label: 'Settings',
-                              icon: Icons.tune_rounded,
-                              selected: currentIndex == 2,
-                              idleColor: ink2,
-                              onTap: () => onChanged(2),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
+            children: [
+              _NavItem(
+                key: const ValueKey('nav_scan'),
+                label: 'Routes',
+                iconBuilder: (color) => AutoRouteIcon(size: 18, color: color),
+                selected: currentIndex == 0,
+                idleColor: ink2,
+                isScanning: isScanning,
+                showScanningOverlay: true,
+                statusLabel: isScanning ? 'scanning' : '',
+                onTap: () => onChanged(0),
               ),
-            ),
+              _NavItem(
+                key: const ValueKey('nav_connect'),
+                label: 'Connect',
+                iconBuilder: (color) => _ConnectStatusIcon(
+                  status: connectStatus,
+                  defaultColor: color,
+                ),
+                selected: currentIndex == 1,
+                idleColor: ink2,
+                statusLabel: connectStatusLabel,
+                onTap: () => onChanged(1),
+              ),
+              _NavItem(
+                key: const ValueKey('nav_settings'),
+                label: 'Settings',
+                icon: Icons.tune_rounded,
+                selected: currentIndex == 2,
+                idleColor: ink2,
+                onTap: () => onChanged(2),
+              ),
+            ],
           ),
         ),
       ),
@@ -132,10 +105,7 @@ class ChoriGlassBottomNav extends StatelessWidget {
 enum _ConnectNavStatus { disconnected, connecting, connected, blocked }
 
 class _ConnectStatusIcon extends StatefulWidget {
-  const _ConnectStatusIcon({
-    required this.status,
-    required this.defaultColor,
-  });
+  const _ConnectStatusIcon({required this.status, required this.defaultColor});
 
   final _ConnectNavStatus status;
   final Color defaultColor;
@@ -312,7 +282,10 @@ class _NavItem extends StatelessWidget {
                     transitionBuilder: (child, anim) => FadeTransition(
                       opacity: anim,
                       child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.9, end: 1.0).animate(anim),
+                        scale: Tween<double>(
+                          begin: 0.9,
+                          end: 1.0,
+                        ).animate(anim),
                         child: child,
                       ),
                     ),
@@ -338,7 +311,9 @@ class _NavItem extends StatelessWidget {
                                     maxLines: 1,
                                     softWrap: false,
                                     style:
-                                        (Theme.of(context).textTheme.bodyMedium ??
+                                        (Theme.of(context)
+                                                    .textTheme
+                                                    .bodyMedium ??
                                                 const TextStyle())
                                             .copyWith(
                                               fontSize: 13,
@@ -372,7 +347,10 @@ class _NavItem extends StatelessWidget {
                     child: AnimatedOpacity(
                       duration: animDuration,
                       opacity: isScanning ? 0.72 : 1.0,
-                      child: FittedBox(fit: BoxFit.scaleDown, child: primaryRow),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: primaryRow,
+                      ),
                     ),
                   ),
                 ),
@@ -380,28 +358,11 @@ class _NavItem extends StatelessWidget {
             ),
           );
 
-    return Expanded(
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: statusLabel.isNotEmpty ? '$label, $statusLabel' : label,
-        excludeSemantics: true,
-        child: Material(
-          type: MaterialType.transparency,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            mouseCursor: SystemMouseCursors.click,
-            // The sliding lens is the only feedback; no hover or press fill.
-            overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-            splashFactory: NoSplash.splashFactory,
-            child: content,
-          ),
-        ),
-      ),
+    return GlassSegmentTap(
+      selected: selected,
+      onTap: onTap,
+      semanticLabel: statusLabel.isNotEmpty ? '$label, $statusLabel' : label,
+      child: content,
     );
   }
 }

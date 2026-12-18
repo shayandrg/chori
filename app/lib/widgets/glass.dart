@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../theme/app_theme.dart';
+import 'liquid_lens.dart';
 
 /// What the window's status light shows.
 enum LightStatus { off, finding, on, blocked }
@@ -32,9 +34,15 @@ class _GlassLook {
     required this.rimSoft,
     required this.fill,
     required this.fillEdge,
+    required this.sheenTop,
+    required this.sheenBottom,
     required this.lensTop,
     required this.lensBottom,
     required this.shadow,
+    required this.lensTint,
+    required this.fadeFill,
+    required this.pillTint,
+    required this.channelTint,
   });
 
   final Color tintTop;
@@ -44,9 +52,27 @@ class _GlassLook {
   final Color rimSoft;
   final Color fill;
   final Color fillEdge;
+
+  /// Top and bottom of the sheen on small glass that sits on a glass panel.
+  final Color sheenTop;
+  final Color sheenBottom;
   final Color lensTop;
   final Color lensBottom;
   final Color shadow;
+
+  /// Tint of the refracting glass. Strong enough to keep labels readable
+  /// over bright content.
+  final Color lensTint;
+
+  /// Shown while a menu or sheet fades in, before the glass can read what is
+  /// behind it. Close to how the finished glass reads, so nothing jumps.
+  final Color fadeFill;
+
+  /// Tint of the bright glass pill that marks a selection.
+  final Color pillTint;
+
+  /// Tint of the recessed glass channel that holds a segmented control.
+  final Color channelTint;
 
   static const dark = _GlassLook(
     tintTop: Color(0x1CFFFFFF), // 11%
@@ -56,9 +82,15 @@ class _GlassLook {
     rimSoft: Color(0x38FFFFFF),
     fill: Color(0x12FFFFFF), // 7%
     fillEdge: Color(0x0FFFFFFF),
+    sheenTop: Color(0x17FFFFFF), // 9%
+    sheenBottom: Color(0x08FFFFFF), // 3%
     lensTop: Color(0x33FFFFFF),
     lensBottom: Color(0x17FFFFFF),
     shadow: Color(0x61000000), // 38%
+    lensTint: Color(0x5214181D), // 32%
+    fadeFill: Color(0xD9151A20), // 85%
+    pillTint: Color(0x2BFFFFFF), // 17%
+    channelTint: Color(0x2E000000), // 18%
   );
 
   static const light = _GlassLook(
@@ -69,9 +101,15 @@ class _GlassLook {
     rimSoft: Color(0x80FFFFFF),
     fill: Color(0x0A000000),
     fillEdge: Color(0x0F000000),
+    sheenTop: Color(0x66FFFFFF),
+    sheenBottom: Color(0x0A000000),
     lensTop: Color(0xF2FFFFFF),
     lensBottom: Color(0xC7FFFFFF),
     shadow: Color(0x24000000),
+    lensTint: Color(0x8CFFFFFF),
+    fadeFill: Color(0xE6F4F6FA),
+    pillTint: Color(0xB3FFFFFF),
+    channelTint: Color(0x14000000),
   );
 
   static _GlassLook of(BuildContext context) =>
@@ -89,11 +127,14 @@ const List<double> _saturate170 = <double>[
 
 final ui.ImageFilter _glassFilter = ui.ImageFilter.compose(
   outer: const ColorFilter.matrix(_saturate170),
-  inner: ui.ImageFilter.blur(
-    sigmaX: 24,
-    sigmaY: 24,
-    tileMode: TileMode.clamp,
-  ),
+  inner: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24, tileMode: TileMode.clamp),
+);
+
+/// Softer than [_glassFilter]: shapes behind the glass stay recognizable, which
+/// is what makes the bend at the edge visible.
+final ui.ImageFilter _liquidFilter = ui.ImageFilter.compose(
+  outer: const ColorFilter.matrix(_saturate170),
+  inner: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7, tileMode: TileMode.clamp),
 );
 
 /// A floating control surface: the tab bar, the control dock, route tiles.
@@ -132,30 +173,67 @@ class Glass extends StatelessWidget {
       );
     }
 
-    return CustomPaint(
-      painter: shadow ? _OuterShadowPainter(radius, look.shadow) : null,
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: BackdropFilter(
-          filter: _glassFilter,
-          child: CustomPaint(
-            foregroundPainter: _RimPainter(
+    final program = LiquidGlassProgram.instance;
+    return ValueListenableBuilder<ui.FragmentProgram?>(
+      valueListenable: program,
+      child: content,
+      builder: (context, loaded, child) => CustomPaint(
+        painter: shadow ? _OuterShadowPainter(radius, look.shadow) : null,
+        child: loaded == null
+            ? _frosted(look, borderRadius, child!)
+            : _liquid(look, borderRadius, loaded, child!),
+      ),
+    );
+  }
+
+  Widget _liquid(
+    _GlassLook look,
+    BorderRadius borderRadius,
+    ui.FragmentProgram program,
+    Widget content,
+  ) {
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: LiquidLens(
+            program: program,
+            backdrop: _liquidFilter,
+            fadeColor: look.fadeFill,
+            optics: LensOptics(
               radius: radius,
-              bright: look.rimBright,
-              soft: look.rimSoft,
+              dispersion: 1,
+              tint: look.lensTint,
             ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: borderRadius,
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [look.tintTop, look.tintBottom],
-                ),
-                border: Border.all(color: look.edge),
+          ),
+        ),
+        ClipRRect(borderRadius: borderRadius, child: content),
+      ],
+    );
+  }
+
+  Widget _frosted(_GlassLook look, BorderRadius borderRadius, Widget content) {
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: BackdropFilter(
+        filter: _glassFilter,
+        child: CustomPaint(
+          foregroundPainter: _RimPainter(
+            radius: radius,
+            bright: look.rimBright,
+            soft: look.rimSoft,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [look.tintTop, look.tintBottom],
               ),
-              child: content,
+              border: Border.all(color: look.edge),
             ),
+            child: content,
           ),
         ),
       ),
@@ -175,10 +253,147 @@ BoxDecoration glassFillDecoration(BuildContext context, {double radius = 16}) {
   }
   final look = _GlassLook.of(context);
   return BoxDecoration(
-    color: look.fill,
+    gradient: LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [look.sheenTop, look.sheenBottom],
+    ),
     borderRadius: BorderRadius.circular(radius),
-    border: Border.all(color: look.fillEdge),
+    border: _GlassRimBorder(look, radius),
   );
+}
+
+/// Outlined button that sits on a glass panel, such as Rescan. Shares the
+/// rim-lit look of [glassFillDecoration].
+ButtonStyle glassButtonStyle(
+  BuildContext context, {
+  double radius = 14,
+  double minHeight = 44,
+  EdgeInsetsGeometry padding = const EdgeInsets.symmetric(horizontal: 16),
+}) {
+  final base = OutlinedButton.styleFrom(
+    minimumSize: Size(0, minHeight),
+    padding: padding,
+  );
+  if (glassIsSolid(context)) {
+    final p = ChoriTheme.paletteOf(context);
+    return base.copyWith(
+      backgroundColor: WidgetStatePropertyAll(p.surface),
+      side: WidgetStatePropertyAll(BorderSide(color: p.border)),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
+      ),
+    );
+  }
+  final look = _GlassLook.of(context);
+  return base.copyWith(
+    backgroundColor: WidgetStatePropertyAll(look.fill),
+    overlayColor: glassOverlay(context),
+    side: const WidgetStatePropertyAll(BorderSide.none),
+    shape: WidgetStatePropertyAll(_GlassRimShape(look, radius)),
+  );
+}
+
+/// Shape for a control that sits on a glass panel and paints its own fill
+/// with [glassFillColor], such as a picker or a secondary button.
+OutlinedBorder glassFillShape(BuildContext context, {double radius = 16}) {
+  if (glassIsSolid(context)) {
+    return RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(radius),
+      side: BorderSide(color: ChoriTheme.paletteOf(context).border),
+    );
+  }
+  return _GlassRimShape(_GlassLook.of(context), radius);
+}
+
+/// The light a small piece of glass catches on its edge: bright at the top
+/// left, a fainter echo at the bottom right.
+void _paintGlassRim(Canvas canvas, RRect rrect, _GlassLook look) {
+  final rim = rrect.deflate(0.5);
+  canvas.drawRRect(
+    rim,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          look.rimBright.withValues(alpha: look.rimBright.a * 0.75),
+          look.fillEdge,
+          look.fillEdge,
+          look.rimSoft.withValues(alpha: look.rimSoft.a * 0.8),
+        ],
+        stops: const [0, 0.38, 0.62, 1],
+      ).createShader(rim.outerRect),
+  );
+}
+
+class _GlassRimBorder extends BoxBorder {
+  const _GlassRimBorder(this.look, this.radius);
+
+  final _GlassLook look;
+  final double radius;
+
+  @override
+  BorderSide get top => BorderSide.none;
+
+  @override
+  BorderSide get bottom => BorderSide.none;
+
+  @override
+  bool get isUniform => true;
+
+  @override
+  EdgeInsetsGeometry get dimensions => const EdgeInsets.all(1);
+
+  @override
+  ShapeBorder scale(double t) => this;
+
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    TextDirection? textDirection,
+    BoxShape shape = BoxShape.rectangle,
+    BorderRadius? borderRadius,
+  }) {
+    final r =
+        borderRadius?.resolve(textDirection) ?? BorderRadius.circular(radius);
+    _paintGlassRim(canvas, r.toRRect(rect), look);
+  }
+}
+
+class _GlassRimShape extends OutlinedBorder {
+  const _GlassRimShape(this.look, this.radius);
+
+  final _GlassLook look;
+  final double radius;
+
+  RoundedRectangleBorder get _shape =>
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius));
+
+  @override
+  OutlinedBorder copyWith({BorderSide? side}) => this;
+
+  @override
+  EdgeInsetsGeometry get dimensions => const EdgeInsets.all(1);
+
+  @override
+  Path getInnerPath(Rect rect, {TextDirection? textDirection}) =>
+      _shape.getInnerPath(rect, textDirection: textDirection);
+
+  @override
+  Path getOuterPath(Rect rect, {TextDirection? textDirection}) =>
+      _shape.getOuterPath(rect, textDirection: textDirection);
+
+  @override
+  void paint(Canvas canvas, Rect rect, {TextDirection? textDirection}) {
+    _paintGlassRim(canvas, BorderRadius.circular(radius).toRRect(rect), look);
+  }
+
+  @override
+  ShapeBorder scale(double t) => _GlassRimShape(look, radius * t);
 }
 
 Color glassFillColor(BuildContext context) => glassIsSolid(context)
@@ -312,7 +527,7 @@ class GlassMenu<T> extends PopupMenuEntry<T> {
   final List<GlassMenuItem<T>> items;
 
   static const double _rowHeight = 44;
-  static const double _twoLineHeight = 52;
+  static const double _twoLineHeight = 56;
   static const double _gapHeight = 9;
 
   @override
@@ -365,26 +580,56 @@ class _GlassMenuState<T> extends State<GlassMenu<T>> {
   }
 }
 
-class _GlassMenuRow<T> extends StatelessWidget {
-  const _GlassMenuRow({required this.option});
+/// Shared selectable option row styled consistently with [GlassMenu].
+class GlassMenuRow extends StatelessWidget {
+  const GlassMenuRow({
+    super.key,
+    required this.label,
+    this.subtitle,
+    this.icon,
+    this.hint,
+    this.trailing,
+    this.labelTrailing,
+    this.selected = false,
+    this.enabled = true,
+    this.mono = false,
+    this.subtitleMono = false,
+    this.showCheck = true,
+    this.labelWeight,
+    this.onTap,
+  });
 
-  final GlassMenuOption<T> option;
+  final String label;
+  final String? subtitle;
+  final IconData? icon;
+  final String? hint;
+  final Widget? trailing;
+  final Widget? labelTrailing;
+  final bool selected;
+  final bool enabled;
+  final bool mono;
+  final bool subtitleMono;
+  final bool showCheck;
+  final FontWeight? labelWeight;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
     final ink2 = glassSecondaryInk(context);
-    final bool enabled = option.enabled;
     final Color labelColor = enabled ? p.ink : p.ink.withValues(alpha: 0.38);
     final base = textTheme.bodyMedium?.copyWith(
       color: labelColor,
-      fontWeight: option.selected ? FontWeight.w600 : FontWeight.w400,
+      fontWeight: labelWeight ?? (selected ? FontWeight.w600 : FontWeight.w400),
     );
+    final titleStyle = mono ? choriMono(base) : base;
+    final subtitleBase = textTheme.bodySmall?.copyWith(color: ink2);
+    final subtitleStyle = subtitleMono ? choriMono(subtitleBase) : subtitleBase;
 
     return Semantics(
       button: true,
-      selected: option.selected,
+      selected: selected,
       enabled: enabled,
       child: Material(
         type: MaterialType.transparency,
@@ -394,14 +639,12 @@ class _GlassMenuRow<T> extends StatelessWidget {
               ? SystemMouseCursors.click
               : SystemMouseCursors.basic,
           overlayColor: glassOverlay(context),
-          onTap: enabled
-              ? () => Navigator.of(context).pop<T>(option.value)
-              : null,
+          onTap: enabled ? onTap : null,
           child: Ink(
-            height: option.subtitle == null
+            height: subtitle == null
                 ? GlassMenu._rowHeight
                 : GlassMenu._twoLineHeight,
-            decoration: option.selected
+            decoration: selected
                 ? BoxDecoration(
                     color: glassSelectedColor(context),
                     borderRadius: BorderRadius.circular(14),
@@ -410,13 +653,11 @@ class _GlassMenuRow<T> extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               children: [
-                if (option.icon case final IconData icon) ...[
+                if (icon case final IconData leadingIcon) ...[
                   Icon(
-                    icon,
+                    leadingIcon,
                     size: 18,
-                    color: !enabled
-                        ? labelColor
-                        : (option.selected ? p.ink : ink2),
+                    color: !enabled ? labelColor : (selected ? p.ink : ink2),
                   ),
                   const SizedBox(width: 12),
                 ],
@@ -425,31 +666,53 @@ class _GlassMenuRow<T> extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        option.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: option.mono ? choriMono(base) : base,
-                      ),
-                      if (option.subtitle case final String sub)
+                      if (labelTrailing == null)
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: titleStyle,
+                        )
+                      else
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: titleStyle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            labelTrailing!,
+                          ],
+                        ),
+                      if (subtitle case final String sub) ...[
+                        const SizedBox(height: 2),
                         Text(
                           sub,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: textTheme.bodySmall?.copyWith(color: ink2),
+                          style: subtitleStyle,
                         ),
+                      ],
                     ],
                   ),
                 ),
-                if (option.hint case final String hint) ...[
+                if (hint case final String hintText) ...[
                   const SizedBox(width: 12),
-                  Text(hint, style: textTheme.bodySmall?.copyWith(color: ink2)),
+                  Text(
+                    hintText,
+                    style: textTheme.bodySmall?.copyWith(color: ink2),
+                  ),
                 ],
-                if (option.trailing case final Widget t) ...[
+                if (trailing case final Widget t) ...[
                   const SizedBox(width: 8),
                   t,
                 ],
-                if (option.selected) ...[
+                if (showCheck && selected) ...[
                   const SizedBox(width: 8),
                   Icon(Icons.check_rounded, size: 18, color: p.ink),
                 ],
@@ -457,6 +720,123 @@ class _GlassMenuRow<T> extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _GlassMenuRow<T> extends StatelessWidget {
+  const _GlassMenuRow({required this.option});
+
+  final GlassMenuOption<T> option;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassMenuRow(
+      label: option.label,
+      subtitle: option.subtitle,
+      icon: option.icon,
+      hint: option.hint,
+      trailing: option.trailing,
+      selected: option.selected,
+      enabled: option.enabled,
+      mono: option.mono,
+      onTap: option.enabled
+          ? () => Navigator.of(context).pop<T>(option.value)
+          : null,
+    );
+  }
+}
+
+class RouteSectionLabel extends StatelessWidget {
+  const RouteSectionLabel(
+    this.text, {
+    super.key,
+    this.onTap,
+    this.toggleKey,
+    this.trailingListenable,
+    this.trailingBuilder,
+    this.padding,
+  });
+
+  final String text;
+
+  /// When set, tapping the label switches the bridge sort order.
+  final VoidCallback? onTap;
+  final Key? toggleKey;
+  final ValueListenable<int>? trailingListenable;
+  final String? Function()? trailingBuilder;
+  final EdgeInsetsGeometry? padding;
+
+  Widget _buildTrailing(TextStyle? style) {
+    if (trailingBuilder == null) return const SizedBox.shrink();
+    Widget buildText() {
+      final value = trailingBuilder!();
+      if (value == null || value.isEmpty) return const SizedBox.shrink();
+      return Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+
+    if (trailingListenable == null) return buildText();
+    return ValueListenableBuilder<int>(
+      valueListenable: trailingListenable!,
+      builder: (context, _, _) => buildText(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final style = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(fontSize: 13, color: p.subtleInk);
+    final trailing = _buildTrailing(style);
+    if (onTap == null) {
+      return Padding(
+        padding: padding ?? const EdgeInsets.fromLTRB(8, 16, 8, 6),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (trailingBuilder != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Align(alignment: Alignment.centerRight, child: trailing),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: padding ?? const EdgeInsets.only(top: 8, right: 8),
+      child: Row(
+        children: [
+          TextButton.icon(
+            key: toggleKey,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              foregroundColor: p.subtleInk,
+            ),
+            onPressed: onTap,
+            icon: const Icon(Icons.swap_vert_rounded, size: 16),
+            label: Text(text, style: style),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Align(alignment: Alignment.centerRight, child: trailing),
+          ),
+        ],
       ),
     );
   }
@@ -481,7 +861,7 @@ class GlassLens extends StatelessWidget {
       );
     }
     final look = _GlassLook.of(context);
-    return CustomPaint(
+    final flat = CustomPaint(
       foregroundPainter: _RimPainter(
         radius: radius,
         bright: look.rimBright.withValues(alpha: look.rimBright.a * 0.7),
@@ -497,6 +877,79 @@ class GlassLens extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return ValueListenableBuilder<ui.FragmentProgram?>(
+      valueListenable: LiquidGlassProgram.instance,
+      builder: (context, program, _) => program == null
+          ? flat
+          : LiquidLens(
+              program: program,
+              fadeColor: look.lensBottom,
+              optics: LensOptics(
+                radius: radius,
+                bevel: math.min(12, radius),
+                bend: 10,
+                zoom: 1.04,
+                dispersion: 0.6,
+                tint: look.pillTint,
+              ),
+            ),
+    );
+  }
+}
+
+/// Recessed glass channel for a control that sits on a glass panel, such as
+/// the segmented filter. Its edge bends outward, so it reads as set into the
+/// panel rather than laid on top of it.
+class GlassChannel extends StatelessWidget {
+  const GlassChannel({
+    super.key,
+    required this.child,
+    this.radius = 12,
+    this.padding = EdgeInsets.zero,
+  });
+
+  final Widget child;
+  final double radius;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = Padding(padding: padding, child: child);
+    if (glassIsSolid(context)) {
+      return DecoratedBox(
+        decoration: glassFillDecoration(context, radius: radius),
+        child: content,
+      );
+    }
+    final look = _GlassLook.of(context);
+    return ValueListenableBuilder<ui.FragmentProgram?>(
+      valueListenable: LiquidGlassProgram.instance,
+      child: content,
+      builder: (context, program, content) => program == null
+          ? DecoratedBox(
+              decoration: glassFillDecoration(context, radius: radius),
+              child: content,
+            )
+          : Stack(
+              fit: StackFit.passthrough,
+              children: [
+                Positioned.fill(
+                  child: LiquidLens(
+                    program: program,
+                    fadeColor: look.fill,
+                    optics: LensOptics(
+                      radius: radius,
+                      bevel: math.min(8, radius),
+                      bend: -6,
+                      light: 0.55,
+                      tint: look.channelTint,
+                    ),
+                  ),
+                ),
+                content!,
+              ],
+            ),
     );
   }
 }
@@ -746,7 +1199,8 @@ class _StatusLightPainter extends CustomPainter {
       _oklabLerp(from.color, to.color, t),
       bloom,
     )!;
-    final double horizon = ui.lerpDouble(from.horizon, to.horizon, t)!
+    final double horizon = ui
+        .lerpDouble(from.horizon, to.horizon, t)!
         .clamp(0.0, 1.0);
 
     // Overdraw by 1px inside the hard-clipped RepaintBoundary with AA off so

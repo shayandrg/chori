@@ -126,6 +126,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _disposed = false;
   String _initError = '';
   int _focusProxyPortTrigger = 0;
+  RouteMode? _routesFilterMode;
+  int _routesFilterTrigger = 0;
 
   EngineStatus _status = const EngineStatus();
   final ValueNotifier<EngineStatus> _statusNotifier =
@@ -145,6 +147,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ValueNotifier<ScanProgress> _savedProgressNotifier =
       ValueNotifier<ScanProgress>(const ScanProgress());
   DirectSpeedStatus _directSpeed = const DirectSpeedStatus();
+  int _allScannedAt = 0;
+  int _fragmentScannedAt = 0;
+  int _cdnScannedAt = 0;
+  int _bridgeScannedAt = 0;
   Timer? _persistDebounceTimer;
   Timer? _uiCoalesceTimer;
   final List<ProxyChainItem> _chains = [];
@@ -187,7 +193,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool direct,
     ProxyChainItem? rollbackChain,
     TunnelMode? rollbackMode,
-  })? _lastFailedConnect;
+  })?
+  _lastFailedConnect;
   ProxyChainItem? _pendingConnectChain;
   TunnelMode? _pendingConnectMode;
   bool _pendingConnectDirect = false;
@@ -240,7 +247,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not install the update. Try again.')),
+        const SnackBar(
+          content: Text('Could not install the update. Try again.'),
+        ),
       );
     }
   }
@@ -467,8 +476,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         '↑ ${formatBandwidth(_status.uplinkBytesPerSec)}';
     final state = switch (light) {
       LightStatus.off => 'Not connected',
-      LightStatus.finding =>
-        _busyConnecting ? 'Connecting' : 'Finding a route',
+      LightStatus.finding => _busyConnecting ? 'Connecting' : 'Finding a route',
       LightStatus.blocked => 'Traffic blocked',
       LightStatus.on => '${_status.mode.label}\n$speeds',
     };
@@ -506,6 +514,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       sortOrderFound: _sortMode == ChainSortMode.orderFound,
       directSpeedBytesPerSec: _directSpeed.speedBytesPerSec,
       directSpeedTestedAt: _directSpeed.testedAt,
+      allScannedAt: _allScannedAt,
+      fragmentScannedAt: _fragmentScannedAt,
+      cdnScannedAt: _cdnScannedAt,
+      bridgeScannedAt: _bridgeScannedAt,
     );
   }
 
@@ -859,6 +871,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           testedAt: saved.directSpeedTestedAt,
         );
       }
+      _allScannedAt = saved.allScannedAt;
+      _fragmentScannedAt = saved.fragmentScannedAt;
+      _cdnScannedAt = saved.cdnScannedAt;
+      _bridgeScannedAt = saved.bridgeScannedAt;
     });
     if (effectiveSettings.runAtStartup != saved.settings.runAtStartup) {
       _persistState();
@@ -903,6 +919,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           if (wasRunning &&
               !p.running &&
+              p.phase != 'stopped' &&
+              p.phase != 'error') {
+            _bridgeScannedAt = DateTime.now().millisecondsSinceEpoch;
+          }
+          if (wasRunning &&
+              !p.running &&
               (_chains.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
@@ -910,6 +932,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             final bool shouldAutoConnect = _autoConnectAfterFullScan;
             _isFullScan = false;
             _autoConnectAfterFullScan = false;
+            if (p.phase != 'stopped' && p.phase != 'error') {
+              _allScannedAt = DateTime.now().millisecondsSinceEpoch;
+            }
+            _persistState();
             _scheduleUiRefresh();
             if (shouldAutoConnect &&
                 p.phase != 'stopped' &&
@@ -925,8 +951,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 );
               } else {
-                _connectError =
-                    'No working CDN, Fragment, or Bridge endpoints found during scan.';
+                _connectError = 'No working CDN, Fragment, or Bridge endpoints found during scan.';
                 _scheduleUiRefresh();
               }
             } else if (p.phase != 'stopped') {
@@ -975,6 +1000,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } else {
             _selectedChain ??= item;
           }
+          _bridgeScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateBridgeCaches();
           _scheduleUiRefresh(coalesce: _chains.length > 1);
           _schedulePersistState();
@@ -1009,6 +1035,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _selectedChain ??= _savedChains.isNotEmpty
               ? _savedChains.first
               : _chains.first;
+          _bridgeScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateBridgeCaches();
           _scheduleUiRefresh(coalesce: _chains.length > 1);
           _schedulePersistState();
@@ -1029,6 +1056,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           if (structuralChange) {
             _scheduleUiRefresh();
+          }
+          if (wasRunning &&
+              !p.running &&
+              p.phase != 'stopped' &&
+              p.phase != 'error') {
+            _cdnScannedAt = DateTime.now().millisecondsSinceEpoch;
           }
           if (wasRunning &&
               !p.running &&
@@ -1090,6 +1123,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } else {
             _selectedCdn ??= item;
           }
+          _cdnScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateCdnCaches();
           _scheduleUiRefresh(coalesce: _cdnItems.length > 1);
           _schedulePersistState();
@@ -1124,6 +1158,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _selectedCdn ??= _savedCdnItems.isNotEmpty
               ? _savedCdnItems.first
               : _cdnItems.first;
+          _cdnScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateCdnCaches();
           _scheduleUiRefresh(coalesce: _cdnItems.length > 1);
           _schedulePersistState();
@@ -1145,6 +1180,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           if (structuralChange) {
             _scheduleUiRefresh();
+          }
+          if (wasRunning &&
+              !p.running &&
+              p.phase != 'stopped' &&
+              p.phase != 'error') {
+            _fragmentScannedAt = DateTime.now().millisecondsSinceEpoch;
           }
           if (wasRunning &&
               !p.running &&
@@ -1207,6 +1248,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } else {
             _selectedFragment ??= item;
           }
+          _fragmentScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateFragCaches();
           _scheduleUiRefresh(coalesce: _fragmentItems.length > 1);
           _schedulePersistState();
@@ -1241,6 +1283,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _selectedFragment ??= _savedFragmentItems.isNotEmpty
               ? _savedFragmentItems.first
               : _fragmentItems.first;
+          _fragmentScannedAt = DateTime.now().millisecondsSinceEpoch;
           _invalidateFragCaches();
           _scheduleUiRefresh(coalesce: _fragmentItems.length > 1);
           _schedulePersistState();
@@ -1280,14 +1323,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _scheduleUiRefresh();
           }
           if (wasRunning && !p.running) {
-            _persistState();
             if (_isRetestingAll && _retestAllStage == 3) {
               _isRetestingAll = false;
+              if (p.phase != 'stopped' && p.phase != 'error') {
+                _allScannedAt = DateTime.now().millisecondsSinceEpoch;
+              }
               _scheduleUiRefresh();
               if (p.phase != 'stopped') {
                 _maybeSwitchAutoToFasterAfterScan();
               }
             }
+            _persistState();
           }
         },
         onSavedItemTested: (item, alive) {
@@ -1499,7 +1545,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } else {
         try {
           await _client!.reconcileSystemProxy(
-            expectSystemProxy: st.connected && st.mode == TunnelMode.systemProxy,
+            expectSystemProxy:
+                st.connected && st.mode == TunnelMode.systemProxy,
             proxyPort: _settings.proxyPort,
           );
         } catch (_) {}
@@ -1518,6 +1565,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool isRetest = items.isNotEmpty;
     setState(() {
       _chains.clear();
+      _bridgeScannedAt = 0;
       _invalidateBridgeCaches();
       if (!_status.connected) {
         final selected = _selectedChain;
@@ -1575,6 +1623,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool isRetest = items.isNotEmpty;
     setState(() {
       _cdnItems.clear();
+      _cdnScannedAt = 0;
       _invalidateCdnCaches();
       if (!_status.connected) {
         final selected = _selectedCdn;
@@ -1633,6 +1682,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool isRetest = items.isNotEmpty;
     setState(() {
       _fragmentItems.clear();
+      _fragmentScannedAt = 0;
       _invalidateFragCaches();
       if (!_status.connected) {
         final selected = _selectedFragment;
@@ -1835,7 +1885,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
     if (mounted) {
-      setState(() => _isRetestingAll = false);
+      setState(() {
+        _isRetestingAll = false;
+        _allScannedAt = DateTime.now().millisecondsSinceEpoch;
+      });
+      _persistState();
       _maybeSwitchAutoToFasterAfterScan();
     }
   }
@@ -1861,6 +1915,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       if (cdn) {
         _cdnItems.clear();
+        _cdnScannedAt = 0;
         _cdnProgress = const ScanProgress();
         _cdnProgressNotifier.value = _cdnProgress;
         if (!_isCdnSaved(_selectedCdn?.hop.id ?? '')) {
@@ -1869,6 +1924,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (fragment) {
         _fragmentItems.clear();
+        _fragmentScannedAt = 0;
         _fragmentProgress = const ScanProgress();
         _fragmentProgressNotifier.value = _fragmentProgress;
         if (!_isFragmentSaved(_selectedFragment?.hop.id ?? '')) {
@@ -1877,6 +1933,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (bridge) {
         _chains.clear();
+        _bridgeScannedAt = 0;
         _progress = ScanProgress(mainConfigRemark: _progress.mainConfigRemark);
         _progressNotifier.value = _progress;
         if (!_isChainSaved(_selectedChain?.hop.id ?? '')) {
@@ -1919,6 +1976,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _clearAll() {
     _directSpeed = const DirectSpeedStatus();
+    _allScannedAt = 0;
     _clearScanned(cdn: true, fragment: true, bridge: true);
   }
 
@@ -2414,7 +2472,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       bool direct,
       ProxyChainItem? rollbackChain,
       TunnelMode? rollbackMode,
-    })? failedConnect,
+    })?
+    failedConnect,
   ) async {
     if (!mounted || _disposed) return;
     if (failedConnect != null) {
@@ -2954,15 +3013,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor: glassFillColor(context),
-                              foregroundColor: p.ink,
-                              side: BorderSide(color: glassFillEdge(context)),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ).copyWith(
-                              overlayColor: glassOverlay(context),
+                            style: glassButtonStyle(context).copyWith(
+                              foregroundColor: WidgetStatePropertyAll(p.ink),
                             ),
                             onPressed: () => Navigator.pop(context, false),
                             child: const Text('Cancel'),
@@ -3098,12 +3150,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         prevSettings.geoDataConfig.toJson().toString() !=
             _settings.geoDataConfig.toJson().toString()) {
       unawaited(
-        _client!.setGeoDataConfig(_settings.geoDataConfig).then((st) {
-          if (mounted && !_disposed) {
-            _geoStatus = st;
-            _geoStatusNotifier.value = st;
-          }
-        }).catchError((_) {}),
+        _client!
+            .setGeoDataConfig(_settings.geoDataConfig)
+            .then((st) {
+              if (mounted && !_disposed) {
+                _geoStatus = st;
+                _geoStatusNotifier.value = st;
+              }
+            })
+            .catchError((_) {}),
       );
     }
 
@@ -3261,14 +3316,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  static const double _maxAppStageHeight = 860.0;
+
   @override
   Widget build(BuildContext context) {
     final bool ready = !_initializing && !_shuttingDown && _initError.isEmpty;
 
-    return Stack(
-      children: [
-        Positioned.fill(child: StatusLight(status: _lightStatus)),
-        Scaffold(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final mq = MediaQuery.of(context);
+        final double availH = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : mq.size.height;
+        final double usableH = math.max(
+          1.0,
+          availH - mq.padding.top - mq.padding.bottom,
+        );
+        final bool capHeight = usableH > _maxAppStageHeight;
+
+        final scaffold = Scaffold(
           backgroundColor: Colors.transparent,
           extendBody: true,
           body: SafeArea(
@@ -3324,8 +3390,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 )
               : null,
-        ),
-      ],
+        );
+
+        return Stack(
+          children: [
+            Positioned.fill(child: StatusLight(status: _lightStatus)),
+            if (capHeight)
+              Positioned.fill(
+                child: SafeArea(
+                  left: false,
+                  right: false,
+                  child: Center(
+                    child: SizedBox(
+                      height: _maxAppStageHeight,
+                      child: MediaQuery.removePadding(
+                        context: context,
+                        removeTop: true,
+                        removeBottom: true,
+                        child: scaffold,
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            else
+              scaffold,
+          ],
+        );
+      },
     );
   }
 
@@ -3452,6 +3544,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             savedProgress: _savedProgress,
             savedProgressListenable: _savedProgressNotifier,
             directSpeed: _directSpeed,
+            allScannedAt: _allScannedAt,
+            fragmentScannedAt: _fragmentScannedAt,
+            cdnScannedAt: _cdnScannedAt,
+            bridgeScannedAt: _bridgeScannedAt,
             selectedChain: _selectedChain,
             selectedCdn: _selectedCdn,
             selectedFragment: _selectedFragment,
@@ -3461,12 +3557,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             isFullScanning: _isFullScan,
             isRetestingAll: _isRetestingAll,
             isVisible: _windowVisible && _currentTab == 0,
+            requestedFilter: _routesFilterMode,
+            requestedFilterTrigger: _routesFilterTrigger,
             searchQuery: _searchQuery,
             sortMode: _sortMode,
             onSearchChanged: (v) => setState(() => _searchQuery = v),
             onSortChanged: (m) {
               setState(() {
                 _sortMode = m;
+                _bridgeScannedAt = DateTime.now().millisecondsSinceEpoch;
                 _invalidateBridgeCaches();
               });
               _persistState();
@@ -3541,6 +3640,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               savedCdnItems: _cachedSortedSavedCdns,
               fragmentItems: _cachedSortedFrags,
               savedFragmentItems: _cachedSortedSavedFrags,
+              cdnScannedAt: _cdnScannedAt,
+              fragmentScannedAt: _fragmentScannedAt,
+              bridgeScannedAt: _bridgeScannedAt,
               mainConfigUri: _settings.mainConfigUri,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
@@ -3562,6 +3664,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onSelectCdn: _selectCdn,
               onSelectFragment: _selectFragment,
               onGoToScan: () => setState(() => _currentTab = 0),
+              onOpenRoutesForMode: (mode) => setState(() {
+                _currentTab = 0;
+                _routesFilterMode = mode;
+                _routesFilterTrigger++;
+              }),
               onGoToSettings: () => setState(() {
                 _currentTab = 2;
                 _showingRouting = false;

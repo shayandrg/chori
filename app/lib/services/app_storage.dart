@@ -196,6 +196,10 @@ class AppStateData {
     this.sortOrderFound = false,
     this.directSpeedBytesPerSec = 0,
     this.directSpeedTestedAt = 0,
+    this.allScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.cdnScannedAt = 0,
+    this.bridgeScannedAt = 0,
   });
 
   final AppSettingsData settings;
@@ -215,6 +219,10 @@ class AppStateData {
   final bool sortOrderFound;
   final int directSpeedBytesPerSec;
   final int directSpeedTestedAt;
+  final int allScannedAt;
+  final int fragmentScannedAt;
+  final int cdnScannedAt;
+  final int bridgeScannedAt;
 
   AppStateData copyWith({
     AppSettingsData? settings,
@@ -234,6 +242,10 @@ class AppStateData {
     bool? sortOrderFound,
     int? directSpeedBytesPerSec,
     int? directSpeedTestedAt,
+    int? allScannedAt,
+    int? fragmentScannedAt,
+    int? cdnScannedAt,
+    int? bridgeScannedAt,
   }) {
     return AppStateData(
       settings: settings ?? this.settings,
@@ -254,6 +266,10 @@ class AppStateData {
       directSpeedBytesPerSec:
           directSpeedBytesPerSec ?? this.directSpeedBytesPerSec,
       directSpeedTestedAt: directSpeedTestedAt ?? this.directSpeedTestedAt,
+      allScannedAt: allScannedAt ?? this.allScannedAt,
+      fragmentScannedAt: fragmentScannedAt ?? this.fragmentScannedAt,
+      cdnScannedAt: cdnScannedAt ?? this.cdnScannedAt,
+      bridgeScannedAt: bridgeScannedAt ?? this.bridgeScannedAt,
     );
   }
 
@@ -296,6 +312,10 @@ class AppStateData {
       directSpeedBytesPerSec:
           (json['directSpeedBytesPerSec'] as num?)?.toInt() ?? 0,
       directSpeedTestedAt: (json['directSpeedTestedAt'] as num?)?.toInt() ?? 0,
+      allScannedAt: (json['allScannedAt'] as num?)?.toInt() ?? 0,
+      fragmentScannedAt: (json['fragmentScannedAt'] as num?)?.toInt() ?? 0,
+      cdnScannedAt: (json['cdnScannedAt'] as num?)?.toInt() ?? 0,
+      bridgeScannedAt: (json['bridgeScannedAt'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -318,6 +338,10 @@ class AppStateData {
     'sortOrderFound': sortOrderFound,
     'directSpeedBytesPerSec': directSpeedBytesPerSec,
     'directSpeedTestedAt': directSpeedTestedAt,
+    'allScannedAt': allScannedAt,
+    'fragmentScannedAt': fragmentScannedAt,
+    'cdnScannedAt': cdnScannedAt,
+    'bridgeScannedAt': bridgeScannedAt,
   };
 }
 

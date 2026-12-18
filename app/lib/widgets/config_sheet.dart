@@ -579,6 +579,7 @@ class _SettingsFormState extends State<_SettingsForm> {
         _isAutoSave ? (_) => _onTextChanged() : null;
 
     final fieldsList = Column(
+      key: _isAutoSave ? const ValueKey('settings_content') : null,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_isAutoSave) ...[
@@ -666,6 +667,7 @@ class _SettingsFormState extends State<_SettingsForm> {
                           GlassMenuOption<TunnelMode>(
                             value: m,
                             label: m.label,
+                            subtitle: m.subtitle,
                             icon: _tunnelModeIcon(m),
                             selected: m == widget.currentMode,
                           ),
@@ -1039,18 +1041,16 @@ class _SettingsFormState extends State<_SettingsForm> {
         final double maxW = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : 420.0;
-        final double hPad = maxW < 380 ? 16.0 : 24.0;
-        final double contentMaxW = maxW >= 720 ? 640.0 : 560.0;
-        return Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: contentMaxW),
-            child: SingleChildScrollView(
-              controller: _scrollCtrl,
-              padding: EdgeInsets.fromLTRB(hPad, 20, hPad, 24),
-              child: fieldsList,
-            ),
+        final double hPad = choriContentSideInset(maxW);
+        return SingleChildScrollView(
+          controller: _scrollCtrl,
+          padding: EdgeInsets.fromLTRB(
+            hPad,
+            20,
+            hPad,
+            24 + MediaQuery.paddingOf(context).bottom,
           ),
+          child: fieldsList,
         );
       },
     );

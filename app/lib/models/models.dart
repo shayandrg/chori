@@ -1,3 +1,5 @@
+import 'dart:io';
+
 /// Set at build time from private/build.json.
 const String kDefaultSourceUrl = String.fromEnvironment('CHORI_SOURCE_URL');
 
@@ -37,18 +39,27 @@ enum MainConfigPreset {
 }
 
 enum TunnelMode {
-  localProxy(
-    'local_proxy',
-    'Local Proxy',
-    'Local proxy only, the OS proxy stays off',
-  ),
-  systemProxy('system_proxy', 'System proxy', 'Sets the OS proxy to chori'),
-  tun('tun', 'System VPN', 'Full-device VPN via Windows NDIS filter');
+  localProxy('local_proxy', 'Local Proxy'),
+  systemProxy('system_proxy', 'System proxy'),
+  tun('tun', 'System VPN');
 
-  const TunnelMode(this.wireValue, this.label, this.subtitle);
+  const TunnelMode(this.wireValue, this.label);
   final String wireValue;
   final String label;
-  final String subtitle;
+
+  /// Human-readable description shown under this mode item in menus.
+  String get subtitle => subtitleFor();
+
+  /// Returns the mode description for [operatingSystem] and optional
+  /// `/etc/os-release` contents, defaulting to the host platform.
+  String subtitleFor({String? operatingSystem, String? osReleaseContent}) {
+    return switch (this) {
+      TunnelMode.localProxy => '127.0.0.1 · 0.0.0.0',
+      TunnelMode.systemProxy =>
+        '${resolveSystemLabel(operatingSystem: operatingSystem, osReleaseContent: osReleaseContent)} proxy',
+      TunnelMode.tun => 'Tunnel everything',
+    };
+  }
 
   static TunnelMode fromWire(String? value) {
     return switch (value) {
@@ -58,6 +69,83 @@ enum TunnelMode {
       _ => TunnelMode.tun,
     };
   }
+}
+
+String? _cachedHostSystemLabel;
+
+/// Returns a display name for the user's operating system (e.g. `Windows`,
+/// `Ubuntu`, `macOS`, `Android`, `Linux`).
+String resolveSystemLabel({
+  String? operatingSystem,
+  String? osReleaseContent,
+}) {
+  if (operatingSystem == null && osReleaseContent == null) {
+    return _cachedHostSystemLabel ??= _detectSystemLabel(
+      Platform.operatingSystem,
+    );
+  }
+  return _detectSystemLabel(
+    operatingSystem ?? Platform.operatingSystem,
+    osReleaseContent: osReleaseContent,
+  );
+}
+
+String _detectSystemLabel(String os, {String? osReleaseContent}) {
+  return switch (os.toLowerCase()) {
+    'windows' => 'Windows',
+    'macos' => 'macOS',
+    'android' => 'Android',
+    'ios' => 'iOS',
+    'linux' => _detectLinuxDistroName(osReleaseContent: osReleaseContent),
+    _ => os.isEmpty ? 'System' : '${os[0].toUpperCase()}${os.substring(1)}',
+  };
+}
+
+String _detectLinuxDistroName({String? osReleaseContent}) {
+  final content = osReleaseContent ?? _readLinuxOsRelease();
+  if (content != null && content.isNotEmpty) {
+    String? name;
+    String? id;
+    for (final rawLine in content.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      final eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      final key = line.substring(0, eq).trim();
+      var val = line.substring(eq + 1).trim();
+      if (val.length >= 2 &&
+          ((val.startsWith('"') && val.endsWith('"')) ||
+              (val.startsWith("'") && val.endsWith("'")))) {
+        val = val.substring(1, val.length - 1);
+      }
+      val = val.replaceAll(r'\"', '"').replaceAll(r'\\', r'\').trim();
+      if (val.isEmpty) continue;
+      if (key == 'NAME') {
+        name = val;
+        break;
+      }
+      if (key == 'ID') {
+        id = val;
+      }
+    }
+    if (name != null) return name;
+    if (id != null) return '${id[0].toUpperCase()}${id.substring(1)}';
+  }
+  return 'Linux';
+}
+
+String? _readLinuxOsRelease() {
+  for (final path in const ['/etc/os-release', '/usr/lib/os-release']) {
+    try {
+      final file = File(path);
+      if (file.existsSync()) {
+        return file.readAsStringSync();
+      }
+    } catch (_) {
+      // Ignore permission or I/O errors and fall back to 'Linux'.
+    }
+  }
+  return null;
 }
 
 enum RouteMode {
@@ -652,6 +740,23 @@ String formatRelativeTime(int timestampMs, {DateTime? now}) {
   }
   final d = diff.inDays;
   return d == 1 ? '1 day ago' : '$d days ago';
+}
+
+String? formatScannedRelativeLabel(
+  int explicitScannedAtMs, [
+  Iterable<ProxyChainItem> items = const [],
+  DateTime? now,
+]) {
+  int ts = explicitScannedAtMs;
+  if (ts <= 0) {
+    for (final item in items) {
+      if (item.testedAt > ts) ts = item.testedAt;
+    }
+  }
+  if (ts <= 0) return null;
+  final rel = formatRelativeTime(ts, now: now);
+  if (rel.isEmpty) return null;
+  return rel == 'Just now' ? 'Scanned just now' : 'Scanned $rel';
 }
 
 

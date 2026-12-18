@@ -272,7 +272,8 @@ $ProcNames = @("chori", "chori_connect", "chori-core")
 $elevatedSwapHandled = $false
 try {
     try {
-        Stop-ChoriProcesses -Names $ProcNames -TimeoutSeconds 10
+        # chori can take ~15 s to exit while chori-core releases its network driver.
+        Stop-ChoriProcesses -Names $ProcNames -TimeoutSeconds 30
     } catch {
         if ((-not $SwapOnly) -and (-not (Test-IsAdministrator)) -and ($_.Exception.Message -match "access denied")) {
             Write-Host "==> Running chori process is elevated; requesting Administrator permission (UAC) to update bin\ and relaunch..."

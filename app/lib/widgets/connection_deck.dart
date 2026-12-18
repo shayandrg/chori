@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'fragment_icon.dart';
 import 'glass.dart';
+import 'route_icons.dart';
 
 class ConnectionDeck extends StatelessWidget {
   const ConnectionDeck({
@@ -35,6 +38,9 @@ class ConnectionDeck extends StatelessWidget {
     this.savedCdnItems = const [],
     this.fragmentItems = const [],
     this.savedFragmentItems = const [],
+    this.cdnScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.bridgeScannedAt = 0,
     this.mainConfigUri = kDefaultMainConfigUri,
     this.proxyPort = 2020,
     this.allowLan = true,
@@ -52,6 +58,7 @@ class ConnectionDeck extends StatelessWidget {
     this.onSelectCdn,
     this.onSelectFragment,
     this.onGoToScan,
+    this.onOpenRoutesForMode,
     this.onGoToSettings,
     this.onOpenProxyPortSettings,
     this.showModePicker,
@@ -79,6 +86,9 @@ class ConnectionDeck extends StatelessWidget {
   final List<ProxyChainItem> savedCdnItems;
   final List<ProxyChainItem> fragmentItems;
   final List<ProxyChainItem> savedFragmentItems;
+  final int cdnScannedAt;
+  final int fragmentScannedAt;
+  final int bridgeScannedAt;
   final String mainConfigUri;
   final int proxyPort;
   final bool allowLan;
@@ -96,6 +106,7 @@ class ConnectionDeck extends StatelessWidget {
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
   final VoidCallback? onGoToScan;
+  final ValueChanged<RouteMode>? onOpenRoutesForMode;
   final VoidCallback? onGoToSettings;
   final VoidCallback? onOpenProxyPortSettings;
   final bool? showModePicker;
@@ -288,22 +299,46 @@ class ConnectionDeck extends StatelessWidget {
         ? extractPortConflict(connectError)
         : null;
 
-    final bool showMode = showModePicker ?? !(Platform.isAndroid || Platform.isIOS);
-    final routePicker = _ModePicker<RouteMode>(
+    final List<({bool isCdn, ProxyChainItem item})> autoCandidates = [
+      for (final c in effectiveCdns) (isCdn: true, item: c),
+      for (final f in effectiveFragments) (isCdn: false, item: f),
+      for (final b in effectiveChains) (isCdn: false, item: b),
+    ];
+    String? autoPickedLabel;
+    if (selectedRouteMode == RouteMode.auto && activeTarget != null) {
+      autoPickedLabel = effectiveIsCdn
+          ? activeTarget.hop.address
+          : activeTarget.label;
+    } else if (autoCandidates.isNotEmpty) {
+      autoCandidates.sort((a, b) => compareBridgesFastest(a.item, b.item));
+      final best = autoCandidates.first;
+      autoPickedLabel = best.isCdn ? best.item.hop.address : best.item.label;
+    }
+
+    final bool showMode =
+        showModePicker ?? !(Platform.isAndroid || Platform.isIOS);
+    final routePicker = _RouteModePicker(
       pickerKey: const ValueKey('route_mode_dropdown'),
-      caption: 'Route',
       value: selectedRouteMode,
-      values: RouteMode.values,
-      labelOf: (m) => m.label,
-      iconOf: (m) => switch (m) {
-        RouteMode.auto => Icons.speed_rounded,
-        RouteMode.cdn => Icons.cloud_outlined,
-        RouteMode.fragment => Icons.call_split_rounded,
-        RouteMode.bridge => Icons.link_rounded,
-      },
-      hintOf: (m) => m == RouteMode.auto ? 'Recommended' : null,
+      autoPickedLabel: autoPickedLabel,
       enabled: !busyConnecting,
+      effectiveCdns: effectiveCdns,
+      effectiveFragments: effectiveFragments,
+      effectiveChains: effectiveChains,
+      savedCdnIds: savedCdnIds,
+      savedFragmentIds: savedFragmentIds,
+      savedBridgeIds: savedBridgeIds,
+      selectedCdnId: selectedCdn?.hop.id ?? selectedRouteId,
+      selectedFragmentId: selectedFragment?.hop.id ?? selectedRouteId,
+      selectedChainId: selectedChain?.hop.id ?? selectedRouteId,
+      cdnScannedAt: cdnScannedAt,
+      fragmentScannedAt: fragmentScannedAt,
+      bridgeScannedAt: bridgeScannedAt,
       onSelected: onRouteModeChanged,
+      onSelectCdn: onSelectCdn,
+      onSelectFragment: onSelectFragment,
+      onSelectChain: onSelectChain,
+      onOpenRoutesForMode: onOpenRoutesForMode,
     );
 
     return LayoutBuilder(
@@ -319,16 +354,17 @@ class ConnectionDeck extends StatelessWidget {
         final bool isTightH = maxH < 520;
         final bool isCompactH = maxH < 640;
 
-        final double horizontalPadding = maxW < 360
-            ? 16.0
-            : (maxW >= 720 ? 32.0 : 24.0);
+        final double horizontalPadding = choriContentSideInset(maxW);
         final double verticalPadding = maxH < 440
             ? 10.0
             : (isCompactH ? 16.0 : (isTabletLayout ? 32.0 : 24.0));
 
         final double innerW = math.max(1.0, maxW - horizontalPadding * 2);
         final double innerH = math.max(1.0, maxH - verticalPadding * 2);
-        final double layoutW = math.min(math.max(innerW, 310.0), 520.0);
+        final double layoutW = math.min(
+          math.max(innerW, 310.0),
+          kChoriContentMaxWidth,
+        );
         final double layoutMinH = layoutW > innerW
             ? innerH * (layoutW / innerW)
             : innerH;
@@ -339,7 +375,9 @@ class ConnectionDeck extends StatelessWidget {
             : (isLargeTablet ? 34.0 : (isTabletLayout ? 32.0 : 28.0));
         final double schemaGap = isTightH
             ? 16.0
-            : (isCompactH ? 24.0 : (isLargeTablet ? 44.0 : (isTabletLayout ? 40.0 : 36.0)));
+            : (isCompactH
+                  ? 24.0
+                  : (isLargeTablet ? 44.0 : (isTabletLayout ? 40.0 : 36.0)));
         final double metricGap = isTightH ? 14.0 : (isCompactH ? 20.0 : 28.0);
         final double noticeGap = isTightH ? 10.0 : (isCompactH ? 14.0 : 20.0);
         final double dockTopGap = isTightH ? 12.0 : (isCompactH ? 16.0 : 24.0);
@@ -368,285 +406,300 @@ class ConnectionDeck extends StatelessWidget {
                     maxWidth: layoutW,
                     minHeight: layoutMinH,
                   ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox.shrink(),
-                  Column(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        statusTitle,
-                        key: const ValueKey('connect_status_title'),
-                        textAlign: TextAlign.center,
-                        style: textTheme.headlineSmall?.copyWith(
-                          fontSize: titleFontSize,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: -0.2,
-                          color: p.ink,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Center(child: subline),
-                      SizedBox(height: schemaGap),
-                      _SchemaRoutePath(
-                        isConnected: isConnected,
-                        busyConnecting: busyConnecting,
-                        selectedRouteMode: selectedRouteMode,
-                        effectiveIsCdn: effectiveIsCdn,
-                        effectiveIsFragment: effectiveIsFragment,
-                        activeTarget: activeTarget,
-                        effectiveChains: effectiveChains,
-                        effectiveCdns: effectiveCdns,
-                        effectiveFragments: effectiveFragments,
-                        savedBridgeIds: savedBridgeIds,
-                        savedCdnIds: savedCdnIds,
-                        savedFragmentIds: savedFragmentIds,
-                        selectedRouteId: selectedRouteId,
-                        configLabel: exitLabel,
-                        boxSize: schemaBoxSize,
-                        iconSize: schemaIconSize,
-                        onSelectChain: onSelectChain,
-                        onSelectCdn: onSelectCdn,
-                        onSelectFragment: onSelectFragment,
-                        onGoToScan: onGoToScan,
-                      ),
-                      if (isScanningAny) ...[
-                        SizedBox(height: metricGap),
-                        Center(
-                          child: SizedBox(
-                            width: 200,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: const LinearProgressIndicator(
-                                key: ValueKey('connect_scan_progress'),
-                                minHeight: 3,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (isConnected) ...[
-                        SizedBox(height: metricGap),
-                        RepaintBoundary(
-                          child: statusListenable != null
-                              ? ValueListenableBuilder<EngineStatus>(
-                                  valueListenable: statusListenable!,
-                                  builder: (context, liveStatus, _) {
-                                    return _BandwidthRow(
-                                      downloadBytesPerSec:
-                                          liveStatus.downlinkBytesPerSec,
-                                      uploadBytesPerSec:
-                                          liveStatus.uplinkBytesPerSec,
-                                    );
-                                  },
-                                )
-                              : _BandwidthRow(
-                                  downloadBytesPerSec:
-                                      status.downlinkBytesPerSec,
-                                  uploadBytesPerSec: status.uplinkBytesPerSec,
-                                ),
-                        ),
-                      ],
-                      if (killSwitchLocked) ...[
-                        SizedBox(height: noticeGap),
-                        _Notice(
-                          key: const ValueKey('kill_switch_locked_banner'),
-                          color: p.danger,
-                          title: 'Proxy traffic blocked',
-                          message:
-                              'The tunnel dropped, so traffic through chori is blocked instead of going direct.',
-                        ),
-                      ],
-                      if (showError) ...[
-                        SizedBox(height: noticeGap),
-                        if (conflictPort != null && onFindAndKillPort != null)
-                          _Notice(
-                            key: const ValueKey('connect_error_notice'),
-                            color: p.danger,
-                            title: connectError,
-                            message: portConflictDetail.isNotEmpty
-                                ? portConflictDetail
-                                : null,
-                            action: Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  if (portConflictNeedsAdmin &&
-                                      onKillPortAsAdmin != null)
-                                    OutlinedButton.icon(
-                                      key: const ValueKey(
-                                        'kill_port_admin_button',
-                                      ),
-                                      onPressed:
-                                          (busyConnecting || busyFreeingPort)
-                                          ? null
-                                          : () => onKillPortAsAdmin!(
-                                              conflictPort,
-                                            ),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(0, 34),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 6,
-                                        ),
-                                      ),
-                                      icon: busyFreeingPort
-                                          ? const SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 1.8,
-                                              ),
-                                            )
-                                          : const Icon(
-                                              Icons
-                                                  .admin_panel_settings_outlined,
-                                              size: 16,
-                                            ),
-                                      label: Text(
-                                        busyFreeingPort
-                                            ? 'Stopping & connecting...'
-                                            : 'Stop as admin & connect',
-                                      ),
-                                    )
-                                  else
-                                    OutlinedButton.icon(
-                                      key: const ValueKey(
-                                        'find_kill_port_button',
-                                      ),
-                                      onPressed:
-                                          (busyConnecting || busyFreeingPort)
-                                          ? null
-                                          : () => onFindAndKillPort!(
-                                              conflictPort,
-                                            ),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(0, 34),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 6,
-                                        ),
-                                      ),
-                                      icon: busyFreeingPort
-                                          ? const SizedBox(
-                                              width: 14,
-                                              height: 14,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 1.8,
-                                              ),
-                                            )
-                                          : const Icon(
-                                              Icons.cleaning_services_outlined,
-                                              size: 16,
-                                            ),
-                                      label: Text(
-                                        busyFreeingPort
-                                            ? 'Finding & stopping...'
-                                            : 'Find & kill process',
-                                      ),
-                                    ),
-                                  if (onGoToSettings != null &&
-                                      !busyFreeingPort &&
-                                      !busyConnecting)
-                                    TextButton(
-                                      key: const ValueKey(
-                                        'port_error_settings_button',
-                                      ),
-                                      onPressed: onGoToSettings,
-                                      style: TextButton.styleFrom(
-                                        minimumSize: const Size(0, 34),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 6,
-                                        ),
-                                      ),
-                                      child: const Text('Change port'),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          )
-                        else
-                          _Notice(
-                            key: const ValueKey('connect_error_notice'),
-                            color: p.danger,
-                            title: connectError,
-                          ),
-                      ],
-                    ],
-                  ),
-                  Padding(
-                    padding: EdgeInsets.only(top: dockTopGap),
-                    child: Glass(
-                      key: const ValueKey('connect_dock'),
-                      radius: 24,
-                      padding: const EdgeInsets.all(8),
-                      child: Column(
+                      const SizedBox.shrink(),
+                      Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (showMode)
-                            Row(
-                              children: [
-                                Expanded(flex: 10, child: routePicker),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 13,
-                                  child: _ModePicker<TunnelMode>(
-                                    pickerKey: const ValueKey(
-                                      'tunnel_mode_dropdown',
-                                    ),
-                                    caption: 'Mode',
-                                    value: selectedMode,
-                                    values: TunnelMode.values,
-                                    labelOf: (m) => m.label,
-                                    iconOf: (m) => switch (m) {
-                                      TunnelMode.localProxy =>
-                                        Icons.apps_rounded,
-                                      TunnelMode.systemProxy =>
-                                        Icons.settings_ethernet_rounded,
-                                      TunnelMode.tun => Icons.vpn_lock_rounded,
-                                    },
-                                    enabled: !busyConnecting,
-                                    onSelected: onModeChanged,
-                                    footerLabel: 'Proxy Port',
-                                    footerHint: '$proxyPort',
-                                    footerIcon: Icons.tune_rounded,
-                                    onFooterSelected:
-                                        onOpenProxyPortSettings ??
-                                        onGoToSettings,
+                          Text(
+                            statusTitle,
+                            key: const ValueKey('connect_status_title'),
+                            textAlign: TextAlign.center,
+                            style: textTheme.headlineSmall?.copyWith(
+                              fontSize: titleFontSize,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.2,
+                              color: p.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Center(child: subline),
+                          SizedBox(height: schemaGap),
+                          _SchemaRoutePath(
+                            isConnected: isConnected,
+                            busyConnecting: busyConnecting,
+                            selectedRouteMode: selectedRouteMode,
+                            effectiveIsCdn: effectiveIsCdn,
+                            effectiveIsFragment: effectiveIsFragment,
+                            activeTarget: activeTarget,
+                            effectiveChains: effectiveChains,
+                            effectiveCdns: effectiveCdns,
+                            effectiveFragments: effectiveFragments,
+                            savedBridgeIds: savedBridgeIds,
+                            savedCdnIds: savedCdnIds,
+                            savedFragmentIds: savedFragmentIds,
+                            selectedRouteId: selectedRouteId,
+                            configLabel: exitLabel,
+                            boxSize: schemaBoxSize,
+                            iconSize: schemaIconSize,
+                            onSelectChain: onSelectChain,
+                            onSelectCdn: onSelectCdn,
+                            onSelectFragment: onSelectFragment,
+                            onGoToScan: onGoToScan,
+                          ),
+                          if (isScanningAny) ...[
+                            SizedBox(height: metricGap),
+                            Center(
+                              child: SizedBox(
+                                width: 200,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(2),
+                                  child: const LinearProgressIndicator(
+                                    key: ValueKey('connect_scan_progress'),
+                                    minHeight: 3,
                                   ),
                                 ),
-                              ],
-                            )
-                          else
-                            routePicker,
-                          const SizedBox(height: 8),
-                          _MainActionButton(
-                            busy: busyConnecting,
-                            connected: isConnected,
-                            scanning: isScanningAny,
-                            scanAndConnect: activeTarget == null,
-                            onPressed: busyConnecting ? null : onToggleConnect,
-                          ),
+                              ),
+                            ),
+                          ],
+                          if (isConnected) ...[
+                            SizedBox(height: metricGap),
+                            RepaintBoundary(
+                              child: statusListenable != null
+                                  ? ValueListenableBuilder<EngineStatus>(
+                                      valueListenable: statusListenable!,
+                                      builder: (context, liveStatus, _) {
+                                        return _BandwidthRow(
+                                          downloadBytesPerSec:
+                                              liveStatus.downlinkBytesPerSec,
+                                          uploadBytesPerSec:
+                                              liveStatus.uplinkBytesPerSec,
+                                        );
+                                      },
+                                    )
+                                  : _BandwidthRow(
+                                      downloadBytesPerSec:
+                                          status.downlinkBytesPerSec,
+                                      uploadBytesPerSec:
+                                          status.uplinkBytesPerSec,
+                                    ),
+                            ),
+                          ],
+                          if (killSwitchLocked) ...[
+                            SizedBox(height: noticeGap),
+                            _Notice(
+                              key: const ValueKey('kill_switch_locked_banner'),
+                              color: p.danger,
+                              title: 'Proxy traffic blocked',
+                              message: 'The tunnel dropped, so traffic through chori is blocked instead of going direct.',
+                            ),
+                          ],
+                          if (showError) ...[
+                            SizedBox(height: noticeGap),
+                            if (conflictPort != null &&
+                                onFindAndKillPort != null)
+                              _Notice(
+                                key: const ValueKey('connect_error_notice'),
+                                color: p.danger,
+                                title: connectError,
+                                message: portConflictDetail.isNotEmpty
+                                    ? portConflictDetail
+                                    : null,
+                                action: Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      if (portConflictNeedsAdmin &&
+                                          onKillPortAsAdmin != null)
+                                        OutlinedButton.icon(
+                                          key: const ValueKey(
+                                            'kill_port_admin_button',
+                                          ),
+                                          onPressed:
+                                              (busyConnecting ||
+                                                  busyFreeingPort)
+                                              ? null
+                                              : () => onKillPortAsAdmin!(
+                                                  conflictPort,
+                                                ),
+                                          style: glassButtonStyle(
+                                            context,
+                                            radius: 10,
+                                            minHeight: 34,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 6,
+                                            ),
+                                          ),
+                                          icon: busyFreeingPort
+                                              ? const SizedBox(
+                                                  width: 14,
+                                                  height: 14,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 1.8,
+                                                      ),
+                                                )
+                                              : const Icon(
+                                                  Icons
+                                                      .admin_panel_settings_outlined,
+                                                  size: 16,
+                                                ),
+                                          label: Text(
+                                            busyFreeingPort
+                                                ? 'Stopping & connecting...'
+                                                : 'Stop as admin & connect',
+                                          ),
+                                        )
+                                      else
+                                        OutlinedButton.icon(
+                                          key: const ValueKey(
+                                            'find_kill_port_button',
+                                          ),
+                                          onPressed:
+                                              (busyConnecting ||
+                                                  busyFreeingPort)
+                                              ? null
+                                              : () => onFindAndKillPort!(
+                                                  conflictPort,
+                                                ),
+                                          style: glassButtonStyle(
+                                            context,
+                                            radius: 10,
+                                            minHeight: 34,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                              vertical: 6,
+                                            ),
+                                          ),
+                                          icon: busyFreeingPort
+                                              ? const SizedBox(
+                                                  width: 14,
+                                                  height: 14,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 1.8,
+                                                      ),
+                                                )
+                                              : const Icon(
+                                                  Icons
+                                                      .cleaning_services_outlined,
+                                                  size: 16,
+                                                ),
+                                          label: Text(
+                                            busyFreeingPort
+                                                ? 'Finding & stopping...'
+                                                : 'Find & kill process',
+                                          ),
+                                        ),
+                                      if (onGoToSettings != null &&
+                                          !busyFreeingPort &&
+                                          !busyConnecting)
+                                        TextButton(
+                                          key: const ValueKey(
+                                            'port_error_settings_button',
+                                          ),
+                                          onPressed: onGoToSettings,
+                                          style: TextButton.styleFrom(
+                                            minimumSize: const Size(0, 34),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                          ),
+                                          child: const Text('Change port'),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              _Notice(
+                                key: const ValueKey('connect_error_notice'),
+                                color: p.danger,
+                                title: connectError,
+                              ),
+                          ],
                         ],
                       ),
-                    ),
+                      Padding(
+                        padding: EdgeInsets.only(top: dockTopGap),
+                        child: Glass(
+                          key: const ValueKey('connect_dock'),
+                          radius: 24,
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (showMode)
+                                Row(
+                                  children: [
+                                    Expanded(flex: 10, child: routePicker),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      flex: 13,
+                                      child: _ModePicker<TunnelMode>(
+                                        pickerKey: const ValueKey(
+                                          'tunnel_mode_dropdown',
+                                        ),
+                                        caption: 'Mode',
+                                        value: selectedMode,
+                                        values: TunnelMode.values,
+                                        labelOf: (m) => m.label,
+                                        subtitleOf: (m) => m.subtitle,
+                                        iconOf: (m) => switch (m) {
+                                          TunnelMode.localProxy =>
+                                            Icons.apps_rounded,
+                                          TunnelMode.systemProxy =>
+                                            Icons.settings_ethernet_rounded,
+                                          TunnelMode.tun =>
+                                            Icons.vpn_lock_rounded,
+                                        },
+                                        enabled: !busyConnecting,
+                                        onSelected: onModeChanged,
+                                        footerLabel: 'Proxy Port',
+                                        footerHint: '$proxyPort',
+                                        footerIcon: Icons.tune_rounded,
+                                        onFooterSelected:
+                                            onOpenProxyPortSettings ??
+                                            onGoToSettings,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              else
+                                routePicker,
+                              const SizedBox(height: 8),
+                              _MainActionButton(
+                                busy: busyConnecting,
+                                connected: isConnected,
+                                scanning: isScanningAny,
+                                scanAndConnect: activeTarget == null,
+                                onPressed: busyConnecting
+                                    ? null
+                                    : onToggleConnect,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
-        ),
-      ),
-    );
+        );
       },
     );
   }
@@ -755,12 +808,11 @@ class _MainActionButton extends StatelessWidget {
             disabledForegroundColor: fg.withValues(alpha: 0.7),
             elevation: 0,
             shadowColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: primary
-                  ? BorderSide.none
-                  : BorderSide(color: glassFillEdge(context)),
-            ),
+            shape: primary
+                ? RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  )
+                : glassFillShape(context),
             textStyle: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
@@ -790,6 +842,1056 @@ class _MainActionButton extends StatelessWidget {
   }
 }
 
+class _RouteModePicker extends StatelessWidget {
+  const _RouteModePicker({
+    required this.pickerKey,
+    required this.value,
+    this.autoPickedLabel,
+    required this.enabled,
+    required this.effectiveCdns,
+    required this.effectiveFragments,
+    required this.effectiveChains,
+    required this.savedCdnIds,
+    required this.savedFragmentIds,
+    required this.savedBridgeIds,
+    required this.selectedCdnId,
+    required this.selectedFragmentId,
+    required this.selectedChainId,
+    this.cdnScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.bridgeScannedAt = 0,
+    required this.onSelected,
+    required this.onSelectCdn,
+    required this.onSelectFragment,
+    required this.onSelectChain,
+    this.onOpenRoutesForMode,
+  });
+
+  final Key pickerKey;
+  final RouteMode value;
+  final String? autoPickedLabel;
+  final bool enabled;
+  final List<ProxyChainItem> effectiveCdns;
+  final List<ProxyChainItem> effectiveFragments;
+  final List<ProxyChainItem> effectiveChains;
+  final Set<String> savedCdnIds;
+  final Set<String> savedFragmentIds;
+  final Set<String> savedBridgeIds;
+  final String? selectedCdnId;
+  final String? selectedFragmentId;
+  final String? selectedChainId;
+  final int cdnScannedAt;
+  final int fragmentScannedAt;
+  final int bridgeScannedAt;
+  final ValueChanged<RouteMode>? onSelected;
+  final ValueChanged<ProxyChainItem>? onSelectCdn;
+  final ValueChanged<ProxyChainItem>? onSelectFragment;
+  final ValueChanged<ProxyChainItem>? onSelectChain;
+  final ValueChanged<RouteMode>? onOpenRoutesForMode;
+
+  void _openMenu(BuildContext context) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final navigator = Navigator.of(context);
+    final overlayBox =
+        navigator.overlay?.context.findRenderObject() as RenderBox?;
+    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlayBox);
+    final buttonRect = topLeft & box.size;
+
+    navigator.push(
+      _RouteMenuPopupRoute(
+        buttonRect: buttonRect,
+        selectedRouteMode: value,
+        autoPickedLabel: autoPickedLabel,
+        effectiveCdns: effectiveCdns,
+        effectiveFragments: effectiveFragments,
+        effectiveChains: effectiveChains,
+        savedCdnIds: savedCdnIds,
+        savedFragmentIds: savedFragmentIds,
+        savedBridgeIds: savedBridgeIds,
+        selectedCdnId: selectedCdnId,
+        selectedFragmentId: selectedFragmentId,
+        selectedChainId: selectedChainId,
+        cdnScannedAt: cdnScannedAt,
+        fragmentScannedAt: fragmentScannedAt,
+        bridgeScannedAt: bridgeScannedAt,
+        onSelectMode: onSelected,
+        onSelectCdn: onSelectCdn,
+        onSelectFragment: onSelectFragment,
+        onSelectChain: onSelectChain,
+        onOpenRoutesForMode: onOpenRoutesForMode,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final textTheme = Theme.of(context).textTheme;
+    final ink2 = glassSecondaryInk(context);
+    return Material(
+      color: glassFillColor(context),
+      shape: glassFillShape(context),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: pickerKey,
+        borderRadius: BorderRadius.circular(16),
+        mouseCursor: enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        overlayColor: glassOverlay(context),
+        onTap: enabled ? () => _openMenu(context) : null,
+        child: SizedBox(
+          height: 44,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 12, right: 10),
+            child: Row(
+              children: [
+                Text(
+                  'Route',
+                  style: textTheme.bodyMedium?.copyWith(color: ink2),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    value.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodyMedium?.copyWith(color: p.ink),
+                  ),
+                ),
+                Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: ink2),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RouteMenuPopupRoute extends PopupRoute<void> {
+  _RouteMenuPopupRoute({
+    required this.buttonRect,
+    required this.selectedRouteMode,
+    this.autoPickedLabel,
+    required this.effectiveCdns,
+    required this.effectiveFragments,
+    required this.effectiveChains,
+    required this.savedCdnIds,
+    required this.savedFragmentIds,
+    required this.savedBridgeIds,
+    required this.selectedCdnId,
+    required this.selectedFragmentId,
+    required this.selectedChainId,
+    this.cdnScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.bridgeScannedAt = 0,
+    required this.onSelectMode,
+    required this.onSelectCdn,
+    required this.onSelectFragment,
+    required this.onSelectChain,
+    this.onOpenRoutesForMode,
+  });
+
+  final Rect buttonRect;
+  final RouteMode selectedRouteMode;
+  final String? autoPickedLabel;
+  final List<ProxyChainItem> effectiveCdns;
+  final List<ProxyChainItem> effectiveFragments;
+  final List<ProxyChainItem> effectiveChains;
+  final Set<String> savedCdnIds;
+  final Set<String> savedFragmentIds;
+  final Set<String> savedBridgeIds;
+  final String? selectedCdnId;
+  final String? selectedFragmentId;
+  final String? selectedChainId;
+  final int cdnScannedAt;
+  final int fragmentScannedAt;
+  final int bridgeScannedAt;
+  final ValueChanged<RouteMode>? onSelectMode;
+  final ValueChanged<ProxyChainItem>? onSelectCdn;
+  final ValueChanged<ProxyChainItem>? onSelectFragment;
+  final ValueChanged<ProxyChainItem>? onSelectChain;
+  final ValueChanged<RouteMode>? onOpenRoutesForMode;
+
+  @override
+  Color? get barrierColor => Colors.transparent;
+
+  @override
+  bool get barrierDismissible => true;
+
+  @override
+  String? get barrierLabel => 'Dismiss';
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 150);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    return FadeTransition(
+      opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+      child: _RouteMenuOverlay(
+        buttonRect: buttonRect,
+        selectedRouteMode: selectedRouteMode,
+        autoPickedLabel: autoPickedLabel,
+        effectiveCdns: effectiveCdns,
+        effectiveFragments: effectiveFragments,
+        effectiveChains: effectiveChains,
+        savedCdnIds: savedCdnIds,
+        savedFragmentIds: savedFragmentIds,
+        savedBridgeIds: savedBridgeIds,
+        selectedCdnId: selectedCdnId,
+        selectedFragmentId: selectedFragmentId,
+        selectedChainId: selectedChainId,
+        cdnScannedAt: cdnScannedAt,
+        fragmentScannedAt: fragmentScannedAt,
+        bridgeScannedAt: bridgeScannedAt,
+        onSelectMode: onSelectMode,
+        onSelectCdn: onSelectCdn,
+        onSelectFragment: onSelectFragment,
+        onSelectChain: onSelectChain,
+        onOpenRoutesForMode: onOpenRoutesForMode,
+      ),
+    );
+  }
+}
+
+class _RouteMenuOverlay extends StatefulWidget {
+  const _RouteMenuOverlay({
+    required this.buttonRect,
+    required this.selectedRouteMode,
+    this.autoPickedLabel,
+    required this.effectiveCdns,
+    required this.effectiveFragments,
+    required this.effectiveChains,
+    required this.savedCdnIds,
+    required this.savedFragmentIds,
+    required this.savedBridgeIds,
+    required this.selectedCdnId,
+    required this.selectedFragmentId,
+    required this.selectedChainId,
+    this.cdnScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.bridgeScannedAt = 0,
+    required this.onSelectMode,
+    required this.onSelectCdn,
+    required this.onSelectFragment,
+    required this.onSelectChain,
+    this.onOpenRoutesForMode,
+  });
+
+  final Rect buttonRect;
+  final RouteMode selectedRouteMode;
+  final String? autoPickedLabel;
+  final List<ProxyChainItem> effectiveCdns;
+  final List<ProxyChainItem> effectiveFragments;
+  final List<ProxyChainItem> effectiveChains;
+  final Set<String> savedCdnIds;
+  final Set<String> savedFragmentIds;
+  final Set<String> savedBridgeIds;
+  final String? selectedCdnId;
+  final String? selectedFragmentId;
+  final String? selectedChainId;
+  final int cdnScannedAt;
+  final int fragmentScannedAt;
+  final int bridgeScannedAt;
+  final ValueChanged<RouteMode>? onSelectMode;
+  final ValueChanged<ProxyChainItem>? onSelectCdn;
+  final ValueChanged<ProxyChainItem>? onSelectFragment;
+  final ValueChanged<ProxyChainItem>? onSelectChain;
+  final ValueChanged<RouteMode>? onOpenRoutesForMode;
+
+  @override
+  State<_RouteMenuOverlay> createState() => _RouteMenuOverlayState();
+}
+
+class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
+    with SingleTickerProviderStateMixin {
+  static const Duration _slideDuration = Duration(milliseconds: 220);
+
+  late RouteMode _selectedRouteMode;
+  RouteMode? _submenuMode;
+  late final AnimationController _slideController;
+  late final Animation<double> _slideAnimation;
+  final ScrollController _submenuScrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedRouteMode = widget.selectedRouteMode;
+    _slideController = AnimationController(
+      vsync: this,
+      duration: _slideDuration,
+    );
+    _slideAnimation = CurvedAnimation(
+      parent: _slideController,
+      curve: Curves.easeInOutCubic,
+    );
+  }
+
+  @override
+  void dispose() {
+    _slideController.dispose();
+    _submenuScrollController.dispose();
+    super.dispose();
+  }
+
+  int _countFor(RouteMode mode) => switch (mode) {
+    RouteMode.auto =>
+      widget.effectiveCdns.length +
+          widget.effectiveFragments.length +
+          widget.effectiveChains.length,
+    RouteMode.cdn => widget.effectiveCdns.length,
+    RouteMode.fragment => widget.effectiveFragments.length,
+    RouteMode.bridge => widget.effectiveChains.length,
+  };
+
+  List<ProxyChainItem> _itemsFor(RouteMode mode) => switch (mode) {
+    RouteMode.auto => const [],
+    RouteMode.cdn => widget.effectiveCdns,
+    RouteMode.fragment => widget.effectiveFragments,
+    RouteMode.bridge => widget.effectiveChains,
+  };
+
+  Set<String> _savedIdsFor(RouteMode mode) => switch (mode) {
+    RouteMode.auto => const {},
+    RouteMode.cdn => widget.savedCdnIds,
+    RouteMode.fragment => widget.savedFragmentIds,
+    RouteMode.bridge => widget.savedBridgeIds,
+  };
+
+  int _scannedAtFor(RouteMode mode) => switch (mode) {
+    RouteMode.auto => 0,
+    RouteMode.cdn => widget.cdnScannedAt,
+    RouteMode.fragment => widget.fragmentScannedAt,
+    RouteMode.bridge => widget.bridgeScannedAt,
+  };
+
+  String? _selectedIdFor(RouteMode mode) {
+    if (_selectedRouteMode != mode) return null;
+    final items = _itemsFor(mode);
+    final explicit = switch (mode) {
+      RouteMode.auto => null,
+      RouteMode.cdn => widget.selectedCdnId,
+      RouteMode.fragment => widget.selectedFragmentId,
+      RouteMode.bridge => widget.selectedChainId,
+    };
+    if (explicit != null && items.any((c) => c.hop.id == explicit)) {
+      return explicit;
+    }
+    return items.isNotEmpty ? items.first.hop.id : null;
+  }
+
+  void _onModeRowTap(RouteMode mode) {
+    if (mode == RouteMode.auto) {
+      Navigator.of(context).pop();
+      widget.onSelectMode?.call(mode);
+      return;
+    }
+    setState(() {
+      _submenuMode = mode;
+    });
+    if (_submenuScrollController.hasClients) {
+      _submenuScrollController.jumpTo(0);
+    }
+    _slideController.forward(from: _slideController.value);
+  }
+
+  void _goBackToModes() {
+    _slideController.reverse();
+  }
+
+  void _openRoutesFor(RouteMode mode) {
+    Navigator.of(context).pop();
+    widget.onOpenRoutesForMode?.call(mode);
+  }
+
+  String _pluralHeaderLabel(RouteMode mode) => switch (mode) {
+    RouteMode.auto => 'Auto',
+    RouteMode.cdn => 'CDNs',
+    RouteMode.fragment => 'Fragments',
+    RouteMode.bridge => 'Bridges',
+  };
+
+  void _selectSubmenuItem(RouteMode mode, ProxyChainItem item) {
+    Navigator.of(context).pop();
+    switch (mode) {
+      case RouteMode.cdn:
+        widget.onSelectCdn?.call(item);
+      case RouteMode.fragment:
+        widget.onSelectFragment?.call(item);
+      case RouteMode.bridge:
+        widget.onSelectChain?.call(item);
+      case RouteMode.auto:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final pad = media.padding;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double screenW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : media.size.width;
+        final double screenH = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : media.size.height;
+
+        // buttonRect sits inside connect_dock (8px padding); 16px above buttonRect.top
+        // leaves an 8px gap between the popup and connect_dock matching dock spacing.
+        final double rawBottom = screenH - widget.buttonRect.top + 16.0;
+        final double minBottom = 12.0 + pad.bottom;
+        final double maxBottom = math.max(
+          minBottom,
+          screenH - 12.0 - pad.top - 120.0,
+        );
+        final double bottom = rawBottom.clamp(minBottom, maxBottom);
+        final double availH = math.max(
+          120.0,
+          screenH - bottom - 12.0 - pad.top,
+        );
+
+        final double left = widget.buttonRect.left.clamp(
+          12.0,
+          math.max(12.0, screenW - 220.0),
+        );
+        final double maxWidth = math.max(
+          180.0,
+          math.min(360.0, screenW - 12.0 - left),
+        );
+        final double minWidth = math.min(widget.buttonRect.width, maxWidth);
+        final double maxPage2H = math.min(280.0, availH);
+
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              bottom: bottom,
+              child: Material(
+                type: MaterialType.transparency,
+                child: Glass(
+                  key: const ValueKey('route_mode_menu'),
+                  radius: 20,
+                  padding: const EdgeInsets.all(6),
+                  child: AnimatedBuilder(
+                    animation: _slideController,
+                    builder: (context, _) {
+                      final double progress = _slideAnimation.value;
+                      final bool showPage1 =
+                          progress < 1.0 ||
+                          _slideController.status == AnimationStatus.reverse;
+                      final bool showPage2 =
+                          _submenuMode != null &&
+                          (progress > 0.0 ||
+                              _slideController.status ==
+                                  AnimationStatus.forward);
+
+                      return _SlidingRoutePages(
+                        progress: progress,
+                        hasPage1: showPage1,
+                        hasPage2: showPage2,
+                        page1: showPage1
+                            ? _buildModesPage(
+                                context,
+                                key: const ValueKey('route_page_modes'),
+                                minWidth: minWidth,
+                                maxWidth: maxWidth,
+                                maxHeight: availH,
+                              )
+                            : const SizedBox.shrink(),
+                        page2: showPage2
+                            ? _buildSubmenuPage(
+                                context,
+                                _submenuMode!,
+                                key: ValueKey(
+                                  'route_page_${_submenuMode!.name}',
+                                ),
+                                minWidth: minWidth,
+                                maxWidth: maxWidth,
+                                maxHeight: maxPage2H,
+                              )
+                            : const SizedBox.shrink(),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildModesPage(
+    BuildContext context, {
+    required Key key,
+    required double minWidth,
+    required double maxWidth,
+    required double maxHeight,
+  }) {
+    return ConstrainedBox(
+      key: key,
+      constraints: BoxConstraints(
+        minWidth: minWidth,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+      ),
+      child: IntrinsicWidth(
+        child: SingleChildScrollView(
+          primary: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (int i = 0; i < RouteMode.values.length; i++) ...[
+                if (i > 0) const SizedBox(height: 2),
+                _buildModeRow(context, RouteMode.values[i]),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeRow(BuildContext context, RouteMode mode) {
+    final p = ChoriTheme.paletteOf(context);
+    final textTheme = Theme.of(context).textTheme;
+    final ink2 = glassSecondaryInk(context);
+    final bool selected = mode == _selectedRouteMode;
+    final int count = _countFor(mode);
+    final bool showAutoSubtitle =
+        mode == RouteMode.auto &&
+        widget.autoPickedLabel != null &&
+        widget.autoPickedLabel!.isNotEmpty;
+    final IconData icon = switch (mode) {
+      RouteMode.auto => Icons.speed_rounded,
+      RouteMode.cdn => Icons.cloud_outlined,
+      RouteMode.fragment => Icons.call_split_rounded,
+      RouteMode.bridge => Icons.link_rounded,
+    };
+
+    return GlassMenuRow(
+      key: ValueKey('route_mode_option_${mode.name}'),
+      label: mode.label,
+      subtitle: showAutoSubtitle ? widget.autoPickedLabel : null,
+      subtitleMono: showAutoSubtitle,
+      icon: icon,
+      selected: selected,
+      showCheck: false,
+      labelWeight: mode == RouteMode.auto ? FontWeight.w700 : null,
+      labelTrailing: mode == RouteMode.auto
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Recommended',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: p.success,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const VerifiedCheckFillIcon(size: 14, color: Color(0xFF0095F6)),
+              ],
+            )
+          : null,
+      trailing: mode == RouteMode.auto
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(width: 8),
+                Text(
+                  '$count',
+                  style: choriMono(textTheme.bodySmall)?.copyWith(color: ink2),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: count > 0 ? ink2 : ink2.withValues(alpha: 0.4),
+                ),
+              ],
+            ),
+      onTap: () => _onModeRowTap(mode),
+    );
+  }
+
+  Widget _buildSubmenuPage(
+    BuildContext context,
+    RouteMode mode, {
+    required Key key,
+    required double minWidth,
+    required double maxWidth,
+    required double maxHeight,
+  }) {
+    final p = ChoriTheme.paletteOf(context);
+    final edge = glassFillEdge(context);
+    final bool isCdn = mode == RouteMode.cdn;
+    final items = _itemsFor(mode);
+    final savedIds = _savedIdsFor(mode);
+    final selectedId = _selectedIdFor(mode);
+
+    final saved = items.where((c) => savedIds.contains(c.hop.id)).toList();
+    final other = items.where((c) => !savedIds.contains(c.hop.id)).toList();
+    final String scannedTitle =
+        formatScannedRelativeLabel(_scannedAtFor(mode), other) ?? 'Scanned';
+
+    final List<Widget> rows = [];
+    Widget buildItemRow(ProxyChainItem item, {required bool isSaved}) {
+      final bool isSelected = item.hop.id == selectedId;
+      final String titleText = isCdn ? item.hop.address : item.label;
+      final String speedText = item.speedBytesPerSec > 0
+          ? formatBandwidth(item.speedBytesPerSec)
+          : '—';
+      final IconData icon = isCdn
+          ? Icons.cloud_outlined
+          : (item.label.toLowerCase().startsWith('bridge')
+                ? Icons.link_rounded
+                : Icons.call_split_rounded);
+
+      return GlassMenuRow(
+        key: ValueKey('route_submenu_item_${item.hop.id}'),
+        label: titleText,
+        subtitle: speedText,
+        subtitleMono: true,
+        icon: icon,
+        mono: true,
+        selected: isSelected,
+        showCheck: false,
+        trailing: isSaved
+            ? Icon(
+                Icons.bookmark_rounded,
+                size: 16,
+                color: isSelected ? p.ink : p.accent,
+              )
+            : null,
+        onTap: () => _selectSubmenuItem(mode, item),
+      );
+    }
+
+    if (saved.isNotEmpty) {
+      rows.add(
+        const RouteSectionLabel(
+          'Saved',
+          padding: EdgeInsets.fromLTRB(12, 4, 12, 6),
+        ),
+      );
+      for (int i = 0; i < saved.length; i++) {
+        if (i > 0) rows.add(const SizedBox(height: 2));
+        rows.add(buildItemRow(saved[i], isSaved: true));
+      }
+    }
+    if (other.isNotEmpty) {
+      rows.add(
+        RouteSectionLabel(
+          scannedTitle,
+          padding: EdgeInsets.fromLTRB(12, saved.isNotEmpty ? 12 : 4, 12, 6),
+        ),
+      );
+      for (int i = 0; i < other.length; i++) {
+        if (i > 0) rows.add(const SizedBox(height: 2));
+        rows.add(buildItemRow(other[i], isSaved: false));
+      }
+    }
+    if (rows.isEmpty) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+          child: Text(
+            'No ${_pluralHeaderLabel(mode).toLowerCase()} yet',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: glassSecondaryInk(context)),
+          ),
+        ),
+      );
+    }
+
+    return ConstrainedBox(
+      key: key,
+      constraints: BoxConstraints(
+        minWidth: minWidth,
+        maxWidth: maxWidth,
+        maxHeight: maxHeight,
+      ),
+      child: IntrinsicWidth(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildSubmenuHeader(context, mode),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Divider(height: 1, thickness: 1, color: edge),
+            ),
+            Flexible(
+              child: Scrollbar(
+                controller: _submenuScrollController,
+                thumbVisibility: true,
+                thickness: 4,
+                radius: const Radius.circular(4),
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context)
+                      .copyWith(scrollbars: false),
+                  child: SingleChildScrollView(
+                    controller: _submenuScrollController,
+                    primary: false,
+                    padding: const EdgeInsets.only(right: 8, bottom: 2),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: rows,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubmenuHeader(BuildContext context, RouteMode mode) {
+    final p = ChoriTheme.paletteOf(context);
+    final textTheme = Theme.of(context).textTheme;
+    final ink2 = glassSecondaryInk(context);
+    return SizedBox(
+      height: 44,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(
+          children: [
+            DecoratedBox(
+              decoration: glassFillDecoration(context, radius: 999),
+              child: Material(
+                type: MaterialType.transparency,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('route_submenu_back_button'),
+                  customBorder: const CircleBorder(),
+                  mouseCursor: SystemMouseCursors.click,
+                  overlayColor: glassOverlay(context),
+                  onTap: _goBackToModes,
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: Icon(
+                        Icons.arrow_back_rounded,
+                        size: 18,
+                        color: p.ink,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _pluralHeaderLabel(mode),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: p.ink,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Material(
+              type: MaterialType.transparency,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey('route_submenu_open_routes_button'),
+                customBorder: const CircleBorder(),
+                mouseCursor: SystemMouseCursors.click,
+                overlayColor: glassOverlay(context),
+                onTap: () => _openRoutesFor(mode),
+                child: SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: Center(
+                    child: Icon(
+                      Icons.open_in_new_rounded,
+                      size: 17,
+                      color: ink2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Lays out [page1] and [page2] side-by-side so they push each other
+/// edge-to-edge while keeping [page2] at least as wide as [page1] and
+/// interpolating the container size in lockstep.
+class _SlidingRoutePages extends MultiChildRenderObjectWidget {
+  _SlidingRoutePages({
+    required this.progress,
+    required this.hasPage1,
+    required this.hasPage2,
+    required Widget page1,
+    required Widget page2,
+  }) : super(children: [page1, page2]);
+
+  final double progress;
+  final bool hasPage1;
+  final bool hasPage2;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSlidingRoutePages(
+        progress: progress,
+        hasPage1: hasPage1,
+        hasPage2: hasPage2,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSlidingRoutePages renderObject,
+  ) {
+    renderObject
+      ..progress = progress
+      ..hasPage1 = hasPage1
+      ..hasPage2 = hasPage2;
+  }
+}
+
+class _SlidingPageParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderSlidingRoutePages extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _SlidingPageParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _SlidingPageParentData> {
+  _RenderSlidingRoutePages({
+    required double progress,
+    required bool hasPage1,
+    required bool hasPage2,
+  }) : _progress = progress,
+       _hasPage1 = hasPage1,
+       _hasPage2 = hasPage2;
+
+  double _progress;
+  bool _hasPage1;
+  bool _hasPage2;
+  double? _lastPage1Width;
+
+  double get progress => _progress;
+  set progress(double value) {
+    if (_progress == value) return;
+    _progress = value;
+    markNeedsLayout();
+  }
+
+  bool get hasPage1 => _hasPage1;
+  set hasPage1(bool value) {
+    if (_hasPage1 == value) return;
+    _hasPage1 = value;
+    markNeedsLayout();
+  }
+
+  bool get hasPage2 => _hasPage2;
+  set hasPage2(bool value) {
+    if (_hasPage2 == value) return;
+    _hasPage2 = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _SlidingPageParentData) {
+      child.parentData = _SlidingPageParentData();
+    }
+  }
+
+  BoxConstraints _page2Constraints(BoxConstraints constraints, double page1W) {
+    final double minW = constraints.constrainWidth(
+      math.max(constraints.minWidth, page1W),
+    );
+    return constraints.copyWith(minWidth: minW);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? p1 = firstChild;
+    final RenderBox? p2 = p1 == null ? null : childAfter(p1);
+    final Size s1 = _hasPage1 && p1 != null
+        ? p1.getDryLayout(constraints)
+        : Size.zero;
+    final double refPage1W = _hasPage1 ? s1.width : (_lastPage1Width ?? 0.0);
+    final Size s2 = _hasPage2 && p2 != null
+        ? p2.getDryLayout(_page2Constraints(constraints, refPage1W))
+        : Size.zero;
+
+    if (_hasPage1 && _hasPage2) {
+      final double w = ui.lerpDouble(s1.width, s2.width, _progress)!;
+      final double h = ui.lerpDouble(s1.height, s2.height, _progress)!;
+      return constraints.constrain(Size(w, h));
+    }
+    if (_hasPage2) return constraints.constrain(s2);
+    if (_hasPage1) return constraints.constrain(s1);
+    return constraints.smallest;
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? p1 = firstChild;
+    final RenderBox? p2 = p1 == null ? null : childAfter(p1);
+    if (p1 == null || p2 == null) {
+      size = constraints.smallest;
+      return;
+    }
+
+    p1.layout(constraints, parentUsesSize: true);
+    final Size s1 = _hasPage1 ? p1.size : Size.zero;
+    if (_hasPage1) {
+      _lastPage1Width = s1.width;
+    }
+    final double refPage1W = _hasPage1 ? s1.width : (_lastPage1Width ?? 0.0);
+
+    p2.layout(
+      _hasPage2 ? _page2Constraints(constraints, refPage1W) : constraints,
+      parentUsesSize: true,
+    );
+    final Size s2 = _hasPage2 ? p2.size : Size.zero;
+
+    final double w;
+    final double h;
+    if (_hasPage1 && _hasPage2) {
+      w = ui.lerpDouble(s1.width, s2.width, _progress)!;
+      h = ui.lerpDouble(s1.height, s2.height, _progress)!;
+    } else if (_hasPage2) {
+      w = s2.width;
+      h = s2.height;
+    } else {
+      w = s1.width;
+      h = s1.height;
+    }
+    size = constraints.constrain(Size(w, h));
+
+    (p1.parentData! as _SlidingPageParentData).offset = Offset(
+      -_progress * refPage1W,
+      0,
+    );
+    (p2.parentData! as _SlidingPageParentData).offset = Offset(
+      (1.0 - _progress) * refPage1W,
+      0,
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? p1 = firstChild;
+    final RenderBox? p2 = p1 == null ? null : childAfter(p1);
+    if (_hasPage1 && _progress == 0.0 && p1 != null) {
+      final pd = p1.parentData! as _SlidingPageParentData;
+      return result.addWithPaintOffset(
+        offset: pd.offset,
+        position: position,
+        hitTest: (result, transformed) =>
+            p1.hitTest(result, position: transformed),
+      );
+    }
+    if (_hasPage2 && _progress == 1.0 && p2 != null) {
+      final pd = p2.parentData! as _SlidingPageParentData;
+      return result.addWithPaintOffset(
+        offset: pd.offset,
+        position: position,
+        hitTest: (result, transformed) =>
+            p2.hitTest(result, position: transformed),
+      );
+    }
+    return false;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final RenderBox? p1 = firstChild;
+    final RenderBox? p2 = p1 == null ? null : childAfter(p1);
+    context.pushClipRRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(14)),
+      (context, offset) {
+        if (_hasPage1 && p1 != null && _progress < 1.0) {
+          final pd1 = p1.parentData! as _SlidingPageParentData;
+          context.paintChild(p1, offset + pd1.offset);
+        }
+        if (_hasPage2 && p2 != null && _progress > 0.0) {
+          final pd2 = p2.parentData! as _SlidingPageParentData;
+          context.paintChild(p2, offset + pd2.offset);
+        }
+      },
+    );
+  }
+}
+
+List<GlassMenuItem<String>> _buildRouteMenuOptions({
+  required List<ProxyChainItem> items,
+  required Set<String> savedIds,
+  required bool isCdn,
+  required String? selectedRouteId,
+  required Color accentColor,
+}) {
+  GlassMenuOption<String> buildOption(
+    ProxyChainItem c, {
+    required bool isSaved,
+  }) {
+    final String primaryTitle = isCdn ? c.hop.address : c.label;
+    final String titleText = c.speedBytesPerSec > 0
+        ? '$primaryTitle (${formatBandwidth(c.speedBytesPerSec)} · ${c.chainDelayMs} ms)'
+        : '$primaryTitle (${c.chainDelayMs} ms)';
+    final String subtitleText = isCdn ? c.label : c.hop.remark;
+    return GlassMenuOption<String>(
+      value: c.hop.id,
+      label: titleText,
+      subtitle: subtitleText.isEmpty ? null : subtitleText,
+      selected: c.hop.id == selectedRouteId,
+      mono: true,
+      icon: isCdn
+          ? Icons.cloud_outlined
+          : (c.label.toLowerCase().startsWith('bridge')
+                ? Icons.link_rounded
+                : Icons.call_split_rounded),
+      trailing: isSaved
+          ? Icon(Icons.bookmark_rounded, size: 16, color: accentColor)
+          : null,
+    );
+  }
+
+  final saved = items.where((c) => savedIds.contains(c.hop.id)).toList();
+  final other = items.where((c) => !savedIds.contains(c.hop.id)).toList();
+  return [
+    ...saved.map((c) => buildOption(c, isSaved: true)),
+    if (saved.isNotEmpty && other.isNotEmpty) const GlassMenuGap<String>(),
+    ...other.map((c) => buildOption(c, isSaved: false)),
+  ];
+}
+
 class _ModePickerFooterValue {
   const _ModePickerFooterValue();
 }
@@ -803,6 +1905,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
     required this.labelOf,
     required this.enabled,
     required this.onSelected,
+    this.subtitleOf,
     this.hintOf,
     this.iconOf,
     this.footerLabel,
@@ -816,6 +1919,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
   final T value;
   final List<T> values;
   final String Function(T) labelOf;
+  final String? Function(T)? subtitleOf;
   final bool enabled;
   final ValueChanged<T>? onSelected;
 
@@ -838,6 +1942,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
         GlassMenuOption<Object>(
           value: v,
           label: labelOf(v),
+          subtitle: subtitleOf?.call(v),
           hint: hintOf?.call(v),
           icon: iconOf?.call(v),
           selected: v == value,
@@ -856,10 +1961,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
     final menu = GlassMenu<Object>(items: menuItems);
     return Material(
       color: glassFillColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: glassFillEdge(context)),
-      ),
+      shape: glassFillShape(context),
       clipBehavior: Clip.antiAlias,
       child: PopupMenuButton<Object>(
         key: pickerKey,
@@ -909,7 +2011,11 @@ class _ModePicker<T extends Object> extends StatelessWidget {
                       style: textTheme.bodyMedium?.copyWith(color: p.ink),
                     ),
                   ),
-                  Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: ink2),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: ink2,
+                  ),
                 ],
               ),
             ),
@@ -1292,150 +2398,36 @@ class _SchemaRoutePath extends StatelessWidget {
                             }
                           },
                           itemBuilder: (context) {
-                            GlassMenuOption<String> buildMenuItem(
-                              ProxyChainItem c, {
-                              required bool isCdn,
-                              required bool isSaved,
-                            }) {
-                              final String primaryTitle = isCdn
-                                  ? c.hop.address
-                                  : c.label;
-                              final String titleText = c.speedBytesPerSec > 0
-                                  ? '$primaryTitle (${formatBandwidth(c.speedBytesPerSec)} · ${c.chainDelayMs} ms)'
-                                  : '$primaryTitle (${c.chainDelayMs} ms)';
-                              final String subtitleText = isCdn
-                                  ? c.label
-                                  : c.hop.remark;
-                              return GlassMenuOption<String>(
-                                value: c.hop.id,
-                                label: titleText,
-                                subtitle: subtitleText.isEmpty
-                                    ? null
-                                    : subtitleText,
-                                selected: c.hop.id == selectedRouteId,
-                                mono: true,
-                                icon: isCdn
-                                    ? Icons.cloud_outlined
-                                    : (c.label.toLowerCase().startsWith(
-                                            'bridge',
-                                          )
-                                          ? Icons.link_rounded
-                                          : Icons.call_split_rounded),
-                                trailing: isSaved
-                                    ? Icon(
-                                        Icons.bookmark_rounded,
-                                        size: 16,
-                                        color: p.accent,
-                                      )
-                                    : null,
-                              );
-                            }
-
-                            final List<GlassMenuItem<String>> entries = [];
-                            if (selectedRouteMode == RouteMode.cdn &&
-                                effectiveCdns.isNotEmpty) {
-                              final savedCdns = effectiveCdns
-                                  .where((c) => savedCdnIds.contains(c.hop.id))
-                                  .toList();
-                              final otherCdns = effectiveCdns
-                                  .where((c) => !savedCdnIds.contains(c.hop.id))
-                                  .toList();
-                              entries.addAll(
-                                savedCdns.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: true,
-                                    isSaved: true,
-                                  ),
-                                ),
-                              );
-                              if (savedCdns.isNotEmpty &&
-                                  otherCdns.isNotEmpty) {
-                                entries.add(const GlassMenuGap<String>());
-                              }
-                              entries.addAll(
-                                otherCdns.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: true,
-                                    isSaved: false,
-                                  ),
-                                ),
-                              );
-                            }
-
-                            if (selectedRouteMode == RouteMode.fragment &&
-                                effectiveFragments.isNotEmpty) {
-                              final savedFrags = effectiveFragments
-                                  .where(
-                                    (c) => savedFragmentIds.contains(c.hop.id),
-                                  )
-                                  .toList();
-                              final otherFrags = effectiveFragments
-                                  .where(
-                                    (c) => !savedFragmentIds.contains(c.hop.id),
-                                  )
-                                  .toList();
-                              entries.addAll(
-                                savedFrags.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: false,
-                                    isSaved: true,
-                                  ),
-                                ),
-                              );
-                              if (savedFrags.isNotEmpty &&
-                                  otherFrags.isNotEmpty) {
-                                entries.add(const GlassMenuGap<String>());
-                              }
-                              entries.addAll(
-                                otherFrags.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: false,
-                                    isSaved: false,
-                                  ),
-                                ),
-                              );
-                            }
-
-                            if (selectedRouteMode == RouteMode.bridge &&
-                                effectiveChains.isNotEmpty) {
-                              final savedBridges = effectiveChains
-                                  .where(
-                                    (c) => savedBridgeIds.contains(c.hop.id),
-                                  )
-                                  .toList();
-                              final otherBridges = effectiveChains
-                                  .where(
-                                    (c) => !savedBridgeIds.contains(c.hop.id),
-                                  )
-                                  .toList();
-                              entries.addAll(
-                                savedBridges.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: false,
-                                    isSaved: true,
-                                  ),
-                                ),
-                              );
-                              if (savedBridges.isNotEmpty &&
-                                  otherBridges.isNotEmpty) {
-                                entries.add(const GlassMenuGap<String>());
-                              }
-                              entries.addAll(
-                                otherBridges.map(
-                                  (c) => buildMenuItem(
-                                    c,
-                                    isCdn: false,
-                                    isSaved: false,
-                                  ),
-                                ),
-                              );
-                            }
-
+                            final List<GlassMenuItem<String>> entries =
+                                switch (selectedRouteMode) {
+                                  RouteMode.cdn when effectiveCdns.isNotEmpty =>
+                                    _buildRouteMenuOptions(
+                                      items: effectiveCdns,
+                                      savedIds: savedCdnIds,
+                                      isCdn: true,
+                                      selectedRouteId: selectedRouteId,
+                                      accentColor: p.accent,
+                                    ),
+                                  RouteMode.fragment
+                                      when effectiveFragments.isNotEmpty =>
+                                    _buildRouteMenuOptions(
+                                      items: effectiveFragments,
+                                      savedIds: savedFragmentIds,
+                                      isCdn: false,
+                                      selectedRouteId: selectedRouteId,
+                                      accentColor: p.accent,
+                                    ),
+                                  RouteMode.bridge
+                                      when effectiveChains.isNotEmpty =>
+                                    _buildRouteMenuOptions(
+                                      items: effectiveChains,
+                                      savedIds: savedBridgeIds,
+                                      isCdn: false,
+                                      selectedRouteId: selectedRouteId,
+                                      accentColor: p.accent,
+                                    ),
+                                  _ => const [],
+                                };
                             return [GlassMenu<String>(items: entries)];
                           },
                           child: MouseRegion(

@@ -19,3 +19,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/chori-logo.png
+  shaders:
+    - shaders/liquid_glass.frag

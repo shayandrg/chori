@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'glass.dart';
+import 'glass_segmented.dart';
 
 enum ChainSortMode { fastest, orderFound }
 
@@ -30,6 +31,10 @@ class ChainListPanel extends StatefulWidget {
     this.savedProgress = const ScanProgress(),
     this.savedProgressListenable,
     this.directSpeed = const DirectSpeedStatus(),
+    this.allScannedAt = 0,
+    this.fragmentScannedAt = 0,
+    this.cdnScannedAt = 0,
+    this.bridgeScannedAt = 0,
     required this.selectedChain,
     this.selectedCdn,
     this.selectedFragment,
@@ -40,6 +45,8 @@ class ChainListPanel extends StatefulWidget {
     this.isFullScanning = false,
     this.isRetestingAll = false,
     this.isVisible = true,
+    this.requestedFilter,
+    this.requestedFilterTrigger = 0,
     this.searchQuery = '',
     required this.sortMode,
     this.onSearchChanged,
@@ -88,6 +95,10 @@ class ChainListPanel extends StatefulWidget {
   final ScanProgress savedProgress;
   final ValueListenable<ScanProgress>? savedProgressListenable;
   final DirectSpeedStatus directSpeed;
+  final int allScannedAt;
+  final int fragmentScannedAt;
+  final int cdnScannedAt;
+  final int bridgeScannedAt;
   final ProxyChainItem? selectedChain;
   final ProxyChainItem? selectedCdn;
   final ProxyChainItem? selectedFragment;
@@ -101,6 +112,8 @@ class ChainListPanel extends StatefulWidget {
   final bool isFullScanning;
   final bool isRetestingAll;
   final bool isVisible;
+  final RouteMode? requestedFilter;
+  final int requestedFilterTrigger;
   final String searchQuery;
   final ChainSortMode sortMode;
   final ValueChanged<String>? onSearchChanged;
@@ -164,11 +177,24 @@ class _ChainListPanelState extends State<ChainListPanel> {
   Set<String> _savedFragIds = const {};
   Set<String> _savedBridgeIds = const {};
 
+  bool get _hasAnyScanTimestamp =>
+      widget.directSpeed.testedAt > 0 ||
+      widget.allScannedAt > 0 ||
+      widget.fragmentScannedAt > 0 ||
+      widget.cdnScannedAt > 0 ||
+      widget.bridgeScannedAt > 0 ||
+      widget.chains.any((c) => c.testedAt > 0) ||
+      widget.cdnItems.any((c) => c.testedAt > 0) ||
+      widget.fragmentItems.any((c) => c.testedAt > 0);
+
   @override
   void initState() {
     super.initState();
+    if (widget.requestedFilter case final RouteMode requested) {
+      _filter = _filterFromMode(requested);
+    }
     _relativeTimeTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && widget.isVisible && widget.directSpeed.testedAt > 0) {
+      if (mounted && widget.isVisible && _hasAnyScanTimestamp) {
         _relativeTimeTick.value++;
       }
     });
@@ -177,18 +203,49 @@ class _ChainListPanelState extends State<ChainListPanel> {
   @override
   void didUpdateWidget(covariant ChainListPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isVisible &&
-        widget.isVisible &&
-        widget.directSpeed.testedAt > 0) {
+    if (widget.requestedFilterTrigger != oldWidget.requestedFilterTrigger &&
+        widget.requestedFilter != null) {
+      _filter = _filterFromMode(widget.requestedFilter!);
+    }
+    if (!oldWidget.isVisible && widget.isVisible && _hasAnyScanTimestamp) {
       _relativeTimeTick.value++;
     }
   }
+
+  _RouteFilter _filterFromMode(RouteMode mode) => switch (mode) {
+    RouteMode.auto => _RouteFilter.all,
+    RouteMode.fragment => _RouteFilter.fragment,
+    RouteMode.cdn => _RouteFilter.cdn,
+    RouteMode.bridge => _RouteFilter.bridge,
+  };
 
   @override
   void dispose() {
     _relativeTimeTimer?.cancel();
     _relativeTimeTick.dispose();
     super.dispose();
+  }
+
+  String? _scannedLabelFor(_RouteFilter filter) {
+    return switch (filter) {
+      _RouteFilter.fragment => formatScannedRelativeLabel(
+        widget.fragmentScannedAt,
+        widget.fragmentItems,
+      ),
+      _RouteFilter.cdn => formatScannedRelativeLabel(
+        widget.cdnScannedAt,
+        widget.cdnItems,
+      ),
+      _RouteFilter.bridge => formatScannedRelativeLabel(
+        widget.bridgeScannedAt,
+        widget.chains,
+      ),
+      _RouteFilter.all => formatScannedRelativeLabel(widget.allScannedAt, [
+        ...widget.cdnItems,
+        ...widget.fragmentItems,
+        ...widget.chains,
+      ]),
+    };
   }
 
   bool _matchesQuery(ProxyChainItem c, String q) {
@@ -420,7 +477,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final bool anyRunning = _anyRunning;
 
     final List<Widget> entries = [];
-    void addSection(_SectionLabel label, List<ProxyChainItem> items) {
+    void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
       if (items.isEmpty) return;
       entries.add(label);
       for (final item in items) {
@@ -438,12 +495,12 @@ class _ChainListPanelState extends State<ChainListPanel> {
       }
     }
 
-    addSection(const _SectionLabel('Pinned'), pinned);
+    addSection(const RouteSectionLabel('Pinned'), pinned);
     final bool byOrderFound =
         _filter == _RouteFilter.bridge &&
         widget.sortMode == ChainSortMode.orderFound;
     addSection(
-      _SectionLabel(
+      RouteSectionLabel(
         byOrderFound ? 'In order found' : 'Fastest',
         toggleKey: const ValueKey('bridge_sort_toggle'),
         onTap: _filter == _RouteFilter.bridge
@@ -451,21 +508,13 @@ class _ChainListPanelState extends State<ChainListPanel> {
                 byOrderFound ? ChainSortMode.fastest : ChainSortMode.orderFound,
               )
             : null,
+        trailingListenable: _relativeTimeTick,
+        trailingBuilder: () => _scannedLabelFor(_filter),
       ),
       rest,
     );
 
-    final String directText = widget.directSpeed.speedBytesPerSec > 0
-        ? ' · direct ${formatBandwidth(widget.directSpeed.speedBytesPerSec)}'
-        : '';
-
-    final ButtonStyle buttonStyle = OutlinedButton.styleFrom(
-      minimumSize: const Size(0, 36),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      backgroundColor: glassFillColor(context),
-      side: BorderSide(color: glassFillEdge(context)),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-    );
+    final ButtonStyle buttonStyle = glassButtonStyle(context);
 
     // Header floats as glass; the rows start below it and scroll under it.
     final double headerSpace = 8 + _headerHeight + 8;
@@ -475,10 +524,8 @@ class _ChainListPanelState extends State<ChainListPanel> {
         final double maxW = constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : 420.0;
-        const double maxContentW = 680.0;
-        final double minHPad = maxW < 360 ? 12.0 : 16.0;
-        final double hPad = math.max(minHPad, (maxW - maxContentW) / 2);
-        final double headerSideInset = math.max(12.0, (maxW - maxContentW) / 2);
+        final double hPad = choriContentSideInset(maxW);
+        final double headerSideInset = hPad;
 
         return Stack(
           children: [
@@ -529,112 +576,132 @@ class _ChainListPanelState extends State<ChainListPanel> {
                     }
                   },
                   child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 6, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                'Routes',
-                                style: textTheme.headlineSmall?.copyWith(
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.w500,
-                                  color: p.ink,
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 14, 6, 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Routes',
+                                    style: textTheme.headlineSmall?.copyWith(
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.w500,
+                                      color: p.ink,
+                                    ),
+                                  ),
+                                  if (widget.directSpeed.speedBytesPerSec >
+                                      0) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Direct ${formatBandwidth(widget.directSpeed.speedBytesPerSec)}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: choriMono(textTheme.bodySmall)
+                                          .copyWith(
+                                            color: glassSecondaryInk(context),
+                                          ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            if (anyRunning)
+                              OutlinedButton(
+                                key: const ValueKey('full_scan_stop_button'),
+                                style: buttonStyle,
+                                onPressed: _stopAll,
+                                child: const Text('Stop'),
+                              )
+                            else
+                              OutlinedButton.icon(
+                                key: const ValueKey('full_scan_button'),
+                                style: buttonStyle,
+                                onPressed:
+                                    widget.onStartFullScan ??
+                                    widget.onStartScan,
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 16,
                                 ),
+                                label: const Text('Rescan'),
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                workingCount == 1
-                                    ? '1 working$directText'
-                                    : '$workingCount working$directText',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: choriMono(
-                                  textTheme.bodySmall,
-                                ).copyWith(color: glassSecondaryInk(context)),
-                              ),
-                            ],
-                          ),
+                            const SizedBox(width: 4),
+                            _MoreMenu(
+                              running: anyRunning,
+                              hasItems: scanned.isNotEmpty || pinned.isNotEmpty,
+                              hasClearItems:
+                                  (_filter == _RouteFilter.all ||
+                                      _filter == _RouteFilter.bridge)
+                                  ? (workingCount > 0 ||
+                                        _savedList.isNotEmpty ||
+                                        widget.directSpeed.speedBytesPerSec > 0)
+                                  : (scanned.isNotEmpty || pinned.isNotEmpty),
+                              hasPinned: _savedList.isNotEmpty,
+                              retestLabel: switch (_filter) {
+                                _RouteFilter.all => 'Re-test all',
+                                _RouteFilter.fragment => 'Re-test Fragment',
+                                _RouteFilter.cdn => 'Re-test CDN',
+                                _RouteFilter.bridge => null,
+                              },
+                              clearLabel: switch (_filter) {
+                                _RouteFilter.all => 'Clear all',
+                                _RouteFilter.fragment => 'Clear Fragment',
+                                _RouteFilter.cdn => 'Clear CDN',
+                                _RouteFilter.bridge => 'Clear all',
+                              },
+                              onScanCdn: widget.onStartCdnScan,
+                              onScanFragment: widget.onStartFragmentScan,
+                              onScanBridges: widget.onStartScan,
+                              onRetest: switch (_filter) {
+                                _RouteFilter.all => widget.onRetestAll,
+                                _RouteFilter.fragment =>
+                                  widget.onRetestFragment,
+                                _RouteFilter.cdn => widget.onRetestCdn,
+                                _RouteFilter.bridge => null,
+                              },
+                              onRetestPinned: widget.onRetestSaved,
+                              onTestDirectSpeed: widget.onTestDirectSpeed,
+                              onClear: switch (_filter) {
+                                _RouteFilter.all => widget.onClearAll,
+                                _RouteFilter.fragment => widget.onClearFragment,
+                                _RouteFilter.cdn => widget.onClearCdn,
+                                _RouteFilter.bridge => widget.onClearAll,
+                              },
+                            ),
+                          ],
                         ),
-                        if (anyRunning)
-                          OutlinedButton(
-                            key: const ValueKey('full_scan_stop_button'),
-                            style: buttonStyle,
-                            onPressed: _stopAll,
-                            child: const Text('Stop'),
-                          )
-                        else
-                          OutlinedButton.icon(
-                            key: const ValueKey('full_scan_button'),
-                            style: buttonStyle,
-                            onPressed:
-                                widget.onStartFullScan ?? widget.onStartScan,
-                            icon: const Icon(Icons.refresh_rounded, size: 16),
-                            label: const Text('Rescan'),
-                          ),
-                        const SizedBox(width: 4),
-                        _MoreMenu(
-                          running: anyRunning,
-                          hasItems: scanned.isNotEmpty || pinned.isNotEmpty,
-                          hasPinned: _savedList.isNotEmpty,
-                          scope: switch (_filter) {
-                            _RouteFilter.all => 'all',
-                            _RouteFilter.fragment => 'Fragment',
-                            _RouteFilter.cdn => 'CDN',
-                            _RouteFilter.bridge => 'bridges',
-                          },
-                          onScanCdn: widget.onStartCdnScan,
-                          onScanFragment: widget.onStartFragmentScan,
-                          onScanBridges: widget.onStartScan,
-                          onRetest: switch (_filter) {
-                            _RouteFilter.all => widget.onRetestAll,
-                            _RouteFilter.fragment => widget.onRetestFragment,
-                            _RouteFilter.cdn => widget.onRetestCdn,
-                            _RouteFilter.bridge => widget.onRetestBridges,
-                          },
-                          onRetestPinned: widget.onRetestSaved,
-                          onTestDirectSpeed: widget.onTestDirectSpeed,
-                          onClear: switch (_filter) {
-                            _RouteFilter.all => widget.onClearAll,
-                            _RouteFilter.fragment => widget.onClearFragment,
-                            _RouteFilter.cdn => widget.onClearCdn,
-                            _RouteFilter.bridge => widget.onClearBridges,
-                          },
+                      ),
+                      if (anyRunning)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                          child: _ScanStatusLine(widget: widget),
                         ),
-                      ],
-                    ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                        child: _FilterTabs(
+                          value: _filter,
+                          counts: {
+                            _RouteFilter.all: workingCount,
+                            _RouteFilter.fragment: _fragList.length,
+                            _RouteFilter.cdn: _cdnList.length,
+                            _RouteFilter.bridge: _bridgeFastest.length,
+                          },
+                          onChanged: (f) => setState(() => _filter = f),
+                        ),
+                      ),
+                    ],
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                    child: _FilterTabs(
-                      value: _filter,
-                      counts: {
-                        _RouteFilter.all: workingCount,
-                        _RouteFilter.fragment: _fragList.length,
-                        _RouteFilter.cdn: _cdnList.length,
-                        _RouteFilter.bridge: _bridgeFastest.length,
-                      },
-                      onChanged: (f) => setState(() => _filter = f),
-                    ),
-                  ),
-                  if (anyRunning)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                      child: _ScanStatusLine(widget: widget),
-                    ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
-      ],
+          ],
         );
       },
     );
@@ -683,86 +750,29 @@ class _FilterTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = ChoriTheme.paletteOf(context);
-    final textTheme = Theme.of(context).textTheme;
     String label(_RouteFilter f) => switch (f) {
       _RouteFilter.all => 'All',
       _RouteFilter.fragment => 'Fragment',
       _RouteFilter.cdn => 'CDN',
       _RouteFilter.bridge => 'Bridge',
     };
-    final ink2 = glassSecondaryInk(context);
-    return Container(
-      constraints: const BoxConstraints(minHeight: 36),
-      padding: const EdgeInsets.all(3),
-      decoration: glassFillDecoration(context, radius: 12),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final f in _RouteFilter.values)
-              Expanded(
-                child: Semantics(
-                  selected: f == value,
-                  button: true,
-                  child: Material(
-                    color: f == value
-                        ? glassSelectedColor(context)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(9),
-                    child: InkWell(
-                      key: ValueKey('route_filter_${f.name}'),
-                      borderRadius: BorderRadius.circular(9),
-                      mouseCursor: SystemMouseCursors.click,
-                      onTap: () => onChanged(f),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 5,
-                        ),
-                        child: Center(
-                          child: Builder(
-                            builder: (context) {
-                              final style = textTheme.bodySmall?.copyWith(
-                                fontSize: 13,
-                                color: f == value ? p.ink : ink2,
-                                fontWeight: f == value
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                              );
-                              final int count = counts[f] ?? 0;
-                              return FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      label(f),
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      style: style,
-                                    ),
-                                    if (count > 0) ...[
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        '$count',
-                                        style: style?.copyWith(color: ink2),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
+    final values = _RouteFilter.values;
+    return GlassSegmented(
+      selected: values.indexOf(value),
+      onChanged: (i) => onChanged(values[i]),
+      children: [
+        for (final f in values)
+          GlassSegmentItem(
+            key: ValueKey('route_filter_${f.name}'),
+            label: label(f),
+            leading: (counts[f] ?? 0) > 0 ? '${counts[f]}' : null,
+            semanticLabel: (counts[f] ?? 0) > 0
+                ? '${label(f)}, ${counts[f]}'
+                : label(f),
+            selected: f == value,
+            onTap: () => onChanged(f),
+          ),
+      ],
     );
   }
 }
@@ -859,46 +869,6 @@ class _ScanStatusLine extends StatelessWidget {
     return ValueListenableBuilder<ScanProgress>(
       valueListenable: listenable,
       builder: (context, sp, _) => line(sp),
-    );
-  }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text, {this.onTap, this.toggleKey});
-
-  final String text;
-
-  /// When set, tapping the label switches the bridge sort order.
-  final VoidCallback? onTap;
-  final Key? toggleKey;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = ChoriTheme.paletteOf(context);
-    final style = Theme.of(context).textTheme.bodySmall
-        ?.copyWith(fontSize: 13, color: p.subtleInk);
-    if (onTap == null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(8, 16, 8, 6),
-        child: Text(text, style: style),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          key: toggleKey,
-          style: TextButton.styleFrom(
-            minimumSize: const Size(0, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            foregroundColor: p.subtleInk,
-          ),
-          onPressed: onTap,
-          icon: const Icon(Icons.swap_vert_rounded, size: 16),
-          label: Text(text, style: style),
-        ),
-      ),
     );
   }
 }
@@ -1057,8 +1027,10 @@ class _MoreMenu extends StatelessWidget {
   const _MoreMenu({
     required this.running,
     required this.hasItems,
+    required this.hasClearItems,
     required this.hasPinned,
-    required this.scope,
+    required this.retestLabel,
+    required this.clearLabel,
     this.onScanCdn,
     this.onScanFragment,
     this.onScanBridges,
@@ -1070,10 +1042,10 @@ class _MoreMenu extends StatelessWidget {
 
   final bool running;
   final bool hasItems;
+  final bool hasClearItems;
   final bool hasPinned;
-
-  /// What Re-test and Clear act on, as shown in their labels.
-  final String scope;
+  final String? retestLabel;
+  final String clearLabel;
   final VoidCallback? onScanCdn;
   final VoidCallback? onScanFragment;
   final VoidCallback? onScanBridges;
@@ -1135,12 +1107,13 @@ class _MoreMenu extends StatelessWidget {
               enabled: !running,
             ),
             const GlassMenuGap<VoidCallback>(),
-            item(
-              Icons.refresh_rounded,
-              'Re-test $scope',
-              onRetest,
-              enabled: !running && hasItems,
-            ),
+            if (retestLabel != null && onRetest != null)
+              item(
+                Icons.refresh_rounded,
+                retestLabel!,
+                onRetest,
+                enabled: !running && hasItems,
+              ),
             if (hasPinned && onRetestPinned != null)
               item(
                 Icons.bookmark_border_rounded,
@@ -1157,9 +1130,9 @@ class _MoreMenu extends StatelessWidget {
             const GlassMenuGap<VoidCallback>(),
             item(
               Icons.delete_outline_rounded,
-              'Clear $scope',
+              clearLabel,
               onClear,
-              enabled: !running && hasItems,
+              enabled: !running && hasClearItems,
             ),
           ],
         ),
