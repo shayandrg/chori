@@ -37,7 +37,6 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         if (ChoriTileService.channel === tileChannel) ChoriTileService.channel = null
-        tileChannel?.setMethodCallHandler(null)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler(null)
         retainedByVpn = ChoriVpnService.retainDetachedEngine(flutterEngine)
@@ -63,11 +62,13 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        tileChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.choriconnect/tile")
-        tileChannel?.setMethodCallHandler { call, result ->
+        // Keep receiving status while detached without retaining this activity.
+        val tile = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.choriconnect/tile")
+        tileChannel = tile
+        tile.setMethodCallHandler { call, result ->
             when (call.method) {
                 "consume" -> {
-                    ChoriTileService.channel = tileChannel
+                    ChoriTileService.channel = tile
                     result.success(ChoriTileService.consume())
                 }
                 "state" -> {
