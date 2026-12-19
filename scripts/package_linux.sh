@@ -81,7 +81,7 @@ Architecture: amd64
 Maintainer: shayandrg <shayan.derogarian@gmail.com>
 Homepage: https://github.com/shayandrg/chori
 Installed-Size: $INSTALLED_SIZE
-Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2, libayatana-appindicator3-1, systemd, sudo
+Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2, libayatana-appindicator3-1, systemd, sudo, nftables, polkitd
 Description: Proxy-chain scanner and Xray tunnel client
  Cross-platform proxy-chain scanner and Xray tunnel client supporting
  System Proxy and Whole System Tunnel (TUN) modes.

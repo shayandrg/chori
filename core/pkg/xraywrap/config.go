@@ -508,6 +508,10 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 // fail, Xray falls back to the tunnel servers; other domains never use them.
 func buildDNSServers(tunnelDNS string, routing *model.RoutingConfig, mode model.TunnelMode, geoChecker GeoCodeChecker) []interface{} {
 	servers := []interface{}{tunnelDNS, "8.8.8.8"}
+	// Direct routing must not send Linux VPN lookups back to the LAN resolver.
+	if runtime.GOOS == "linux" && mode == model.ModeTun {
+		return servers
+	}
 	domains := DirectRuleDNSDomains(routing, geoChecker)
 	if len(domains) == 0 {
 		return servers

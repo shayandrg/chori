@@ -2,6 +2,7 @@ package xraywrap
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -219,6 +220,12 @@ func TestDirectDNSInVPNModeUsesPhysicalNetworkServers(t *testing.T) {
 
 	directSystemDNS = func(model.TunnelMode) []string { return []string{"192.168.1.1", "10.0.0.1"} }
 	servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil)
+	if runtime.GOOS == "linux" {
+		if len(servers) != 2 || servers[0] != "1.1.1.1" || servers[1] != "8.8.8.8" {
+			t.Fatalf("Linux VPN must only use tunnel DNS, got %v", servers)
+		}
+		return
+	}
 	if len(servers) != 4 {
 		t.Fatalf("expected one direct entry per system server plus tunnel servers, got %v", servers)
 	}

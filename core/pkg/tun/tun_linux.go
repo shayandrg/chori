@@ -14,11 +14,10 @@ import (
 )
 
 type linuxTunManager struct {
-	mu             sync.Mutex
-	tunName        string
-	active         bool
-	backedUpResolv bool
-	prevResolv     []byte
+	mu       sync.Mutex
+	tunName  string
+	active   bool
+	dnsGuard bool
 }
 
 func New() Manager {
@@ -74,25 +73,47 @@ func (m *linuxTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsS
 		}
 	}
 
-	// Route system DNS through TUN
-	if _, err := exec.LookPath("resolvectl"); err == nil {
-		if err := exec.Command("resolvectl", "dns", tunName, dnsServer, "8.8.8.8").Run(); err == nil {
-			_ = exec.Command("resolvectl", "domain", tunName, "~.").Run()
-			m.tunName = tunName
-			m.active = true
-			return nil
+	// The main-table LAN exception also covers DHCP resolvers. Block
+	// off-tunnel DNS, including IPv6 and DNS-over-TLS, before using resolved.
+	m.tunName = tunName
+	if err := m.configureDNS(tunName, dnsServer); err != nil {
+		m.teardownRoutesLocked()
+		return err
+	}
+	m.active = true
+	return nil
+}
+
+func dnsTable() string {
+	if os.Getenv("CHORI_DNS_TABLE") == "chori_dev_dns" {
+		return "chori_dev_dns"
+	}
+	return "chori_dns"
+}
+
+func (m *linuxTunManager) configureDNS(name, server string) error {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return err
+	}
+	// Use the numeric interface index, never interpolate a client-provided name.
+	rules := fmt.Sprintf(`create table inet %[1]s
+add chain inet %[1]s output { type filter hook output priority filter; policy accept; }
+add rule inet %[1]s output oifname "lo" accept
+add rule inet %[1]s output meta oif %[2]d accept
+add rule inet %[1]s output meta l4proto { tcp, udp } th dport { 53, 853 } counter reject
+`, dnsTable(), iface.Index)
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(rules)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install VPN DNS guard: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	m.dnsGuard = true
+	for _, args := range [][]string{{"dns", name, server, "8.8.8.8"}, {"domain", name, "~."}} {
+		if out, err := exec.Command("resolvectl", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("configure VPN DNS %s: %w (%s)", args[0], err, strings.TrimSpace(string(out)))
 		}
 	}
-
-	if orig, err := os.ReadFile("/etc/resolv.conf"); err == nil {
-		m.prevResolv = orig
-		m.backedUpResolv = true
-		content := fmt.Sprintf("nameserver %s\nnameserver 8.8.8.8\n", dnsServer)
-		_ = os.WriteFile("/etc/resolv.conf", []byte(content), 0644)
-	}
-
-	m.tunName = tunName
-	m.active = true
 	return nil
 }
 
@@ -109,11 +130,11 @@ func (m *linuxTunManager) teardownRoutesLocked() {
 			_ = exec.Command("resolvectl", "revert", m.tunName).Run()
 		}
 	}
-	if m.backedUpResolv {
-		_ = os.WriteFile("/etc/resolv.conf", m.prevResolv, 0644)
-		m.backedUpResolv = false
-		m.prevResolv = nil
+	if m.dnsGuard {
+		_ = exec.Command("nft", "delete", "table", "inet", dnsTable()).Run()
+		m.dnsGuard = false
 	}
+	m.tunName = ""
 	m.active = false
 }
 
