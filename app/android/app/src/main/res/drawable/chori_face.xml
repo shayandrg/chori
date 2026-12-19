@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="216" android:viewportHeight="216">
+    <!-- The mask extends past the launcher crop so the yellow layer forms the head. -->
+    <path android:fillColor="#231F29" android:strokeColor="#000000" android:strokeWidth="4"
+        android:pathData="M-4,47 Q108,92 220,44 L220,80 Q182,119 108,117 Q35,122 -4,82 Z" />
+    <group android:translateX="73" android:translateY="96">
+        <path android:fillColor="#FFFFFF" android:strokeColor="#000000" android:strokeWidth="3"
+            android:pathData="M-15,0 a15,15 0,1 0,30 0 a15,15 0,1 0,-30 0" />
+        <path android:fillColor="#000000" android:pathData="M-7,0 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0" />
+        <path android:fillColor="#FFFFFF" android:pathData="M1,-3 a3.3,3.3 0,1 0,6.6 0 a3.3,3.3 0,1 0,-6.6 0 M-3,1 a1.6,1.6 0,1 0,3.2 0 a1.6,1.6 0,1 0,-3.2 0" />
+    </group>
+    <group android:translateX="143" android:translateY="92">
+        <path android:fillColor="#FFFFFF" android:strokeColor="#000000" android:strokeWidth="3"
+            android:pathData="M-15,0 a15,15 0,1 0,30 0 a15,15 0,1 0,-30 0" />
+        <path android:fillColor="#000000" android:pathData="M-11,0 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0" />
+        <path android:fillColor="#FFFFFF" android:pathData="M-8,-3 a3.3,3.3 0,1 0,6.6 0 a3.3,3.3 0,1 0,-6.6 0 M-1,1 a1.6,1.6 0,1 0,3.2 0 a1.6,1.6 0,1 0,-3.2 0" />
+    </group>
+    <path android:fillColor="#FF4900" android:strokeColor="#000000" android:strokeWidth="4"
+        android:pathData="M73,127 C73,145 93,146 115,143 Q149,141 150,124 L112,110 Z" />
+    <path android:fillColor="#FFAA00" android:strokeColor="#000000" android:strokeWidth="4"
+        android:pathData="M70,131 C63,123 78,117 86,110 C100,96 111,91 129,104 C140,112 158,114 154,124 C150,132 132,119 115,121 C98,122 79,138 70,131 Z" />
+</vector>
