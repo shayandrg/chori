@@ -14,6 +14,8 @@ class DaemonLauncher {
   );
 
   Process? _process;
+  Socket? _tunnel;
+  Future<void>? _tunnelClosed;
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
 
@@ -34,6 +36,8 @@ class DaemonLauncher {
 
     await stop();
 
+    if (linuxTunnel) return _startLinuxTunnel();
+
     final exePath = _findCoreExecutable();
     if (exePath == null) {
       throw StateError(
@@ -41,34 +45,11 @@ class DaemonLauncher {
       );
     }
 
-    // Keep the GUI and scanner unprivileged. The transient service runs as
-    // this user and passes NET_ADMIN to ip via the ambient capability set.
-    final command = <String>[];
-    if (linuxTunnel) {
-      final uid = (await Process.run('/usr/bin/id', ['-u'])).stdout.trim();
-      command.addAll([
-        '/usr/bin/systemd-run',
-        '--quiet',
-        '--collect',
-        '--pipe',
-        '--wait',
-        '--uid=${int.parse(uid)}',
-        '--property=CapabilityBoundingSet=CAP_NET_ADMIN',
-        '--property=AmbientCapabilities=CAP_NET_ADMIN',
-        '--property=NoNewPrivileges=yes',
-      ]);
-    }
-    command.addAll([
-      exePath,
+    final proc = await Process.start(exePath, const [
       '--addr',
       '127.0.0.1:0',
       '--watch-stdin',
-    ]);
-    final proc = await Process.start(
-      command.first,
-      command.sublist(1),
-      workingDirectory: File(exePath).parent.path,
-    );
+    ], workingDirectory: File(exePath).parent.path);
     _process = proc;
 
     final ready = Completer<DaemonEndpoint>();
@@ -131,11 +112,80 @@ class DaemonLauncher {
 
     try {
       return await ready.future.timeout(
-        Duration(seconds: linuxTunnel ? 120 : 12),
+        const Duration(seconds: 12),
         onTimeout: () {
           throw TimeoutException('Timed out waiting for chori-core startup');
         },
       );
+    } catch (_) {
+      await stop();
+      rethrow;
+    }
+  }
+
+  // systemd hands the connected socket to chori-core as stdin/stdout.
+  // Keep the read side open until the core finishes its route cleanup.
+  Future<DaemonEndpoint> _startLinuxTunnel() async {
+    const name = kIsDevBuild ? 'chori-dev-tunnel' : 'chori-tunnel';
+    const path = '/run/$name.sock';
+    final address = InternetAddress(path, type: InternetAddressType.unix);
+    final Socket socket;
+    try {
+      socket = await Socket.connect(
+        address,
+        0,
+        timeout: const Duration(seconds: 5),
+      );
+    } on SocketException catch (error) {
+      if (error.osError?.errorCode == 13) {
+        throw StateError('VPN access requires membership in the sudo group.');
+      }
+      throw StateError(
+        'VPN service unavailable. Install the chori package or run '
+        'sudo ./install-tunnel.sh ${kIsDevBuild ? "--dev" : "--standalone"} '
+        'from the Linux bundle.',
+      );
+    }
+    _tunnel = socket;
+    final ready = Completer<DaemonEndpoint>();
+    final closed = Completer<void>();
+    _tunnelClosed = closed.future;
+    socket
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(
+          (line) {
+            const prefix = 'CHORI_READY ';
+            if (ready.isCompleted || !line.startsWith(prefix)) return;
+            try {
+              final data = jsonDecode(
+                line.substring(prefix.length),
+              ) as Map<String, dynamic>;
+              ready.complete(
+                DaemonEndpoint(
+                  port: (data['port'] as num).toInt(),
+                  token: data['token'] as String,
+                ),
+              );
+            } catch (error) {
+              ready.completeError(error);
+            }
+          },
+          onError: (Object error) {
+            if (!ready.isCompleted) ready.completeError(error);
+          },
+          onDone: () {
+            if (!ready.isCompleted) {
+              ready.completeError(
+                StateError('VPN service busy or unavailable.'),
+              );
+            }
+            closed.complete();
+          },
+        );
+    try {
+      return await ready.future.timeout(const Duration(seconds: 12));
     } catch (_) {
       await stop();
       rethrow;
@@ -179,6 +229,22 @@ class DaemonLauncher {
   }
 
   Future<void> stop() async {
+    final tunnel = _tunnel;
+    final closed = _tunnelClosed;
+    _tunnel = null;
+    _tunnelClosed = null;
+    if (tunnel != null) {
+      try {
+        await tunnel.close();
+        await closed?.timeout(const Duration(seconds: 5));
+      } on IOException {
+        // The service already closed its end.
+      } on TimeoutException {
+        // Force local cleanup if systemd is still stopping the unit.
+      } finally {
+        tunnel.destroy();
+      }
+    }
     final proc = _process;
     _process = null;
     await _stdoutSub?.cancel();

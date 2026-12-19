@@ -50,6 +50,8 @@ mkdir -p \
   "$DEB_DIR/usr/share/applications" \
   "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
 
+sh "$ROOT/scripts/linux/install-tunnel.sh" --package "$DEB_DIR"
+install -m 0755 "$ROOT/scripts/linux/postinst" "$ROOT/scripts/linux/prerm" "$DEB_DIR/DEBIAN/"
 cp -a "$BUNDLE_DIR/." "$DEB_DIR/opt/chori/"
 chmod 0755 "$DEB_DIR/opt/chori/chori" "$DEB_DIR/opt/chori/chori-core"
 ln -s /opt/chori/chori "$DEB_DIR/usr/bin/chori"
@@ -79,7 +81,7 @@ Architecture: amd64
 Maintainer: shayandrg <shayan.derogarian@gmail.com>
 Homepage: https://github.com/shayandrg/chori
 Installed-Size: $INSTALLED_SIZE
-Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2, libayatana-appindicator3-1, systemd
+Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2, libayatana-appindicator3-1, systemd, sudo
 Description: Proxy-chain scanner and Xray tunnel client
  Cross-platform proxy-chain scanner and Xray tunnel client supporting
  System Proxy and Whole System Tunnel (TUN) modes.
