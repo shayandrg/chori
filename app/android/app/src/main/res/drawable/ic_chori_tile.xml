@@ -1,16 +1,22 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24">
-    <!-- Use the launcher's full-bleed silhouette. The system tint supplies one color. -->
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M0.2,3.3 Q1.1,0 5,0 H19 Q22.8,0 23.8,3 Q12,5.7 0.2,3.3 Z
-            M0,12.6 Q2,13.4 4.1,13.7 C2.5,16 5.3,19.5 11.6,19.5 C17.5,19.5 21.6,16.9 20.5,13.3 Q22.5,12.8 24,12.1 V19 Q24,24 19,24 H5 Q0,24 0,19 Z" />
-    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M2.8,9.5 a2.9,2.9 0,1 0,5.8,0 a2.9,2.9 0,1 0,-5.8,0 Z
-            M4.5,9.5 a1.45,1.45 0,1 0,2.9,0 a1.45,1.45 0,1 0,-2.9,0 Z
-            M15,9 a2.9,2.9 0,1 0,5.8,0 a2.9,2.9 0,1 0,-5.8,0 Z
-            M16.2,9 a1.45,1.45 0,1 0,2.9,0 a1.45,1.45 0,1 0,-2.9,0 Z" />
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M5.5,15 C5,14 7.3,13 9.5,11 C11.1,9.5 12.5,9.6 14.5,11 C16.4,12.3 19.8,13 19,14.4 C18.5,15.4 15.5,13.3 13,13.4 C10.4,13.4 6.2,16.5 5.5,15 Z
-            M7,16.8 C11,15.9 12,13.8 17.7,16 C16,18.5 9.1,18.9 7,16.8 Z" />
+    android:viewportWidth="240" android:viewportHeight="240">
+    <!-- Traced in assets/chori-logo.png coordinates. Transparent cutouts survive SystemUI tint. -->
+    <group android:translateX="-8" android:translateY="-8">
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M117,25 C148,25 187,42 201,66 L210,67 Q218,50 238,46 Q241,71 226,78 Q239,81 249,100 Q232,108 217,98 C224,119 235,152 221,181 C205,217 165,232 118,232 C64,232 26,218 10,173 C0,144 10,96 27,72 C47,41 85,25 117,25 Z
+                M34,71 C52,46 90,33 117,33 C145,33 181,48 192,66 Q118,82 34,71 Z
+                M18,117 Q39,131 70,132 Q55,147 70,156 C77,177 126,173 158,166 Q180,161 184,145 Q198,135 184,124 Q200,119 212,109 C221,139 225,159 211,184 C193,215 157,224 118,224 C69,224 32,213 18,170 Q11,149 18,117 Z
+                M49,105 a19,19 0,1 0,38,0 a19,19 0,1 0,-38,0 Z
+                M159,98 a19,19 0,1 0,38,0 a19,19 0,1 0,-38,0 Z
+                M73,144 C72,137 82,132 91,126 C103,117 109,106 126,106 C144,106 147,116 165,122 C177,126 185,133 180,138 C174,145 154,131 134,131 C111,131 78,159 73,144 Z
+                M81,155 C98,154 115,137 134,138 C150,138 164,146 175,145 C168,157 149,161 121,162 Q89,165 81,155 Z
+                M217,71 Q221,62 231,57 Q230,69 217,71 Z
+                M220,86 Q231,85 237,95 Q226,95 220,86 Z" />
+        <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+            android:pathData="M59,105 a11,11 0,1 0,22,0 a11,11 0,1 0,-22,0 Z
+                M69,101 a4,4 0,1 0,8,0 a4,4 0,1 0,-8,0 Z
+                M166,98 a11,11 0,1 0,22,0 a11,11 0,1 0,-22,0 Z
+                M170,94 a4,4 0,1 0,8,0 a4,4 0,1 0,-8,0 Z" />
+    </group>
 </vector>
