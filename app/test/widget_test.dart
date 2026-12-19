@@ -102,7 +102,7 @@ void main() {
       expect(find.text('No routes yet'), findsOneWidget);
       expect(find.text('You'), findsOneWidget);
       expect(find.text('No Bridge'), findsOneWidget);
-      expect(find.text('PL4 - Cloudflare'), findsOneWidget);
+      expect(find.text('Poland 4'), findsOneWidget);
       expect(find.text('Route'), findsOneWidget);
       expect(find.text('Mode'), findsOneWidget);
       expect(find.text('Local Proxy'), findsOneWidget);
@@ -131,7 +131,7 @@ void main() {
         find.byKey(const ValueKey('power_connect_button')),
       );
       final titleRect = tester.getRect(find.text('Not connected'));
-      final exitLabelRect = tester.getRect(find.text('PL4 - Cloudflare'));
+      final exitLabelRect = tester.getRect(find.text('Poland 4'));
       expect(routeModeRect.top, tunnelRect.top);
       expect(routeModeRect.left, lessThan(tunnelRect.left));
       expect(powerRect.top, greaterThan(routeModeRect.bottom));
@@ -234,7 +234,7 @@ void main() {
       // Config label variants
       rebuild(() => mainUri = kFastlyMainConfigUri);
       await tester.pump();
-      expect(find.text('PL4 - Fastly'), findsOneWidget);
+      expect(find.text('Poland 4'), findsOneWidget);
 
       rebuild(() => mainUri = 'vless://custom@example.com:443#Custom');
       await tester.pump();
@@ -1006,7 +1006,7 @@ void main() {
         expect(find.text('Disconnect'), findsOneWidget);
         expect(find.text('Connected'), findsOneWidget);
         expect(find.text('You'), findsOneWidget);
-        expect(find.text('PL4 - Cloudflare'), findsOneWidget);
+        expect(find.text('Poland 4'), findsOneWidget);
         expect(find.textContaining('System Proxy ·'), findsNothing);
         expect(find.textContaining('HTTP / SOCKS5 Proxy:'), findsNothing);
         expect(find.text('DNS queries route inside Xray tunnel'), findsNothing);
@@ -3353,7 +3353,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(routeMode, RouteMode.bridge);
       expect(find.text('Bridge 1'), findsOneWidget);
-      expect(find.text('PL4 - Cloudflare'), findsOneWidget);
+      expect(find.text('Poland 4'), findsOneWidget);
     },
   );
 
@@ -4479,8 +4479,8 @@ void main() {
         ),
       );
 
-      // Fragment exit box shows PL4 - Cloudflare (not Cloudflare) and last box is not clickable
-      expect(find.text('PL4 - Cloudflare'), findsOneWidget);
+      // The fragment exit shows the location and ignores taps.
+      expect(find.text('Poland 4'), findsOneWidget);
       expect(find.text('Cloudflare'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('server_internet_icon')));
       await tester.pump();

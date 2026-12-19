@@ -2474,7 +2474,7 @@ class _SchemaRoutePath extends StatelessWidget {
               }(),
             ),
 
-            // 3. Exit server config (full name e.g. PL4 - Cloudflare)
+            // 3. Exit server location
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2491,7 +2491,10 @@ class _SchemaRoutePath extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    configLabel,
+                    configLabel == MainConfigPreset.cloudflare.label ||
+                            configLabel == MainConfigPreset.fastly.label
+                        ? 'Poland 4'
+                        : configLabel,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
