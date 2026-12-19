@@ -16,4 +16,20 @@ flutter build linux --release --dart-define-from-file="$ROOT/private/build.json"
 
 BUNDLE_DIR="$APP_DIR/build/linux/x64/release/bundle"
 cp "$CORE_DIR/build/chori-core" "$BUNDLE_DIR/chori-core"
+# Generate the five AppIndicator icons from the same logo as the Flutter UI.
+python3 - "$BUNDLE_DIR/data/tray" <<'PY'
+from pathlib import Path
+import sys
+from PIL import Image, ImageDraw
+
+out = Path(sys.argv[1])
+out.mkdir(exist_ok=True)
+logo = Image.open("assets/chori-logo.png").convert("RGBA").resize((96, 96))
+for badge, color in dict(off=None, finding="#FFC247", vpn="#30D891",
+                         proxy="#52ACFF", blocked="#FF5757").items():
+    icon = logo.copy()
+    if color:
+        ImageDraw.Draw(icon).ellipse((54, 54, 94, 94), color, "#161820", 5)
+    icon.save(out / f"chori-{badge}.png")
+PY
 echo "==> Done: $BUNDLE_DIR/chori"

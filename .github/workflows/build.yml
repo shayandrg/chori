@@ -159,7 +159,7 @@ jobs:
           BUILD_JSON: ${{ secrets.CHORI_BUILD_JSON }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev desktop-file-utils xvfb
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev python3-pil liblzma-dev desktop-file-utils xvfb
           mkdir -p private && printf '%s' "$BUILD_JSON" > private/build.json
           bash scripts/build_linux.sh --build-name "$VERSION" --build-number "$GITHUB_RUN_NUMBER" --dart-define=CHORI_VERSION="$VERSION"
           bash scripts/package_linux.sh "$VERSION"
@@ -175,6 +175,23 @@ jobs:
           desktop-file-validate /usr/share/applications/dev.choriconnect.chori_connect.desktop
           test -x /usr/bin/chori
           test -x /opt/chori/chori-core
+          # Exercise the desktop launcher's capability and stdin lifecycle
+          # without creating a tunnel or changing the runner's routes.
+          timeout 20 python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+          cmd = ["sudo", "systemd-run", "--quiet", "--collect", "--pipe", "--wait",
+                 f"--uid={os.getuid()}", "--property=CapabilityBoundingSet=CAP_NET_ADMIN",
+                 "--property=AmbientCapabilities=CAP_NET_ADMIN", "--property=NoNewPrivileges=yes",
+                 "/opt/chori/chori-core", "--addr", "127.0.0.1:0", "--watch-stdin"]
+          with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as core:
+              ready = json.loads(core.stdout.readline().decode().removeprefix("CHORI_READY "))
+              req = urllib.request.Request(f"http://127.0.0.1:{ready['port']}/api/status",
+                                           headers={"Authorization": "Bearer " + ready["token"]})
+              with urllib.request.urlopen(req, timeout=5) as response:
+                  assert json.load(response)["isElevated"]
+              core.stdin.close()
+              assert core.wait(timeout=5) == 0
+          PY
           code=0
           timeout 15 xvfb-run -a /usr/bin/chori || code=$?
           test "$code" = 124

@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "desktop_tray.h"
 
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
@@ -16,7 +17,8 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
-  gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  auto* window = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  if (!g_object_get_data(G_OBJECT(window), "start-hidden")) gtk_widget_show(window);
 }
 
 // Implements GApplication::activate.
@@ -74,6 +76,8 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  setup_desktop_tray(window, view, g_strv_contains(
+      self->dart_entrypoint_arguments, "--startup"));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

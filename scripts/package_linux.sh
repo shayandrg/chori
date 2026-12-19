@@ -17,6 +17,9 @@ mkdir -p "$ROOT/dist"
 
 # AppImage
 cp -r "$BUNDLE_DIR" "$WORK/chori.AppDir"
+for lib in libayatana-appindicator3.so.1 libayatana-indicator3.so.7 libayatana-ido3-0.4.so.0 libdbusmenu-gtk3.so.4 libdbusmenu-glib.so.4; do
+  cp -L "/usr/lib/x86_64-linux-gnu/$lib" "$WORK/chori.AppDir/lib/"
+done
 cp "$ROOT/app/assets/chori-logo.png" "$WORK/chori.AppDir/chori.png"
 cat > "$WORK/chori.AppDir/chori.desktop" <<'DESKTOP'
 [Desktop Entry]
@@ -28,7 +31,9 @@ Categories=Network;
 DESKTOP
 cat > "$WORK/chori.AppDir/AppRun" <<'RUN'
 #!/bin/sh
-exec "$(dirname "$(readlink -f "$0")")/chori" "$@"
+dir="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$dir/chori" "$@"
 RUN
 chmod +x "$WORK/chori.AppDir/AppRun"
 
@@ -74,7 +79,7 @@ Architecture: amd64
 Maintainer: shayandrg <shayan.derogarian@gmail.com>
 Homepage: https://github.com/shayandrg/chori
 Installed-Size: $INSTALLED_SIZE
-Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2
+Depends: libgtk-3-0, libglib2.0-0, liblzma5, iproute2, libayatana-appindicator3-1, systemd
 Description: Proxy-chain scanner and Xray tunnel client
  Cross-platform proxy-chain scanner and Xray tunnel client supporting
  System Proxy and Whole System Tunnel (TUN) modes.

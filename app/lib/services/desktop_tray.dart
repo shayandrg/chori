@@ -6,10 +6,10 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 
 /// The status dot on the taskbar button and tray icon. Names match
-/// `StatusBadgeFromName` in the Windows runner.
+/// `StatusBadgeFromName` in the desktop runner.
 enum TrayBadge { off, finding, vpn, proxy, blocked }
 
-/// Bridges the Windows system tray icon, context menu, and close-button
+/// Bridges the desktop system tray icon, context menu, and close-button
 /// behavior with the Flutter UI via a MethodChannel.
 class DesktopTrayService {
   DesktopTrayService._() {
@@ -47,7 +47,7 @@ class DesktopTrayService {
   }
 
   Future<void> setDevMode(bool isDev) async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isLinux) return;
     if (_lastIsDev == isDev) return;
     _lastIsDev = isDev;
     try {
@@ -65,7 +65,7 @@ class DesktopTrayService {
     bool isDev = false,
     TrayBadge badge = TrayBadge.off,
   }) async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isLinux) return;
     final modeWire = tunnelMode.wireValue;
     final closeWire = closeBehavior.wireValue;
     if (_lastTunnelMode == modeWire &&
@@ -95,7 +95,7 @@ class DesktopTrayService {
         'badge': badge.name,
       });
     } on MissingPluginException {
-      // Expected in unit/widget tests or environments without the Windows runner.
+      // Expected in unit/widget tests or environments without the desktop runner.
     } catch (_) {}
   }
 
@@ -105,7 +105,7 @@ class DesktopTrayService {
     required String title,
     required String tooltip,
   }) async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isLinux) return;
     final text = '$title\n$tooltip';
     if (_lastHoverText == text) return;
     _lastHoverText = text;
@@ -119,7 +119,7 @@ class DesktopTrayService {
   }
 
   Future<void> removeTrayIcon() async {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows && !Platform.isLinux) return;
     _lastTunnelMode = null;
     _lastBusyConnecting = null;
     _lastCloseBehavior = null;
