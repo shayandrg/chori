@@ -206,7 +206,7 @@ class ChoriVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun handleStart(dataDir: String, reqJson: String, myEpoch: Long) {
+    private fun handleStart(dataDir: String, reqJson: String, myEpoch: Long, retry: Boolean = true) {
         try {
             if (sessionEpoch.get() != myEpoch) {
                 cancelPendingIfMatch(myEpoch)
@@ -259,7 +259,24 @@ class ChoriVpnService : VpnService() {
                 return
             }
 
-            val status = MobileBridge.connectWithRequestJson(req.toString())
+            val status = try {
+                MobileBridge.connectWithRequestJson(req.toString())
+            } catch (e: java.lang.reflect.InvocationTargetException) {
+                val cause = e.targetException
+                // A cold start can race network recovery after force-stop. Drop the
+                // failed interface and retry once, unless the user cancelled.
+                if (retry && mode == "tun" && sessionEpoch.get() == myEpoch &&
+                    cause.message?.contains("VPN connectivity check failed") == true
+                ) {
+                    MobileBridge.disconnect()
+                    closeTunPfdOnly()
+                    Thread.sleep(1000)
+                    if (sessionEpoch.get() == myEpoch) {
+                        return handleStart(dataDir, reqJson, myEpoch, retry = false)
+                    }
+                }
+                throw cause
+            }
             lastStatusJson = status
 
             if (sessionEpoch.get() != myEpoch) {
