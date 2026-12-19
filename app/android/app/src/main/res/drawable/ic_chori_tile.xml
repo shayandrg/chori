@@ -1,16 +1,16 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="216" android:viewportHeight="216">
-    <!-- Monochrome launcher face. Transparent areas reveal the system tile color. -->
-    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M21,58 A100,100 0,0 1,195,58 Q108,87 21,58 Z
-            M8,99 Q32,117 61,120 C53,137 65,153 86,155 Q113,159 140,150 Q165,141 165,115 Q189,110 208,96 A100,100 0,0 1,8,99 Z" />
-    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M55,96 a18,18 0,1 0,36 0 a18,18 0,1 0,-36 0 Z
-            M64,96 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0 Z
-            M125,92 a18,18 0,1 0,36 0 a18,18 0,1 0,-36 0 Z
-            M132,92 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0 Z" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Use the launcher's full-bleed silhouette. The system tint supplies one color. -->
     <path android:fillColor="#FFFFFFFF"
-        android:pathData="M70,131 C63,123 78,117 86,110 C100,96 111,91 129,104 C140,112 158,114 154,124 C150,132 132,119 115,121 C98,122 79,138 70,131 Z
-            M80,140 Q116,124 148,134 Q136,145 102,145 Q86,145 80,140 Z" />
+        android:pathData="M0.2,3.3 Q1.1,0 5,0 H19 Q22.8,0 23.8,3 Q12,5.7 0.2,3.3 Z
+            M0,12.6 Q2,13.4 4.1,13.7 C2.5,16 5.3,19.5 11.6,19.5 C17.5,19.5 21.6,16.9 20.5,13.3 Q22.5,12.8 24,12.1 V19 Q24,24 19,24 H5 Q0,24 0,19 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M2.8,9.5 a2.9,2.9 0,1 0,5.8,0 a2.9,2.9 0,1 0,-5.8,0 Z
+            M4.5,9.5 a1.45,1.45 0,1 0,2.9,0 a1.45,1.45 0,1 0,-2.9,0 Z
+            M15,9 a2.9,2.9 0,1 0,5.8,0 a2.9,2.9 0,1 0,-5.8,0 Z
+            M16.2,9 a1.45,1.45 0,1 0,2.9,0 a1.45,1.45 0,1 0,-2.9,0 Z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,15 C5,14 7.3,13 9.5,11 C11.1,9.5 12.5,9.6 14.5,11 C16.4,12.3 19.8,13 19,14.4 C18.5,15.4 15.5,13.3 13,13.4 C10.4,13.4 6.2,16.5 5.5,15 Z
+            M7,16.8 C11,15.9 12,13.8 17.7,16 C16,18.5 9.1,18.9 7,16.8 Z" />
 </vector>
