@@ -2,6 +2,7 @@ package dev.choriconnect.chori_connect
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ProxyInfo
@@ -37,6 +38,9 @@ class ChoriVpnService : VpnService() {
 
         @Volatile
         private var lastStatusJson: String = """{"connected":false,"platform":"android"}"""
+
+        fun isConnected(): Boolean = activeInstance != null &&
+            JSONObject(lastStatusJson).optBoolean("connected")
 
         private class PendingStart(val epoch: Long) {
             val latch = CountDownLatch(1)
@@ -286,6 +290,7 @@ class ChoriVpnService : VpnService() {
                 return
             }
 
+            if (isConnected()) startForegroundNotification(connected = true)
             completePendingIfMatch(myEpoch, status)
         } catch (t: Throwable) {
             teardown(disconnectCore = true)
@@ -397,7 +402,7 @@ class ChoriVpnService : VpnService() {
         lastStatusJson = """{"connected":false,"platform":"android"}"""
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(connected: Boolean = false) {
         val nm = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
@@ -407,10 +412,21 @@ class ChoriVpnService : VpnService() {
             )
             nm.createNotificationChannel(ch)
         }
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Chori Connect")
-            .setContentText("Proxy chain tunnel active (DNS tunneled)")
-            .setSmallIcon(android.R.drawable.stat_sys_vp_phone_call)
+            .setContentText(if (connected) "VPN connected" else "Connecting to VPN…")
+            .setSmallIcon(if (connected) R.drawable.ic_chori_tile else android.R.drawable.stat_notify_sync)
+            .setContentIntent(openApp)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(
+                if (connected) NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+                else NotificationCompat.FOREGROUND_SERVICE_DEFAULT
+            )
             .setOngoing(true)
             .build()
         startForeground(NOTIF_ID, notif)

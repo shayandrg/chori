@@ -1,8 +1,11 @@
 package dev.choriconnect.chori_connect
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.system.Os
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -15,6 +18,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "dev.choriconnect/bridge"
         private const val VPN_REQ_CODE = 4201
+        private const val NOTIFICATION_REQ_CODE = 4202
     }
 
     private val bridgeExecutor = Executors.newSingleThreadExecutor()
@@ -33,6 +37,18 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         ChoriTileService.channel?.invokeMethod("checkPending", null)
+        requestVpnNotifications()
+    }
+
+    private fun requestVpnNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || !ChoriVpnService.isConnected() ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) return
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getBoolean("askedVpnNotifications", false)) return
+        prefs.edit().putBoolean("askedVpnNotifications", true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQ_CODE)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -156,7 +172,10 @@ class MainActivity : FlutterActivity() {
         vpnControlExecutor.execute {
             try {
                 val statusJson = ChoriVpnService.startAndWait(applicationContext, reqJson)
-                runOnUiThread { result.success(statusJson) }
+                runOnUiThread {
+                    result.success(statusJson)
+                    requestVpnNotifications()
+                }
             } catch (e: Throwable) {
                 runOnUiThread {
                     result.error("VPN_ERR", e.message ?: e.javaClass.simpleName, null)
