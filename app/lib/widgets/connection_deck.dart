@@ -654,7 +654,7 @@ class ConnectionDeck extends StatelessWidget {
                                         ),
                                         caption: 'Mode',
                                         value: selectedMode,
-                                        values: TunnelMode.values,
+                                        values: TunnelMode.availableFor(),
                                         labelOf: (m) => m.label,
                                         subtitleOf: (m) => m.subtitle,
                                         iconOf: (m) => switch (m) {

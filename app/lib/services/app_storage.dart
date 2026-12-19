@@ -302,7 +302,7 @@ class AppStateData {
       selectedBridgeId: (json['selectedBridgeId'] as String?) ?? '',
       selectedCdnId: (json['selectedCdnId'] as String?) ?? '',
       selectedFragmentId: (json['selectedFragmentId'] as String?) ?? '',
-      selectedMode: TunnelMode.fromWire(json['selectedMode'] as String?),
+      selectedMode: TunnelMode.fromSaved(json['selectedMode'] as String?),
       selectedRouteMode: RouteMode.fromWire(
         json['selectedRouteMode'] as String?,
       ),

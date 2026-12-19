@@ -27,6 +27,16 @@ import 'package:chori_connect/widgets/route_icons.dart';
 import 'package:chori_connect/widgets/routing_page.dart';
 
 void main() {
+  test('System proxy is desktop only, including saved selections', () {
+    for (final os in ['android', 'ios']) {
+      expect(TunnelMode.availableFor(os), [TunnelMode.localProxy, TunnelMode.tun]);
+      expect(TunnelMode.fromSaved('system_proxy', os), TunnelMode.tun);
+      expect(TunnelMode.fromSaved('local_proxy', os), TunnelMode.localProxy);
+    }
+    expect(TunnelMode.availableFor('windows'), TunnelMode.values);
+    expect(TunnelMode.fromSaved('system_proxy', 'windows'), TunnelMode.systemProxy);
+  });
+
   testWidgets(
     'ConnectionDeck shows status, route tiles, Route/Mode pickers above one Connect button',
     (WidgetTester tester) async {

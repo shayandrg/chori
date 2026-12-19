@@ -663,7 +663,7 @@ class _SettingsFormState extends State<_SettingsForm> {
                   itemBuilder: (context) => [
                     GlassMenu<TunnelMode>(
                       items: [
-                        for (final m in TunnelMode.values)
+                        for (final m in TunnelMode.availableFor())
                           GlassMenuOption<TunnelMode>(
                             value: m,
                             label: m.label,

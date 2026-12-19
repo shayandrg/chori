@@ -61,6 +61,18 @@ enum TunnelMode {
     };
   }
 
+  static List<TunnelMode> availableFor([String? operatingSystem]) {
+    return switch (operatingSystem ?? Platform.operatingSystem) {
+      'android' || 'ios' => const [TunnelMode.localProxy, TunnelMode.tun],
+      _ => TunnelMode.values,
+    };
+  }
+
+  static TunnelMode fromSaved(String? value, [String? operatingSystem]) {
+    final mode = fromWire(value);
+    return availableFor(operatingSystem).contains(mode) ? mode : TunnelMode.tun;
+  }
+
   static TunnelMode fromWire(String? value) {
     return switch (value) {
       'local_proxy' => TunnelMode.localProxy,
