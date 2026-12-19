@@ -165,12 +165,12 @@ jobs:
           bash scripts/package_linux.sh "$VERSION"
       - name: Smoke test
         run: |
-          chmod +x dist/chori-linux.AppImage
+          chmod +x "dist/chori-linux-$VERSION.AppImage"
           code=0
-          timeout 15 xvfb-run -a dist/chori-linux.AppImage --appimage-extract-and-run || code=$?
+          timeout 15 xvfb-run -a "dist/chori-linux-$VERSION.AppImage" --appimage-extract-and-run || code=$?
           test "$code" = 124
 
-          sudo apt-get install -y ./dist/chori-linux.deb
+          sudo apt-get install -y "./dist/chori-linux-$VERSION.deb"
           dpkg -s chori
           desktop-file-validate /usr/share/applications/dev.choriconnect.chori_connect.desktop
           test -x /usr/bin/chori
@@ -240,8 +240,8 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=chori\nkeyPassword=%s\n' \
             "$RUNNER_TEMP/release.jks" "$KEY_PASS" "$KEY_PASS" > app/android/key.properties
           bash scripts/build_android.sh --build-name "$VERSION" --build-number "$GITHUB_RUN_NUMBER" --dart-define=CHORI_VERSION="$VERSION"
-          cp app/build/app/outputs/flutter-apk/app-release.apk dist/chori-android.apk
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs dist/chori-android.apk
+          cp app/build/app/outputs/flutter-apk/app-release.apk "dist/chori-android-$VERSION.apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs "dist/chori-android-$VERSION.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android
@@ -269,8 +269,8 @@ jobs:
           entry() { jq -n --arg n "$1" --arg h "$(sha256sum "$1" | cut -d' ' -f1)" '{name: $n, sha256: $h}'; }
           jq -n --arg v "$VERSION" \
             --argjson windows "$(entry "chori-windows-$VERSION.exe")" \
-            --argjson linux "$(entry chori-linux.AppImage)" \
-            --argjson android "$(entry chori-android.apk)" \
+            --argjson linux "$(entry "chori-linux-$VERSION.AppImage")" \
+            --argjson android "$(entry "chori-android-$VERSION.apk")" \
             '{version: $v, files: {windows: $windows, linux: $linux, android: $android}}' > latest.json
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

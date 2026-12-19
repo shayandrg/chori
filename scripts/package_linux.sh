@@ -39,7 +39,7 @@ chmod +x "$WORK/chori.AppDir/AppRun"
 
 curl -fsSL -o "$WORK/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
 chmod +x "$WORK/appimagetool"
-ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run "$WORK/chori.AppDir" "$ROOT/dist/chori-linux.AppImage"
+ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run "$WORK/chori.AppDir" "$ROOT/dist/chori-linux-$VERSION.AppImage"
 
 # Debian package (.deb)
 DEB_DIR="$WORK/chori-deb"
@@ -89,4 +89,4 @@ CONTROL
 chmod 0755 "$DEB_DIR/DEBIAN"
 chmod 0644 "$DEB_DIR/DEBIAN/control"
 
-dpkg-deb --build --root-owner-group "$DEB_DIR" "$ROOT/dist/chori-linux.deb"
+dpkg-deb --build --root-owner-group "$DEB_DIR" "$ROOT/dist/chori-linux-$VERSION.deb"
