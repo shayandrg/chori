@@ -100,8 +100,8 @@ jobs:
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\chori"
           $silent = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
-          gh release download -R $env:GITHUB_REPOSITORY -p chori-windows.exe -D old
-          Start-Process old\chori-windows.exe -ArgumentList $silent
+          gh release download -R $env:GITHUB_REPOSITORY -p "chori-windows*.exe" -O old-setup.exe
+          Start-Process old-setup.exe -ArgumentList $silent
           $deadline = (Get-Date).AddSeconds(90)
           while (-not (Get-Process chori -ErrorAction SilentlyContinue)) {
             if ((Get-Date) -gt $deadline) { throw "Old version did not start" }
@@ -109,7 +109,7 @@ jobs:
           }
           Start-Sleep 5
           $old = Get-Process chori
-          $setup = Start-Process dist\chori-windows.exe -ArgumentList $silent -PassThru
+          $setup = Start-Process "dist\chori-windows-$env:VERSION.exe" -ArgumentList $silent -PassThru
           Start-Sleep 5
           if ($old.HasExited) { throw "Installer closed the app instead of waiting" }
           $old | Stop-Process -Force
@@ -127,7 +127,7 @@ jobs:
 
           Get-Process chori | Stop-Process -Force
           $new = "$env:ProgramFiles\chori"
-          $setup = Start-Process dist\chori-windows.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$new`"" -PassThru
+          $setup = Start-Process "dist\chori-windows-$env:VERSION.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$new`"" -PassThru
           if (-not $setup.WaitForExit(90000)) { throw "Move hung" }
           Start-Sleep 5
           if (Test-Path "$dir\chori.exe") { throw "Old copy was left behind" }
@@ -282,7 +282,7 @@ jobs:
         run: |
           entry() { jq -n --arg n "$1" --arg h "$(sha256sum "$1" | cut -d' ' -f1)" '{name: $n, sha256: $h}'; }
           jq -n --arg v "$VERSION" \
-            --argjson windows "$(entry chori-windows.exe)" \
+            --argjson windows "$(entry "chori-windows-$VERSION.exe")" \
             --argjson linux "$(entry chori-linux.AppImage)" \
             --argjson android "$(entry chori-android.apk)" \
             '{version: $v, files: {windows: $windows, linux: $linux, android: $android}}' > latest.json

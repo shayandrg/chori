@@ -25,7 +25,7 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
-OutputBaseFilename=chori-windows
+OutputBaseFilename=chori-windows-{#AppVersion}
 #ifdef Sign
 SignTool=sign
 SignedUninstaller=yes
