@@ -177,7 +177,7 @@ jobs:
           test -x /opt/chori/chori-core
           # Two independent unprivileged sessions, with no interactive elevation.
           systemctl is-active chori-tunnel.socket
-          timeout 30 sudo -u "$(id -un)" -g sudo python3 scripts/linux/test-tunnel.py /run/chori-tunnel.sock
+          timeout 30 sudo runuser -u "$(id -un)" -g sudo -- python3 scripts/linux/test-tunnel.py /run/chori-tunnel.sock
           code=0
           timeout 15 xvfb-run -a /usr/bin/chori || code=$?
           test "$code" = 124
