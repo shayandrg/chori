@@ -33,6 +33,7 @@ class ActivationData {
   const ActivationData({
     required this.code,
     this.name = '',
+    this.trafficUsedBytes,
     this.cloudflare = '',
     this.fastly = '',
     this.cloudflareAddresses = const [],
@@ -42,6 +43,7 @@ class ActivationData {
 
   final String code;
   final String name;
+  final int? trafficUsedBytes;
   final String cloudflare;
   final String fastly;
   final List<String> cloudflareAddresses;
@@ -56,6 +58,7 @@ class ActivationData {
   ActivationData withScanReset(bool value) => ActivationData(
     code: code,
     name: name,
+    trafficUsedBytes: trafficUsedBytes,
     cloudflare: cloudflare,
     fastly: fastly,
     cloudflareAddresses: cloudflareAddresses,
@@ -63,9 +66,10 @@ class ActivationData {
     needsScanReset: value,
   );
 
-  ActivationData withName(String value) => ActivationData(
+  ActivationData withAccount(String value, int? bytes) => ActivationData(
     code: code,
     name: value,
+    trafficUsedBytes: bytes,
     cloudflare: cloudflare,
     fastly: fastly,
     cloudflareAddresses: cloudflareAddresses,
@@ -76,7 +80,9 @@ class ActivationData {
   factory ActivationData.fromJson(Map<String, dynamic> json) {
     List<String> strings(dynamic raw) =>
         raw is List ? raw.whereType<String>().toList() : const [];
+    final bytes = json['trafficUsedBytes'];
     return ActivationData(
+      trafficUsedBytes: bytes is int && bytes >= 0 ? bytes : null,
       code: (json['code'] as String?) ?? '',
       name: (json['name'] as String?) ?? '',
       cloudflare: (json['cloudflare'] as String?) ?? '',
@@ -90,6 +96,7 @@ class ActivationData {
   Map<String, dynamic> toJson() => {
     'code': code,
     'name': name,
+    if (trafficUsedBytes != null) 'trafficUsedBytes': trafficUsedBytes,
     'cloudflare': cloudflare,
     'fastly': fastly,
     'cloudflareAddresses': cloudflareAddresses,
@@ -103,18 +110,19 @@ class ActiveConfigs {
   static ActivationData? _current;
   static final ValueNotifier<String> nameNotifier = ValueNotifier<String>('');
 
+  static final trafficNotifier = ValueNotifier<int?>(null);
+
   static ActivationData? get current => _current;
   static set current(ActivationData? value) {
     _current = value;
+    trafficNotifier.value = value?.trafficUsedBytes;
     nameNotifier.value = value?.name.trim() ?? '';
   }
 
-  static void updateName(String name) {
+  static void updateAccount(ActivationData fresh) {
     final cur = _current;
-    if (cur != null && cur.name != name) {
-      _current = cur.withName(name);
-    }
-    nameNotifier.value = name.trim();
+    if (cur == null || cur.code != fresh.code) return;
+    current = cur.withAccount(fresh.name, fresh.trafficUsedBytes);
   }
 
   static bool disabled = false;

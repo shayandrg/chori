@@ -377,11 +377,20 @@ void main() {
     expect(find.text('Name'), findsNothing);
     expect(find.byKey(const ValueKey('account_logout_row')), findsOneWidget);
 
-    ActiveConfigs.updateName('  Alice Doe  ');
+    expect(find.text('Total traffic used'), findsOneWidget);
+    final fresh = ActivationData.fromJson({
+      'code': _code,
+      'name': '  Alice Doe  ',
+      'trafficUsedBytes': 1610612736,
+    });
+    ActiveConfigs.updateAccount(fresh.withScanReset(true));
+    expect(ActivationData.fromJson(ActiveConfigs.current!.toJson()).trafficUsedBytes,
+        1610612736);
     await tester.pumpAndSettle();
 
     expect(find.text('Account'), findsOneWidget);
     expect(find.text('Alice Doe'), findsOneWidget);
+    expect(find.text('1.50 GB'), findsOneWidget);
   });
 
   testWidgets('tapping Account card logs out, clears account, and returns to code page', (

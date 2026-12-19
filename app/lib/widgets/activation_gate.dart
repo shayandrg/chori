@@ -110,7 +110,7 @@ class _ActivationGateState extends State<ActivationGate> {
       final fresh = await widget.service.fetch(saved.code);
       if (epoch != _sessionEpoch) return;
       ActiveConfigs.disabled = false;
-      ActiveConfigs.updateName(fresh.name);
+      ActiveConfigs.updateAccount(fresh);
       await widget.service.save(fresh.withScanReset(!fresh.sameLinks(saved)));
     } on ActivationException catch (e) {
       if (epoch != _sessionEpoch) return;

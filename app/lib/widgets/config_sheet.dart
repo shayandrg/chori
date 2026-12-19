@@ -562,6 +562,16 @@ class _SettingsFormState extends State<_SettingsForm> {
             ),
             onTap: widget.onChangeCode,
           ),
+          ValueListenableBuilder<int?>(
+            valueListenable: ActiveConfigs.trafficNotifier,
+            builder: (context, bytes, _) => _PlainRow(
+              label: 'Total traffic used',
+              trailing: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(bytes == null ? '—' : formatBytes(bytes)),
+              ),
+            ),
+          ),
         ],
       ),
     );

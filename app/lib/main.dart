@@ -2137,6 +2137,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// Verifies activation before connecting when Google is reachable.
   /// Network failures are ignored unless this session already saw a disabled response.
+  bool _refreshingUsage = false;
+
+  Future<void> _refreshAccountUsage() async {
+    final service = widget.activationService;
+    final current = ActiveConfigs.current;
+    if (_refreshingUsage || service == null || current == null) return;
+    _refreshingUsage = true;
+    try {
+      final fresh = await service.fetch(current.code);
+      if (!mounted || !identical(current, ActiveConfigs.current)) return;
+      if (fresh.trafficUsedBytes == null) return;
+      ActiveConfigs.updateAccount(fresh);
+      await service.save(
+        fresh.withScanReset(!fresh.sameLinks(current) || current.needsScanReset),
+      );
+    } catch (_) {
+      // Keep the last known usage when the panel is unavailable.
+    } finally {
+      _refreshingUsage = false;
+    }
+  }
+
   Future<String?> _checkActivationForConnect() async {
     final service = widget.activationService;
     final current = ActiveConfigs.current;
@@ -2145,11 +2167,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final fresh = await service.checkStatus(current.code);
       ActiveConfigs.disabled = false;
       final linksChanged = !fresh.sameLinks(current);
-      final nameChanged = fresh.name != current.name;
-      if (nameChanged) {
-        ActiveConfigs.updateName(fresh.name);
-      }
-      if (linksChanged || nameChanged) {
+      final accountChanged = fresh.name != current.name ||
+          fresh.trafficUsedBytes != current.trafficUsedBytes;
+      if (accountChanged) ActiveConfigs.updateAccount(fresh);
+      if (linksChanged || accountChanged) {
         try {
           await service.save(
             fresh.withScanReset(linksChanged || current.needsScanReset),
@@ -3374,6 +3395,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _isFullScan ||
                         _isRetestingAll,
                     onChanged: (idx) {
+                      if (idx == 2 && _currentTab != 2) {
+                        unawaited(_refreshAccountUsage());
+                      }
                       final leavingSettings = _currentTab == 2 && idx != 2;
                       setState(() {
                         if (idx == 2 && _currentTab == 2 && _showingRouting) {
