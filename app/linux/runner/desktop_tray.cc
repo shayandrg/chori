@@ -46,6 +46,9 @@ void quit(Tray* tray) {
         g_autoptr(FlMethodResponse) response =
             fl_method_channel_invoke_method_finish(FL_METHOD_CHANNEL(source),
                                                     result, nullptr);
+        if (!response || !FL_IS_METHOD_SUCCESS_RESPONSE(response)) {
+          g_warning("Flutter did not confirm tray shutdown");
+        }
         auto* window = GTK_WIDGET(data);
         gtk_widget_destroy(window);
         g_object_unref(window);
