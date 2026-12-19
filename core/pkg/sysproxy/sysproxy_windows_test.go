@@ -15,6 +15,32 @@ type fakeWinProxyStore struct {
 	marker      winProxyMarker
 }
 
+func (f *fakeWinProxyStore) DisableForVPN() error {
+	f.state = winProxyState{}
+	return nil
+}
+
+func TestVPNDisablesExternalProxyAndDiscardsRestoreState(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		store := &fakeWinProxyStore{state: winProxyState{ProxyEnable: 1, ProxyServer: "external:8080", HasServer: true}}
+		m := newWindowsManagerWithStore(store)
+		if owned {
+			if err := m.Set(2020, 2020); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := m.DisableForVPN(); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Clear(); err != nil {
+			t.Fatal(err)
+		}
+		if store.hasMarker || m.saved || store.state.ProxyEnable != 0 {
+			t.Fatalf("proxy still active or saved (owned=%v)", owned)
+		}
+	}
+}
+
 func (f *fakeWinProxyStore) LoadMarker() (winProxyMarker, bool) {
 	return f.marker, f.hasMarker
 }

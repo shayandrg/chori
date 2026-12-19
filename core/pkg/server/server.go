@@ -63,6 +63,13 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/disconnect", s.auth(s.handleDisconnect))
 	mux.HandleFunc("/api/shutdown", s.auth(s.handleShutdown))
 	mux.HandleFunc("/api/sysproxy/reconcile", s.auth(s.handleSysProxyReconcile))
+	mux.HandleFunc("POST /api/sysproxy/disable-for-vpn", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Engine.DisableProxyForVPN(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/api/port/free", s.auth(s.handlePortFree))
 	mux.HandleFunc("/api/main-config", s.auth(s.handleMainConfig))
 	mux.HandleFunc("/api/geodata/status", s.auth(s.handleGeoDataStatus))

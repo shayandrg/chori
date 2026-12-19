@@ -32,12 +32,12 @@ var (
 	wininet                = syscall.NewLazyDLL("wininet.dll")
 	procInternetSetOptionW = wininet.NewProc("InternetSetOptionW")
 
-	winhttp                    = syscall.NewLazyDLL("winhttp.dll")
-	procWinHttpOpen            = winhttp.NewProc("WinHttpOpen")
-	procWinHttpGetProxyForUrl  = winhttp.NewProc("WinHttpGetProxyForUrl")
-	procWinHttpCloseHandle     = winhttp.NewProc("WinHttpCloseHandle")
-	kernel32                   = syscall.NewLazyDLL("kernel32.dll")
-	procGlobalFree             = kernel32.NewProc("GlobalFree")
+	winhttp                   = syscall.NewLazyDLL("winhttp.dll")
+	procWinHttpOpen           = winhttp.NewProc("WinHttpOpen")
+	procWinHttpGetProxyForUrl = winhttp.NewProc("WinHttpGetProxyForUrl")
+	procWinHttpCloseHandle    = winhttp.NewProc("WinHttpCloseHandle")
+	kernel32                  = syscall.NewLazyDLL("kernel32.dll")
+	procGlobalFree            = kernel32.NewProc("GlobalFree")
 )
 
 type winHttpAutoProxyOptions struct {
@@ -74,6 +74,7 @@ type winProxyMarker struct {
 }
 
 type winProxyStore interface {
+	DisableForVPN() error
 	Read() (winProxyState, error)
 	Write(enable uint32, server *string, bypass *string) error
 	Notify()
@@ -86,6 +87,56 @@ type winProxyMarkerStore interface {
 }
 
 type registryProxyStore struct{}
+
+// Set only the default LAN connection's flags. WinINet synchronizes the
+// Internet Settings values and disables manual, PAC and auto-detected proxies.
+func (registryProxyStore) DisableForVPN() error {
+	const (
+		perConnectionOption = 75
+		flagsOption         = 1
+		direct              = 1
+	)
+	type option struct {
+		id    uint32
+		value [8 / unsafe.Sizeof(uintptr(0))]uintptr
+		// FILETIME is the largest union member on 32-bit Windows.
+	}
+	flags := option{id: flagsOption}
+	list := struct {
+		size          uint32
+		connection    *uint16
+		count, failed uint32
+		options       *option
+	}{count: 1, options: &flags}
+	list.size = uint32(unsafe.Sizeof(list))
+	size := list.size
+	query := wininet.NewProc("InternetQueryOptionW")
+	if ok, _, err := query.Call(0, perConnectionOption, uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&size))); ok == 0 {
+		return err
+	}
+	if flags.value[0] == direct {
+		return nil
+	}
+	flags.value[0] = direct
+	if ok, _, err := procInternetSetOptionW.Call(0, perConnectionOption, uintptr(unsafe.Pointer(&list)), uintptr(list.size)); ok == 0 {
+		return err
+	}
+	notifyWinINet()
+	return nil
+}
+
+func (m *windowsManager) DisableForVPN() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.store.DisableForVPN(); err != nil {
+		return err
+	}
+	// A later Clear must not restore a proxy from before the VPN switch.
+	m.saved = false
+	m.setServer = ""
+	m.clearMarkerLocked()
+	return nil
+}
 
 func (registryProxyStore) Read() (winProxyState, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)

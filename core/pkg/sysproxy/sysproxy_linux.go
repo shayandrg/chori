@@ -63,6 +63,49 @@ func (m *linuxManager) Set(httpPort, socksPort int) error {
 	return nil
 }
 
+func (m *linuxManager) DisableForVPN() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, err := exec.LookPath("gsettings"); err == nil {
+		const schema = "org.gnome.system.proxy"
+		read := func() (string, error) {
+			out, err := exec.Command("gsettings", "get", schema, "mode").Output()
+			return strings.Trim(strings.TrimSpace(string(out)), "'"), err
+		}
+		mode, err := read()
+		if err != nil {
+			return fmt.Errorf("read GNOME proxy: %w", err)
+		}
+		if mode != "none" {
+			if err := exec.Command("gsettings", "set", schema, "mode", "none").Run(); err != nil {
+				return err
+			}
+			if mode, err := read(); err != nil || mode != "none" {
+				return fmt.Errorf("could not disable GNOME proxy")
+			}
+		}
+	}
+	if reader, err := findKDEReader(); err == nil {
+		args := []string{"--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType"}
+		out, err := exec.Command(reader, args...).Output()
+		if err != nil {
+			return fmt.Errorf("read KDE proxy: %w", err)
+		}
+		if mode := strings.TrimSpace(string(out)); mode != "" && mode != "0" {
+			writer, err := findKDEWriter()
+			if err != nil {
+				return err
+			}
+			if err := exec.Command(writer, append(args, "0")...).Run(); err != nil {
+				return err
+			}
+		}
+	}
+	m.saved, m.setPort, m.prevMode = false, 0, ""
+	return nil
+}
+
 func (m *linuxManager) Clear() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -275,6 +275,10 @@ class CoreClient {
     );
   }
 
+  Future<void> disableProxyForVpn() async {
+    await _request('POST', '/api/sysproxy/disable-for-vpn');
+  }
+
   Future<void> reconcileSystemProxy({
     required bool expectSystemProxy,
     required int proxyPort,

@@ -2357,6 +2357,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         EngineStatus st;
         if (Platform.isLinux && widget.clientOverride == null) {
           await _prepareLinuxConnection(nextMode, startEpoch);
+          if (nextMode == TunnelMode.tun) {
+            await _client!.disableProxyForVpn();
+          }
         }
         if (Platform.isAndroid && nextMode != TunnelMode.localProxy) {
           final tunSig = androidTunSig!;

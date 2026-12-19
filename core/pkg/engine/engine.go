@@ -369,6 +369,14 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 		}
 	}
 
+	// Linux runs this check in the desktop user's daemon, before handing
+	// the connection to the separately privileged tunnel service.
+	if runtime.GOOS == "windows" && req.Mode == model.ModeTun {
+		if err := e.disableProxyForVPN(); err != nil {
+			return e.Status(), err
+		}
+	}
+
 	// Pre-resolve hop address before acquiring e.mu or bringing up VPN / hot-swapping to avoid DNS loops and lock contention.
 	hopIP := req.Hop.Address
 	if net.ParseIP(req.Hop.Address) == nil && req.Hop.Address != "" {
@@ -1168,6 +1176,22 @@ func (e *Engine) disconnect() model.EngineStatus {
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
 	return st
+}
+
+// DisableProxyForVPN runs in the desktop user's session.
+func (e *Engine) DisableProxyForVPN() error {
+	e.connectMu.Lock()
+	defer e.connectMu.Unlock()
+	return e.disableProxyForVPN()
+}
+
+func (e *Engine) disableProxyForVPN() error {
+	if desktop, ok := e.sysProxy.(interface{ DisableForVPN() error }); ok {
+		if err := desktop.DisableForVPN(); err != nil {
+			return fmt.Errorf("disable system proxy before VPN: %w", err)
+		}
+	}
+	return nil
 }
 
 // ReconcileStartupProxy cleans up any orphaned OS system proxy left from an
