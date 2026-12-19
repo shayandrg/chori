@@ -373,6 +373,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _routingUiTick.dispose();
     DesktopTrayService.instance.setHandlers();
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_stopLinuxTunnel());
     _client?.dispose();
     _launcher.stop();
     super.dispose();
@@ -440,6 +441,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _cleanupCoreAndTray();
 
     _disposed = true;
+    await _stopLinuxTunnel();
     _client?.dispose();
     await _launcher.stop();
   }
@@ -1404,43 +1406,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
         },
         onStatus: (st) {
-          if (!mounted) return;
-          final bool droppedToLock = !st.connected && st.killSwitchLocked;
-          final bool structuralChange =
-              _status.connected != st.connected ||
-              _status.connecting != st.connecting ||
-              _status.mode != st.mode ||
-              _status.activeChainId != st.activeChainId ||
-              _status.activeLabel != st.activeLabel ||
-              _status.activeHopAddr != st.activeHopAddr ||
-              _status.socksPort != st.socksPort ||
-              _status.httpPort != st.httpPort ||
-              _status.allowLan != st.allowLan ||
-              _status.killSwitchActive != st.killSwitchActive ||
-              _status.killSwitchLocked != st.killSwitchLocked ||
-              _status.isElevated != st.isElevated ||
-              _status.error != st.error;
-          _status = st;
-          if (!st.connected) {
-            _activeConnectedTarget = null;
-            _connectedAndroidTunSignature = null;
-          }
-          if (droppedToLock) {
-            _wasConnected = false;
-            if (st.error.isNotEmpty) {
-              _connectError = st.error;
-            }
-          }
-          if (_windowVisible) {
-            _statusNotifier.value = st;
-          }
-          if (structuralChange || droppedToLock) {
-            _scheduleUiRefresh();
-          }
-          if (droppedToLock) {
-            _persistState();
-          }
-          _syncTrayState();
+          if (_linuxTunClient == null) _handleStatus(st);
         },
         onGeoDataStatus: (geo) {
           if (!mounted) return;
@@ -2207,6 +2173,101 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _handleStatus(EngineStatus st) {
+    if (!mounted) return;
+    final bool droppedToLock = !st.connected && st.killSwitchLocked;
+    final bool structuralChange =
+        _status.connected != st.connected ||
+        _status.connecting != st.connecting ||
+        _status.mode != st.mode ||
+        _status.activeChainId != st.activeChainId ||
+        _status.activeLabel != st.activeLabel ||
+        _status.activeHopAddr != st.activeHopAddr ||
+        _status.socksPort != st.socksPort ||
+        _status.httpPort != st.httpPort ||
+        _status.allowLan != st.allowLan ||
+        _status.killSwitchActive != st.killSwitchActive ||
+        _status.killSwitchLocked != st.killSwitchLocked ||
+        _status.isElevated != st.isElevated ||
+        _status.error != st.error;
+    _status = st;
+    if (!st.connected) {
+      _activeConnectedTarget = null;
+      _connectedAndroidTunSignature = null;
+    }
+    if (droppedToLock) {
+      _wasConnected = false;
+      if (st.error.isNotEmpty) {
+        _connectError = st.error;
+      }
+    }
+    if (_windowVisible) {
+      _statusNotifier.value = st;
+    }
+    if (structuralChange || droppedToLock) {
+      _scheduleUiRefresh();
+    }
+    if (droppedToLock) {
+      _persistState();
+    }
+    _syncTrayState();
+  }
+
+  final _linuxTunLauncher = DaemonLauncher();
+  CoreClient? _linuxTunClient;
+
+  Future<void> _stopLinuxTunnel() async {
+    _linuxTunClient?.dispose();
+    _linuxTunClient = null;
+    await _linuxTunLauncher.stop();
+  }
+
+  Future<void> _prepareLinuxConnection(TunnelMode mode, int epoch) async {
+    if (mode != TunnelMode.tun) {
+      if (_linuxTunClient != null) {
+        await _linuxTunClient!.disconnect();
+        await _stopLinuxTunnel();
+      }
+      return;
+    }
+    if (_linuxTunClient != null || (await _client!.getStatus()).isElevated) {
+      return;
+    }
+    final endpoint = await _linuxTunLauncher.start(linuxTunnel: true);
+    final client = CoreClient(endpoint);
+    try {
+      if (!(await client.getStatus()).isElevated) {
+        throw StateError('Linux did not grant network administration access.');
+      }
+      if (_disposed || epoch != _connectEpoch) {
+        throw StateError('Tunnel connection cancelled');
+      }
+      await client.setGeoDataConfig(_settings.geoDataConfig);
+      if (_status.connected) await _client!.disconnect();
+      if (_disposed || epoch != _connectEpoch) {
+        throw StateError('Tunnel connection cancelled');
+      }
+      _linuxTunClient = client;
+      client.listenEvents(
+        onProgress: (_) {},
+        onChainFound: (_) {},
+        onChainsSnapshot: (_) {},
+        onStatus: (status) {
+          if (_linuxTunClient == client) _handleStatus(status);
+        },
+        onError: (error) {
+          if (_linuxTunClient != client || !mounted) return;
+          _connectError = 'Tunnel event stream error: $error';
+          _scheduleUiRefresh();
+        },
+      );
+    } catch (_) {
+      client.dispose();
+      await _linuxTunLauncher.stop();
+      rethrow;
+    }
+  }
+
   Future<void> _connectBridge(
     ProxyChainItem target,
     TunnelMode mode, {
@@ -2294,6 +2355,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return;
         }
         EngineStatus st;
+        if (Platform.isLinux && widget.clientOverride == null) {
+          await _prepareLinuxConnection(nextMode, startEpoch);
+        }
         if (Platform.isAndroid && nextMode != TunnelMode.localProxy) {
           final tunSig = androidTunSig!;
           final bool canHotSwapAndroid =
@@ -2332,7 +2396,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _connectedAndroidTunSignature = null;
             await _launcher.disconnectAndroidVpn();
           }
-          st = await _client!.connect(
+          st = await (_linuxTunClient ?? _client!).connect(
             chain: nextTarget,
             mode: nextMode,
             mainConfigUri: _settings.mainConfigUri,
@@ -2717,7 +2781,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (Platform.isAndroid) {
         await _launcher.disconnectAndroidVpn();
       }
-      final st = await _client!.disconnect();
+      var st = await (_linuxTunClient ?? _client!).disconnect();
+      if (_linuxTunClient != null) {
+        await _stopLinuxTunnel();
+        st = await _client!.getStatus();
+      }
       if (!mounted) return;
       _statusNotifier.value = st;
       setState(() {
@@ -3098,6 +3166,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ActiveConfigs.disabled = false;
 
     _disposed = true;
+    await _stopLinuxTunnel();
     _client?.dispose();
     await _launcher.stop();
 

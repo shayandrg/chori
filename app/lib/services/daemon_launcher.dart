@@ -19,7 +19,7 @@ class DaemonLauncher {
 
   bool get isAndroid => Platform.isAndroid;
 
-  Future<DaemonEndpoint> start() async {
+  Future<DaemonEndpoint> start({bool linuxTunnel = false}) async {
     if (Platform.isAndroid) {
       final raw = await _androidChannel.invokeMethod<String>('startDaemon');
       if (raw == null || raw.isEmpty) {
@@ -41,11 +41,34 @@ class DaemonLauncher {
       );
     }
 
-    final proc = await Process.start(exePath, const [
+    // Keep the GUI and scanner unprivileged. The transient service runs as
+    // this user and passes NET_ADMIN to ip via the ambient capability set.
+    final command = <String>[];
+    if (linuxTunnel) {
+      final uid = (await Process.run('/usr/bin/id', ['-u'])).stdout.trim();
+      command.addAll([
+        '/usr/bin/systemd-run',
+        '--quiet',
+        '--collect',
+        '--pipe',
+        '--wait',
+        '--uid=${int.parse(uid)}',
+        '--property=CapabilityBoundingSet=CAP_NET_ADMIN',
+        '--property=AmbientCapabilities=CAP_NET_ADMIN',
+        '--property=NoNewPrivileges=yes',
+      ]);
+    }
+    command.addAll([
+      exePath,
       '--addr',
       '127.0.0.1:0',
       '--watch-stdin',
-    ], workingDirectory: File(exePath).parent.path);
+    ]);
+    final proc = await Process.start(
+      command.first,
+      command.sublist(1),
+      workingDirectory: File(exePath).parent.path,
+    );
     _process = proc;
 
     final ready = Completer<DaemonEndpoint>();
@@ -108,7 +131,7 @@ class DaemonLauncher {
 
     try {
       return await ready.future.timeout(
-        const Duration(seconds: 12),
+        Duration(seconds: linuxTunnel ? 120 : 12),
         onTimeout: () {
           throw TimeoutException('Timed out waiting for chori-core startup');
         },
