@@ -2,32 +2,37 @@ package engine
 
 import (
 	"fmt"
-	"net/http"
-	"net/url"
+	"io"
+	"net"
 	"time"
 )
 
-// Use the running mixed inbound. A direct request from Chori bypasses Android VPN.
+// Check only the local mixed listener. External sites may be unavailable
+// by design under the user's routing rules.
 func checkVPNStartup(port int) error {
-	proxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", port)}
-	client := &http.Client{
-		Transport:     &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true},
-		Timeout:       4 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	deadline := time.Now().Add(2 * time.Second)
+	conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Until(deadline))
+	if err != nil {
+		return err
 	}
-	return checkVPNResponses(client, "https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	return checkSOCKSGreeting(conn)
 }
 
-func checkVPNResponses(client *http.Client, targets ...string) error {
-	for _, target := range targets {
-		resp, err := client.Get(target)
-		if err != nil {
-			continue
-		}
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusNoContent {
-			return nil
-		}
+func checkSOCKSGreeting(conn io.ReadWriter) error {
+	// SOCKS5, one authentication method, no authentication.
+	if _, err := conn.Write([]byte{5, 1, 0}); err != nil {
+		return err
 	}
-	return fmt.Errorf("VPN connectivity check failed through the local proxy")
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return err
+	}
+	if reply != [2]byte{5, 0} {
+		return fmt.Errorf("unexpected SOCKS5 greeting %x", reply)
+	}
+	return nil
 }

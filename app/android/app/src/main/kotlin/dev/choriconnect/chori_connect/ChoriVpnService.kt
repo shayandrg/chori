@@ -266,7 +266,7 @@ class ChoriVpnService : VpnService() {
                 // A cold start can race network recovery after force-stop. Drop the
                 // failed interface and retry once, unless the user cancelled.
                 if (retry && mode == "tun" && sessionEpoch.get() == myEpoch &&
-                    cause.message?.contains("VPN connectivity check failed") == true
+                    cause.message?.contains("local VPN listener unavailable") == true
                 ) {
                     MobileBridge.disconnect()
                     closeTunPfdOnly()

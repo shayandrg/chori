@@ -1,22 +1,31 @@
 package engine
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"bytes"
 	"testing"
 )
 
-func TestVPNStartupFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ok" {
-			w.WriteHeader(http.StatusNoContent)
+type greetingStream struct {
+	*bytes.Reader
+	request bytes.Buffer
+}
+
+func (s *greetingStream) Write(p []byte) (int, error) { return s.request.Write(p) }
+
+func TestVPNStartupGreeting(t *testing.T) {
+	for _, tc := range []struct {
+		reply []byte
+		ok    bool
+	}{
+		{[]byte{5, 0}, true}, {[]byte{5, 255}, false}, {[]byte{5}, false}, {[]byte("HTTP"), false},
+	} {
+		stream := &greetingStream{Reader: bytes.NewReader(tc.reply)}
+		err := checkSOCKSGreeting(stream)
+		if (err == nil) != tc.ok {
+			t.Errorf("reply %x: %v", tc.reply, err)
 		}
-	}))
-	defer srv.Close()
-	if checkVPNResponses(srv.Client(), srv.URL) == nil {
-		t.Fatal("accepted captive portal")
-	}
-	if err := checkVPNResponses(srv.Client(), srv.URL, srv.URL+"/ok"); err != nil {
-		t.Fatal(err)
+		if !bytes.Equal(stream.request.Bytes(), []byte{5, 1, 0}) {
+			t.Fatalf("unexpected request %x", stream.request.Bytes())
+		}
 	}
 }

@@ -561,7 +561,9 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 		}
 		err = e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer)
 		if err == nil && runtime.GOOS == "android" {
-			err = checkVPNStartup(proxyPort)
+			if probeErr := checkVPNStartup(proxyPort); probeErr != nil {
+				err = fmt.Errorf("local VPN listener unavailable: %w", probeErr)
+			}
 		}
 		if err != nil {
 			_ = e.tunMgr.Teardown()

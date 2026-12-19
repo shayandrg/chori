@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 
 import 'models/models.dart';
 import 'services/activation.dart';
@@ -2497,7 +2497,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return;
         }
         setState(() {
-          _connectError = e.toString();
+          _connectError = e is PlatformException && e.code == 'VPN_ERR'
+              ? (e.message ?? 'Could not start the Android VPN.')
+              : e.toString();
           _portConflictDetail = '';
           _portConflictNeedsAdmin = false;
           _portConflictAdminProcesses = const [];

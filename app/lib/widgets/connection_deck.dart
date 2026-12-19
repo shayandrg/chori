@@ -236,6 +236,10 @@ class ConnectionDeck extends StatelessWidget {
       statusTitle = 'Finding a route';
     } else if (killSwitchLocked) {
       statusTitle = 'Traffic blocked';
+    } else if (isConnected &&
+        Platform.isAndroid &&
+        status.mode == TunnelMode.tun) {
+      statusTitle = 'VPN active';
     } else {
       statusTitle = isConnected ? 'Connected' : 'Not connected';
     }
