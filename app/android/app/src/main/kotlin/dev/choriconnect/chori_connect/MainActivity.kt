@@ -22,8 +22,36 @@ class MainActivity : FlutterActivity() {
     private var pendingVpnResult: MethodChannel.Result? = null
     private var pendingRequestJson: String? = null
 
+    private var tileChannel: MethodChannel? = null
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        if (ChoriTileService.channel === tileChannel) ChoriTileService.channel = null
+        tileChannel?.setMethodCallHandler(null)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ChoriTileService.channel?.invokeMethod("checkPending", null)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        tileChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.choriconnect/tile")
+        tileChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "consume" -> {
+                    ChoriTileService.channel = tileChannel
+                    result.success(ChoriTileService.consume())
+                }
+                "state" -> {
+                    ChoriTileService.update(call.argument<Boolean>("connected") == true,
+                        call.argument<Boolean>("busy") == true)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

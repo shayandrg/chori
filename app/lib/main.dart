@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'models/models.dart';
 import 'services/activation.dart';
@@ -363,6 +364,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settingsEffectTimer?.cancel();
     _persistDebounceTimer?.cancel();
     _uiCoalesceTimer?.cancel();
+    if (Platform.isAndroid) _tile.setMethodCallHandler(null);
     _updates.dispose();
     _statusNotifier.dispose();
     _progressNotifier.dispose();
@@ -446,8 +448,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _launcher.stop();
   }
 
+  static const _tile = MethodChannel('dev.choriconnect/tile');
+
+  Future<bool> _checkTile() async {
+    if (await _tile.invokeMethod<bool>('consume') != true) return false;
+    await _toggleFromTile();
+    return true;
+  }
+
+  Future<void> _toggleFromTile() async {
+    if (!mounted || _disposed || _shuttingDown || _busyConnecting ||
+        _status.connecting) return;
+    await _toggleConnect();
+  }
+
   void _syncTrayState() {
     if (_shuttingDown) return;
+    if (Platform.isAndroid && !_initializing) {
+      unawaited(_tile.invokeMethod<void>('state', {
+        'connected': _status.connected,
+        'busy': _busyConnecting || _status.connecting,
+      }));
+    }
     unawaited(
       DesktopTrayService.instance.syncState(
         tunnelMode: _selectedMode,
@@ -1477,6 +1499,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _initializing = false;
       });
       _syncTrayState();
+
+      if (Platform.isAndroid) {
+        _tile.setMethodCallHandler((call) async {
+          if (call.method == 'toggle') await _toggleFromTile();
+          if (call.method == 'checkPending') await _checkTile();
+        });
+        if (await _checkTile() || !mounted) return;
+      }
 
       if (saved.wasConnected && !st.connected) {
         final target = _effectiveTarget;
