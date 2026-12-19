@@ -126,6 +126,7 @@ class ChoriVpnService : VpnService() {
 
             val finished = pending.latch.await(25, TimeUnit.SECONDS)
             if (!finished) {
+                sessionEpoch.compareAndSet(epoch, epoch + 1)
                 cancelPendingIfMatch(epoch)
                 throw IllegalStateException("Timed out starting Android VPN")
             }
@@ -209,8 +210,6 @@ class ChoriVpnService : VpnService() {
         try {
             if (sessionEpoch.get() != myEpoch) {
                 cancelPendingIfMatch(myEpoch)
-                teardown(disconnectCore = false)
-                stopSelf()
                 return
             }
 
@@ -221,7 +220,8 @@ class ChoriVpnService : VpnService() {
             val socksPort = req.optInt("socksPort", 10808)
             val dnsServer = req.optString("dnsServer", "1.1.1.1").ifBlank { "1.1.1.1" }
 
-            // Close any previous TUN descriptor before establishing a new one.
+            // Stop the reader before Android can recycle the descriptor.
+            if (tunPfd != null) MobileBridge.disconnect()
             closeTunPfdOnly()
 
             val builder = Builder()

@@ -399,6 +399,9 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 	// userspace NDIS capture (Windows) where Xray's inbounds remain identical across all 3 modes.
 	if e.xrayInst != nil &&
 		(e.status.Connected || (e.status.KillSwitchLocked && e.hasSwappableSlotsLocked())) &&
+		// A fresh Android VpnService descriptor needs a new inbound even
+		// when Android recycles the same descriptor number.
+		req.TunFD == 0 &&
 		e.canHotSwitchModeLocked(e.status.Mode, req.Mode) &&
 		e.status.HttpPort == proxyPort &&
 		e.status.AllowLan == allowLan &&
@@ -556,13 +559,17 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 				return setFailureStatus(fmt.Errorf("start NDIS VPN: %w", attachErr))
 			}
 		}
-		if err := e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer); err != nil {
+		err = e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer)
+		if err == nil && runtime.GOOS == "android" {
+			err = checkVPNStartup(proxyPort)
+		}
+		if err != nil {
 			_ = e.tunMgr.Teardown()
 			_ = inst.Close()
 			if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && ohm != nil {
 				xraywrap.UnbindTunnelSystemDialer(ohm)
 			}
-			return setFailureStatus(fmt.Errorf("configure VPN routes: %w", err))
+			return setFailureStatus(fmt.Errorf("start VPN: %w", err))
 		}
 	} else if req.Mode == model.ModeSystemProxy {
 		if err := e.sysProxy.Set(proxyPort, proxyPort); err != nil {
