@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    echo "u chori-tunnel - 'chori VPN' /var/lib/chori-tunnel /usr/sbin/nologin" | systemd-sysusers -
     systemctl daemon-reload
     systemctl enable --now chori-tunnel.socket
 fi

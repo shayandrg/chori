@@ -64,9 +64,9 @@ ExecStopPost=-/usr/sbin/nft delete table inet $table
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-DynamicUser=yes
 User=$name
 StateDirectory=$name
+StateDirectoryMode=0700
 Environment=XDG_CONFIG_HOME=/var/lib/$name
 Environment=HOME=/var/lib/$name
 AmbientCapabilities=CAP_NET_ADMIN
@@ -82,6 +82,8 @@ RestrictSUIDSGID=yes
 TimeoutStopSec=10
 UNIT
 if [ "$1" != --package ]; then
+  # D-Bus must be able to resolve this identity to authorize resolved calls.
+  echo "u $name - 'chori VPN' /var/lib/$name /usr/sbin/nologin" | systemd-sysusers -
   systemctl daemon-reload
   systemctl enable --now "$name.socket"
 fi
