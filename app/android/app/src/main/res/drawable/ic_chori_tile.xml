@@ -1,6 +1,16 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="24" android:viewportHeight="24">
+    android:viewportWidth="216" android:viewportHeight="216">
+    <!-- Monochrome launcher face. Transparent areas reveal the system tile color. -->
     <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M1,6 Q12,10 23,6 L23,11 Q21,18 15,17 L12,15 L9,17 Q3,18 1,11 Z M5,12 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0 M15,12 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0" />
+        android:pathData="M21,58 A100,100 0,0 1,195,58 Q108,87 21,58 Z
+            M8,99 Q32,117 61,120 C53,137 65,153 86,155 Q113,159 140,150 Q165,141 165,115 Q189,110 208,96 A100,100 0,0 1,8,99 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M55,96 a18,18 0,1 0,36 0 a18,18 0,1 0,-36 0 Z
+            M64,96 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0 Z
+            M125,92 a18,18 0,1 0,36 0 a18,18 0,1 0,-36 0 Z
+            M132,92 a9,9 0,1 0,18 0 a9,9 0,1 0,-18 0 Z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M70,131 C63,123 78,117 86,110 C100,96 111,91 129,104 C140,112 158,114 154,124 C150,132 132,119 115,121 C98,122 79,138 70,131 Z
+            M80,140 Q116,124 148,134 Q136,145 102,145 Q86,145 80,140 Z" />
 </vector>
