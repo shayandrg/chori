@@ -270,6 +270,7 @@ type RunningProcess struct {
 // EngineStatus describes the active connection and system privilege state.
 type EngineStatus struct {
 	Connected       bool       `json:"connected"`
+	ConnectedAtMs   int64      `json:"connectedAtMs,omitempty"`
 	Connecting      bool       `json:"connecting"`
 	Mode            TunnelMode `json:"mode,omitempty"`
 	ActiveChainID   string     `json:"activeChainId,omitempty"`

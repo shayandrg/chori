@@ -515,6 +515,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
+      // The Android VPN service can outlive its activity.
+      if (Platform.isAndroid) {
+        if (_persistDebounceTimer?.isActive ?? false) _persistState();
+        return;
+      }
       unawaited(_handleQuitRequested());
     }
   }
@@ -2208,6 +2213,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final bool droppedToLock = !st.connected && st.killSwitchLocked;
     final bool structuralChange =
         _status.connected != st.connected ||
+        _status.connectedAtMs != st.connectedAtMs ||
         _status.connecting != st.connecting ||
         _status.mode != st.mode ||
         _status.activeChainId != st.activeChainId ||

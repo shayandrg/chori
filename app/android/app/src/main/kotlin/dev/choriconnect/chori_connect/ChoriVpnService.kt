@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ProxyInfo
 import android.net.VpnService
+import io.flutter.embedding.engine.FlutterEngine
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -32,6 +33,19 @@ class ChoriVpnService : VpnService() {
 
         @Volatile
         private var activeInstance: ChoriVpnService? = null
+
+        // Activity and service lifecycle callbacks run on the main thread.
+        fun retainDetachedEngine(engine: FlutterEngine): Boolean {
+            val service = activeInstance ?: return false
+            if (service.detachedEngine != null) return false
+            service.detachedEngine = engine
+            return true
+        }
+
+        fun takeDetachedEngine(): FlutterEngine? {
+            val service = activeInstance ?: return null
+            return service.detachedEngine.also { service.detachedEngine = null }
+        }
 
         @Volatile
         private var pendingStart: PendingStart? = null
@@ -162,6 +176,7 @@ class ChoriVpnService : VpnService() {
 
     @Volatile
     private var tunPfd: ParcelFileDescriptor? = null
+    private var detachedEngine: FlutterEngine? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -366,6 +381,8 @@ class ChoriVpnService : VpnService() {
             } catch (_: Throwable) {}
         }
         vpnExecutor.shutdown()
+        detachedEngine?.destroy()
+        detachedEngine = null
         super.onDestroy()
     }
 

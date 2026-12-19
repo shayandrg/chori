@@ -249,7 +249,10 @@ class ConnectionDeck extends StatelessWidget {
 
     final Widget subline;
     if (isConnected && !busyConnecting) {
-      subline = _ConnectedClock(style: subStyle.copyWith(color: p.success));
+      subline = _ConnectedClock(
+        connectedAtMs: status.connectedAtMs,
+        style: subStyle.copyWith(color: p.success),
+      );
     } else if (isScanningAny) {
       Widget buildScanCount() {
         final running = _runningProgressFromValues();
@@ -719,10 +722,11 @@ String _groupDigits(int n) {
   return n < 0 ? '-$b' : b.toString();
 }
 
-/// Elapsed time since this widget appeared, as 00:42:18.
+/// Elapsed time for the live tunnel, including time away from the screen.
 class _ConnectedClock extends StatefulWidget {
-  const _ConnectedClock({required this.style});
+  const _ConnectedClock({required this.connectedAtMs, required this.style});
 
+  final int connectedAtMs;
   final TextStyle style;
 
   @override
@@ -730,7 +734,7 @@ class _ConnectedClock extends StatefulWidget {
 }
 
 class _ConnectedClockState extends State<_ConnectedClock> {
-  final DateTime _since = DateTime.now();
+  final int _fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
   Timer? _timer;
 
   @override
@@ -749,7 +753,12 @@ class _ConnectedClockState extends State<_ConnectedClock> {
 
   @override
   Widget build(BuildContext context) {
-    final d = DateTime.now().difference(_since);
+    final start = widget.connectedAtMs > 0
+        ? widget.connectedAtMs
+        : _fallbackStartMs;
+    final d = Duration(
+      milliseconds: math.max(0, DateTime.now().millisecondsSinceEpoch - start),
+    );
     String two(int v) => v.toString().padLeft(2, '0');
     final text =
         '${two(d.inHours)}:${two(d.inMinutes.remainder(60))}:${two(d.inSeconds.remainder(60))}';

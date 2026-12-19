@@ -181,6 +181,9 @@ func TestHotSwapBridgeKeepsInstanceAndListenerAlive(t *testing.T) {
 	if eng.xrayInst != instBefore {
 		t.Fatal("expected hot-swap to keep the exact same running Xray instance without restart")
 	}
+	if st1.ConnectedAtMs <= 0 || st2.ConnectedAtMs != st1.ConnectedAtMs {
+		t.Fatalf("connection start changed during hot-swap: %d -> %d", st1.ConnectedAtMs, st2.ConnectedAtMs)
+	}
 	if !st2.Connected || st2.ActiveChainID != hop2.ID || st2.ActiveLabel != "Hop2" || st2.ActiveHopAddr != "198.51.100.20:8443" {
 		t.Fatalf("unexpected post-swap status: %+v", st2)
 	}

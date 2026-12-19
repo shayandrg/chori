@@ -536,6 +536,7 @@ class ScanProgress {
 class EngineStatus {
   const EngineStatus({
     this.connected = false,
+    this.connectedAtMs = 0,
     this.connecting = false,
     this.mode = TunnelMode.tun,
     this.activeChainId = '',
@@ -557,6 +558,7 @@ class EngineStatus {
   });
 
   final bool connected;
+  final int connectedAtMs;
   final bool connecting;
   final TunnelMode mode;
   final String activeChainId;
@@ -579,6 +581,7 @@ class EngineStatus {
   factory EngineStatus.fromJson(Map<String, dynamic> json) {
     return EngineStatus(
       connected: (json['connected'] as bool?) ?? false,
+      connectedAtMs: (json['connectedAtMs'] as num?)?.toInt() ?? 0,
       connecting: (json['connecting'] as bool?) ?? false,
       mode: TunnelMode.fromWire(json['mode'] as String?),
       activeChainId: (json['activeChainId'] as String?) ?? '',

@@ -231,6 +231,20 @@ void main() {
       );
       expect(clockText.data, matches(RegExp(r'^\d\d:\d\d:\d\d$')));
 
+      // Recreate the clock with a session already running in the daemon.
+      rebuild(() => status = const EngineStatus());
+      await tester.pump();
+      rebuild(() {
+        status = EngineStatus.fromJson({
+          'connected': true,
+          'connectedAtMs': DateTime.now()
+              .subtract(const Duration(minutes: 42, seconds: 10))
+              .millisecondsSinceEpoch,
+        });
+      });
+      await tester.pump();
+      expect(find.textContaining('00:42:'), findsOneWidget);
+
       // Config label variants
       rebuild(() => mainUri = kFastlyMainConfigUri);
       await tester.pump();

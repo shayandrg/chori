@@ -2,6 +2,7 @@ package dev.choriconnect.chori_connect
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
@@ -27,16 +28,25 @@ class MainActivity : FlutterActivity() {
     private var pendingRequestJson: String? = null
 
     private var tileChannel: MethodChannel? = null
+    private var retainedByVpn = false
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        ChoriVpnService.takeDetachedEngine()
+
+    override fun shouldDestroyEngineWithHost(): Boolean = !retainedByVpn
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         if (ChoriTileService.channel === tileChannel) ChoriTileService.channel = null
         tileChannel?.setMethodCallHandler(null)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+            .setMethodCallHandler(null)
+        retainedByVpn = ChoriVpnService.retainDetachedEngine(flutterEngine)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onResume() {
         super.onResume()
-        ChoriTileService.channel?.invokeMethod("checkPending", null)
+        tileChannel?.invokeMethod("checkPending", null)
         requestVpnNotifications()
     }
 

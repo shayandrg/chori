@@ -480,6 +480,7 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 			return e.status, err
 		}
 		e.status.Connected = false
+		e.status.ConnectedAtMs = 0
 		e.status.KillSwitchActive = false
 		e.status.KillSwitchLocked = false
 		e.status.Error = err.Error()
@@ -602,6 +603,7 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 	e.activeRoutingHash = routingKey
 	e.status = model.EngineStatus{
 		Connected:        true,
+		ConnectedAtMs:    time.Now().UnixMilli(),
 		Mode:             req.Mode,
 		ActiveChainID:    req.ChainID,
 		ActiveLabel:      activeLabel,
@@ -836,6 +838,9 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 		activeLabel = req.Hop.Address
 	}
 
+	if !e.status.Connected {
+		e.status.ConnectedAtMs = time.Now().UnixMilli()
+	}
 	e.status.Connected = true
 	e.status.ActiveChainID = req.ChainID
 	e.status.ActiveLabel = activeLabel
@@ -1310,6 +1315,7 @@ func (e *Engine) enterAppKillSwitchLocked(prevMode model.TunnelMode, proxyPort i
 								_ = e.sysProxy.Set(proxyPort, proxyPort)
 							}
 							e.status.Connected = false
+							e.status.ConnectedAtMs = 0
 							e.status.KillSwitchActive = true
 							e.status.KillSwitchLocked = true
 							e.status.Error = reason
