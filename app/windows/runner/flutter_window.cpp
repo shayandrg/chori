@@ -4,10 +4,10 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <shellapi.h>
-#include <gdiplus.h>
+#include <wincodec.h>
 #include <tlhelp32.h>
 #include <wrl/client.h>
-#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 #include <optional>
 #include <vector>
@@ -65,28 +65,34 @@ std::vector<uint8_t> AppIcon(std::wstring path) {
   SHFILEINFOW info{};
   if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info),
                       SHGFI_ICON | SHGFI_LARGEICON)) return {};
-  Gdiplus::GdiplusStartupInput input;
-  ULONG_PTR token = 0;
-  std::vector<uint8_t> bytes;
-  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
-    {
-      Gdiplus::Bitmap bitmap(info.hIcon);
-      Microsoft::WRL::ComPtr<IStream> stream;
-      const CLSID png = {0x557cf406, 0x1a04, 0x11d3,
-                         {0x9a, 0x73, 0, 0, 0xf8, 0x1e, 0xf3, 0x2e}};
-      STATSTG stat{};
-      if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
-          bitmap.Save(stream.Get(), &png) == Gdiplus::Ok &&
-          SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
-          SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
-        bytes.resize(stat.cbSize.LowPart);
-        if (stream->Read(bytes.data(), stat.cbSize.LowPart, nullptr) != S_OK)
-          bytes.clear();
-      }
-    }
-    Gdiplus::GdiplusShutdown(token);
-  }
+  // WIC preserves the shell icon's alpha channel and legacy mask.
+  using Microsoft::WRL::ComPtr;
+  ComPtr<IWICImagingFactory> factory;
+  ComPtr<IWICBitmap> bitmap;
+  const bool loaded =
+      SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+      SUCCEEDED(factory->CreateBitmapFromHICON(info.hIcon, &bitmap));
   DestroyIcon(info.hIcon);
+  if (!loaded) return {};
+
+  ComPtr<IStream> stream;
+  ComPtr<IWICBitmapEncoder> encoder;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  STATSTG stat{};
+  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+      FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+      FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+      FAILED(encoder->CreateNewFrame(&frame, nullptr)) ||
+      FAILED(frame->Initialize(nullptr)) ||
+      FAILED(frame->WriteSource(bitmap.Get(), nullptr)) ||
+      FAILED(frame->Commit()) || FAILED(encoder->Commit()) ||
+      FAILED(stream->Stat(&stat, STATFLAG_NONAME)) ||
+      FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
+    return {};
+  }
+  std::vector<uint8_t> bytes(stat.cbSize.LowPart);
+  if (stream->Read(bytes.data(), stat.cbSize.LowPart, nullptr) != S_OK) return {};
   return bytes;
 }
 

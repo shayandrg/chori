@@ -348,6 +348,43 @@ class _RoutingPageState extends State<RoutingPage> {
     final selected = widget.currentMode == TunnelMode.selectedApps;
     final bool showVpnBanner =
         _routing.hasEnabledProcessRules && widget.currentMode.transport != TunnelMode.tun;
+    final routingAlert = Container(
+      key: ValueKey(selected ? 'selected_apps_direct_banner' : 'process_vpn_required_banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: p.warning.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: p.warning.withValues(alpha: 0.45),
+        ),
+      ),
+      child: _ResponsiveSettingRow(
+        leading: Row(
+          children: [
+            Icon(Icons.shield_outlined, color: p.warning, size: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                selected
+                    ? 'In Selected apps mode, unmatched traffic always goes Direct. Earlier rules still take priority.'
+                    : 'App / Process rules require System VPN or Selected apps. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: p.ink,
+                ),
+              ),
+            ),
+          ],
+        ),
+        trailing: !selected && widget.onSwitchToVpnMode != null
+            ? TextButton(
+                onPressed: () async {
+                  await widget.onSwitchToVpnMode!();
+                },
+                child: const Text('Switch to VPN'),
+              )
+            : null,
+      ),
+    );
     final bool isGeoBusy = _updatingGeo || widget.geoStatus.updating;
 
     final List<GeoSourceOption> providers =
@@ -417,52 +454,8 @@ class _RoutingPageState extends State<RoutingPage> {
                     24 + MediaQuery.paddingOf(context).bottom,
                   ),
                   children: [
-                    if (showVpnBanner || selected) ...[
-                      Container(
-                        key: ValueKey(selected ? 'selected_apps_direct_banner' : 'process_vpn_required_banner'),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: p.warning.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: p.warning.withValues(alpha: 0.45),
-                          ),
-                        ),
-                        child: _ResponsiveSettingRow(
-                          leading: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
-                                child: Icon(
-                                  Icons.shield_outlined,
-                                  color: p.warning,
-                                  size: 20,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  selected
-                                      ? 'Selected apps locks the default to Direct. Earlier rules still take priority.'
-                                      : 'App / Process rules require System VPN or Selected apps. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: p.ink,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          trailing: !selected && widget.onSwitchToVpnMode != null
-                              ? TextButton(
-                                  onPressed: () async {
-                                    await widget.onSwitchToVpnMode!();
-                                  },
-                                  child: const Text('Switch to VPN'),
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                      ),
+                    if (showVpnBanner) ...[
+                      routingAlert,
                       const SizedBox(height: 16),
                     ],
                     _SectionHeader(
@@ -547,13 +540,18 @@ class _RoutingPageState extends State<RoutingPage> {
                             thickness: 1,
                             color: glassFillEdge(context),
                           ),
-                          if (selected)
+                          if (selected) ...[
                             SelectedAppsBox(
                               apps: widget.selectedApps,
                               onChanged: widget.onSelectedAppsChanged,
                               onFetchProcesses: widget.onFetchProcesses,
-                              inTable: true,
+                              header: const _LockedSystemRuleRow(
+                                title: 'Selected apps',
+                                action: RoutingAction.proxy,
+                              ),
                             ),
+                            Divider(height: 1, thickness: 1, color: glassFillEdge(context)),
+                          ],
                           _LockedSystemRuleRow(
                             title: 'Everything Else (Default)',
                             subtitle: 'Catch-all fallback when no rule matches',
@@ -593,27 +591,41 @@ class _RoutingPageState extends State<RoutingPage> {
                                 ),
                               ],
                             ),
-                            trailing: selected
-                                ? const Row(mainAxisSize: MainAxisSize.min, children: [
-                                    Icon(Icons.lock_outline, size: 16),
-                                    SizedBox(width: 6),
-                                    Text('Direct'),
-                                  ])
-                                : _ActionSwitch(
-                                    actions: const [
-                                      RoutingAction.proxy,
-                                      RoutingAction.direct,
-                                    ],
-                                    value: _routing.finalAction,
-                                    segmentWidth: 76,
-                                    onChanged: (action) => _commitRouting(
-                                      _routing.copyWith(
-                                        presetId: 'custom',
-                                        finalAction: action,
-                                      ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (selected) ...[
+                                  Icon(Icons.lock_outline_rounded, size: 16, color: p.subtleInk),
+                                  const SizedBox(width: 8),
+                                ],
+                                ExcludeFocus(
+                                  excluding: selected,
+                                  child: IgnorePointer(
+                                    ignoring: selected,
+                                    child: _ActionSwitch(
+                                      actions: const [
+                                        RoutingAction.proxy,
+                                        RoutingAction.direct,
+                                      ],
+                                      value: selected ? RoutingAction.direct : _routing.finalAction,
+                                      segmentWidth: 76,
+                                      onChanged: (action) {
+                                        if (selected) return;
+                                        _commitRouting(_routing.copyWith(
+                                          presetId: 'custom',
+                                          finalAction: action,
+                                        ));
+                                      },
                                     ),
                                   ),
+                                ),
+                              ],
+                            ),
                           ),
+                          if (selected) ...[
+                            const SizedBox(height: 10),
+                            routingAlert,
+                          ],
                           const SizedBox(height: 12),
                           Divider(
                             height: 1,
@@ -1181,16 +1193,18 @@ class _RoutingPageState extends State<RoutingPage> {
 class _ResponsiveSettingRow extends StatelessWidget {
   const _ResponsiveSettingRow({
     required this.leading,
-    required this.trailing,
+    this.trailing,
     this.breakpoint = 380,
   });
 
   final Widget leading;
-  final Widget trailing;
+  final Widget? trailing;
   final double breakpoint;
 
   @override
   Widget build(BuildContext context) {
+    final trailing = this.trailing;
+    if (trailing == null) return leading;
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < breakpoint) {
@@ -1427,7 +1441,7 @@ class _LockedSystemRuleRow extends StatelessWidget {
   const _LockedSystemRuleRow({
     super.key,
     required this.title,
-    required this.subtitle,
+    this.subtitle = '',
     required this.action,
     this.ruleId,
     this.enabled = true,
@@ -1480,7 +1494,7 @@ class _LockedSystemRuleRow extends StatelessWidget {
                             color: p.mutedInk,
                           ),
                         ),
-                        Text(
+                        if (subtitle.isNotEmpty) Text(
                           subtitle,
                           style: textTheme.bodySmall?.copyWith(
                             color: p.subtleInk,

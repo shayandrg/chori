@@ -512,6 +512,11 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
   final IconData? icon;
 }
 
+class GlassMenuHeading<T> extends GlassMenuItem<T> {
+  const GlassMenuHeading(this.label);
+  final String label;
+}
+
 class GlassMenuGap<T> extends GlassMenuItem<T> {
   const GlassMenuGap();
 }
@@ -529,6 +534,7 @@ class GlassMenu<T> extends PopupMenuEntry<T> {
   static const double _rowHeight = 44;
   static const double _twoLineHeight = 56;
   static const double _gapHeight = 9;
+  static const double _headingHeight = 28;
 
   @override
   double get height => items.fold<double>(
@@ -537,6 +543,7 @@ class GlassMenu<T> extends PopupMenuEntry<T> {
       GlassMenuOption<T>(:final subtitle) =>
         h + (subtitle == null ? _rowHeight : _twoLineHeight),
       GlassMenuGap<T>() => h + _gapHeight,
+      GlassMenuHeading<T>() => h + _headingHeight,
     },
   );
 
@@ -566,6 +573,21 @@ class _GlassMenuState<T> extends State<GlassMenu<T>> {
           for (final item in widget.items)
             switch (item) {
               GlassMenuOption<T>() => _GlassMenuRow<T>(option: item),
+              GlassMenuHeading<T>(:final label) => Semantics(
+                header: true,
+                child: Container(
+                  height: GlassMenu._headingHeight,
+                  alignment: AlignmentDirectional.centerStart,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: glassSecondaryInk(context),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
               GlassMenuGap<T>() => Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,

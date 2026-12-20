@@ -13,14 +13,71 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  const tray = MethodChannel('dev.choriconnect/desktop_tray');
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+  void mockIcons(WidgetTester tester) {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(tray, (call) async =>
+        call.arguments == 'notes.exe' ? png : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(tray, null));
+  }
+
+  testWidgets('Only grid view puts available icons first', (tester) async {
+    mockIcons(tester);
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: ProcessPickerDialog(onFetchProcesses: () async => const [
+        RunningProcess(name: 'blank.exe'),
+        RunningProcess(name: 'notes.exe'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.byTooltip('notes.exe')).dx,
+        lessThan(tester.getCenter(find.byTooltip('blank.exe')).dx));
+    await tester.tap(find.byTooltip('List view'));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('blank.exe')).dy,
+        lessThan(tester.getCenter(find.text('notes.exe')).dy));
+  });
+
+
+  testWidgets('Compact picker keeps search separate from custom app names', (tester) async {
+    mockIcons(tester);
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: MediaQuery(
+        data: const MediaQueryData(
+          size: Size(360, 640),
+          viewInsets: EdgeInsets.only(bottom: 300),
+        ),
+        child: ProcessPickerDialog(
+          onFetchProcesses: () async => const [RunningProcess(name: 'notes.exe')],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(GridView), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'music');
+    await tester.pumpAndSettle();
+    expect(find.text('No apps found'), findsOneWidget);
+    expect(tester.widget<ElevatedButton>(find.byType(ElevatedButton)).onPressed, isNull);
+    await tester.enterText(find.byKey(const ValueKey('custom_app_name')), 'music.exe');
+    await tester.pumpAndSettle();
+    expect(find.text('Add (1)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Windows picker normalizes paths and only caches successful icons',
       (tester) async {
     const channel = MethodChannel('dev.choriconnect/desktop_tray');
     final messenger = tester.binding.defaultBinaryMessenger;
     final requests = <String>[];
-    final png = base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-    );
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'appIcon');
       requests.add(call.arguments as String);
@@ -56,6 +113,7 @@ void main() {
   }, skip: !Platform.isWindows);
 
   testWidgets('Selected apps shortcut adds, deduplicates and removes apps', (tester) async {
+    mockIcons(tester);
     var apps = <String>[];
     await tester.pumpWidget(MaterialApp(
       theme: ChoriTheme.build(Brightness.dark),
@@ -77,22 +135,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('selected_apps_direct_banner')), findsOneWidget);
     expect(find.byKey(const ValueKey('process_vpn_required_banner')), findsNothing);
+    final banner = find.byKey(const ValueKey('selected_apps_direct_banner'));
+    final message = find.descendant(of: banner, matching: find.byType(Text));
+    expect(tester.getCenter(message).dy, closeTo(tester.getCenter(banner).dy, 0.5));
+    final fallback = find.text('All other traffic');
+    expect(tester.getTopLeft(banner).dy, greaterThan(tester.getBottomLeft(fallback).dy));
     final add = find.byTooltip('Add apps');
     await Scrollable.ensureVisible(tester.element(add), alignment: 0.5);
     await tester.tap(add);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('chat.exe'));
+    await tester.tap(find.descendant(
+      of: find.byType(GridView), matching: find.byTooltip('chat.exe'),
+    ));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add (1)'));
     await tester.pumpAndSettle();
     expect(apps, ['chat.exe']);
-    await tester.tap(find.text('Selected apps · Proxy'));
+    await tester.tap(find.text('Selected apps'));
+    await tester.tap(find.byKey(const ValueKey('chat.exe')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('chat.exe'));
+    expect(find.byType(ProcessPickerDialog), findsNothing);
+    final plus = find.ancestor(of: find.byIcon(Icons.add_rounded), matching: find.byType(InkWell));
+    expect(tester.widget<InkWell>(plus.first).mouseCursor, SystemMouseCursors.click);
+    await tester.tap(add);
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).last, 'music.exe');
+    await tester.tap(find.descendant(
+      of: find.byType(GridView), matching: find.byTooltip('chat.exe'),
+    ));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Add typed name'));
+    await tester.tap(find.byTooltip('List view'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
+    await tester.enterText(find.byKey(const ValueKey('custom_app_name')), 'music.exe');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add (2)'));
     await tester.pumpAndSettle();
     expect(apps, ['chat.exe', 'music.exe']);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);

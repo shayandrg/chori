@@ -262,6 +262,8 @@ void main() {
       expect(find.text(TunnelMode.systemProxy.subtitle), findsOneWidget);
       expect(find.text(TunnelMode.tun.subtitle), findsOneWidget);
       expect(find.text('127.0.0.1 · 0.0.0.0'), findsOneWidget);
+      expect(find.text('Proxy'), findsOneWidget);
+      expect(find.text('VPN'), findsOneWidget);
       expect(find.text('Tunnel everything'), findsOneWidget);
       await tester.tap(find.text('System proxy').last);
       await tester.pumpAndSettle();

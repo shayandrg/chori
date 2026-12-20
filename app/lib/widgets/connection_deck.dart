@@ -1958,7 +1958,12 @@ class _ModePicker<T extends Object> extends StatelessWidget {
     final ink2 = glassSecondaryInk(context);
     final bool hasFooter = footerLabel != null;
     final menuItems = <GlassMenuItem<Object>>[
-      for (final v in values)
+      for (final v in values) ...[
+        if (v == TunnelMode.localProxy) const GlassMenuHeading<Object>('Proxy'),
+        if (v == TunnelMode.tun) ...[
+          const GlassMenuGap<Object>(),
+          const GlassMenuHeading<Object>('VPN'),
+        ],
         GlassMenuOption<Object>(
           value: v,
           label: labelOf(v),
@@ -1967,6 +1972,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
           icon: iconOf?.call(v),
           selected: v == value,
         ),
+      ],
       if (hasFooter) ...[
         const GlassMenuGap<Object>(),
         GlassMenuOption<Object>(

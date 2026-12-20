@@ -673,7 +673,12 @@ class _SettingsFormState extends State<_SettingsForm> {
                   itemBuilder: (context) => [
                     GlassMenu<TunnelMode>(
                       items: [
-                        for (final m in TunnelMode.availableFor())
+                        for (final m in TunnelMode.availableFor()) ...[
+                          if (m == TunnelMode.localProxy) const GlassMenuHeading<TunnelMode>('Proxy'),
+                          if (m == TunnelMode.tun) ...[
+                            const GlassMenuGap<TunnelMode>(),
+                            const GlassMenuHeading<TunnelMode>('VPN'),
+                          ],
                           GlassMenuOption<TunnelMode>(
                             value: m,
                             label: m.label,
@@ -681,6 +686,7 @@ class _SettingsFormState extends State<_SettingsForm> {
                             icon: _tunnelModeIcon(m),
                             selected: m == widget.currentMode,
                           ),
+                        ],
                       ],
                     ),
                   ],
