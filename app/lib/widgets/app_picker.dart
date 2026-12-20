@@ -382,23 +382,47 @@ class _AppTileState extends State<_AppTile> {
   }
 }
 
-class _AppIcon extends StatelessWidget {
+class _AppIcon extends StatefulWidget {
   const _AppIcon(this.name, {this.path = ''});
   final String name;
   final String path;
-  static final _cache = <String, Future<Uint8List?>>{};
+
+  @override
+  State<_AppIcon> createState() => _AppIconState();
+}
+
+class _AppIconState extends State<_AppIcon> {
+  static final _cache = <String, Uint8List>{};
+  late Future<Uint8List?> _icon = _load();
+
+  @override
+  void didUpdateWidget(_AppIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.name != oldWidget.name || widget.path != oldWidget.path) {
+      _icon = _load();
+    }
+  }
 
   Future<Uint8List?> _load() async {
+    final name = widget.name;
+    // The core returns slash-separated paths. Windows shell APIs need backslashes.
+    final key = Platform.isWindows
+        ? (widget.path.isEmpty ? name : widget.path).replaceAll('/', '\\')
+        : name;
+    final cached = _cache[key];
+    if (cached != null) return cached;
     final channel = MethodChannel(
       Platform.isAndroid
           ? 'dev.choriconnect/bridge'
           : 'dev.choriconnect/desktop_tray',
     );
     try {
-      return await channel.invokeMethod<Uint8List>(
-        'appIcon',
-        Platform.isWindows && path.isNotEmpty ? path : name,
-      );
+      final bytes = await channel.invokeMethod<Uint8List>('appIcon', key);
+      if (bytes == null || bytes.isEmpty) return null;
+      // The picker knows the path, while saved rules only store the name.
+      if (_cache.length >= 512) _cache.clear();
+      _cache[key] = _cache[name] = bytes;
+      return bytes;
     } on PlatformException {
       return null;
     } on MissingPluginException {
@@ -408,14 +432,11 @@ class _AppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (_cache.length > 512) _cache.clear();
-    if (path.isNotEmpty && Platform.isWindows && !_cache.containsKey(path)) {
-      _cache[name] = _cache.putIfAbsent(path, _load);
-    }
+    final name = widget.name;
     return SizedBox.square(
       dimension: 28,
       child: FutureBuilder<Uint8List?>(
-        future: _cache.putIfAbsent(name, _load),
+        future: _icon,
         builder: (_, snapshot) => snapshot.hasData
             ? Image.memory(snapshot.data!)
             : Center(

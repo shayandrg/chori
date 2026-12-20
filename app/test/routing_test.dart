@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:chori_connect/models/models.dart';
@@ -5,11 +6,55 @@ import 'package:chori_connect/services/app_storage.dart';
 import 'package:chori_connect/theme/app_theme.dart';
 import 'package:chori_connect/widgets/glass.dart';
 import 'package:chori_connect/widgets/routing_page.dart';
+import 'package:chori_connect/widgets/app_picker.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Windows picker normalizes paths and only caches successful icons',
+      (tester) async {
+    const channel = MethodChannel('dev.choriconnect/desktop_tray');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <String>[];
+    final png = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'appIcon');
+      requests.add(call.arguments as String);
+      return requests.length == 1 ? null : png;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    const name = 'icon-test.exe';
+    const process = RunningProcess(name: name, exePath: 'C:/Test Apps/$name');
+    Future<List<RunningProcess>> fetch() async => const [process];
+    Future<void> show(Widget child) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: ChoriTheme.build(Brightness.dark),
+        home: Scaffold(body: child),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await show(ProcessPickerDialog(onFetchProcesses: fetch));
+    expect(requests, [r'C:\Test Apps\icon-test.exe']);
+    final box = SelectedAppsBox(
+      apps: const [name],
+      onChanged: (_) {},
+      onFetchProcesses: fetch,
+    );
+    await show(box);
+    expect(requests.last, name);
+    expect(find.byType(Image), findsOneWidget);
+    await show(ProcessPickerDialog(onFetchProcesses: fetch));
+    await show(box);
+    expect(find.byType(Image), findsOneWidget);
+    expect(requests.length, 3);
+  }, skip: !Platform.isWindows);
+
   testWidgets('Selected apps shortcut adds, deduplicates and removes apps', (tester) async {
     var apps = <String>[];
     await tester.pumpWidget(MaterialApp(
