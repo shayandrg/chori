@@ -500,11 +500,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final speeds =
         '↓ ${formatBandwidth(_status.downlinkBytesPerSec)}  '
         '↑ ${formatBandwidth(_status.uplinkBytesPerSec)}';
+    final activeMode = _selectedMode.transport == _status.mode
+        ? _selectedMode
+        : _status.mode;
     final state = switch (light) {
       LightStatus.off => 'Not connected',
       LightStatus.finding => _busyConnecting ? 'Connecting' : 'Finding a route',
       LightStatus.blocked => 'Traffic blocked',
-      LightStatus.on => '${_selectedMode.label}\n$speeds',
+      LightStatus.on => '${activeMode.label}\n$speeds',
     };
     unawaited(
       DesktopTrayService.instance.setHoverText(
