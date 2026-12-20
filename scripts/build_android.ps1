@@ -246,6 +246,10 @@ Copy-Item -Force (Join-Path $CoreDir "go.sum") $GoSumBackup
 try {
     go mod edit -replace="golang.org/x/sys=./build/xsys"
     if ($LASTEXITCODE -ne 0) { throw "go mod edit failed" }
+    go mod download github.com/xtls/xray-core
+    if ($LASTEXITCODE -ne 0) { throw "Xray download failed" }
+    go run ./mobile/overlay
+    if ($LASTEXITCODE -ne 0) { throw "Xray Android preparation failed" }
     gomobile bind "-target=android/arm64,android/arm" -androidapi 24 -trimpath "-ldflags=-s -w" -o "$LibsDir\chori_core.aar" ./mobile
     if ($LASTEXITCODE -ne 0) { throw "gomobile bind failed with exit code $LASTEXITCODE" }
 } finally {

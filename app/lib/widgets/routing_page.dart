@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
+import 'app_picker.dart';
 import 'glass.dart';
 import 'glass_segmented.dart';
 
@@ -22,12 +23,16 @@ class RoutingPage extends StatefulWidget {
     required this.onGeoConfigChanged,
     required this.onUpdateGeoNow,
     required this.onFetchProcesses,
+    this.selectedApps = const [],
+    this.onSelectedAppsChanged,
     this.lightStatus = LightStatus.off,
     this.onBack,
     this.onSwitchToVpnMode,
     this.onValidateRouting,
   });
 
+  final List<String> selectedApps;
+  final ValueChanged<List<String>>? onSelectedAppsChanged;
   final RoutingConfig routing;
   final GeoDataConfig geoDataConfig;
   final GeoDataStatus geoStatus;
@@ -340,8 +345,9 @@ class _RoutingPageState extends State<RoutingPage> {
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
+    final selected = widget.currentMode == TunnelMode.selectedApps;
     final bool showVpnBanner =
-        _routing.hasEnabledProcessRules && widget.currentMode != TunnelMode.tun;
+        _routing.hasEnabledProcessRules && widget.currentMode.transport != TunnelMode.tun;
     final bool isGeoBusy = _updatingGeo || widget.geoStatus.updating;
 
     final List<GeoSourceOption> providers =
@@ -411,9 +417,9 @@ class _RoutingPageState extends State<RoutingPage> {
                     24 + MediaQuery.paddingOf(context).bottom,
                   ),
                   children: [
-                    if (showVpnBanner) ...[
+                    if (showVpnBanner || selected) ...[
                       Container(
-                        key: const ValueKey('process_vpn_required_banner'),
+                        key: ValueKey(selected ? 'selected_apps_direct_banner' : 'process_vpn_required_banner'),
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: p.warning.withValues(alpha: 0.14),
@@ -437,7 +443,9 @@ class _RoutingPageState extends State<RoutingPage> {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Text(
-                                  'App / Process rules only work in System VPN mode. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
+                                  selected
+                                      ? 'Selected apps locks the default to Direct. Earlier rules still take priority.'
+                                      : 'App / Process rules require System VPN or Selected apps. Currently in ${widget.currentMode.label} mode, so process rules are paused.',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: p.ink,
                                   ),
@@ -445,7 +453,7 @@ class _RoutingPageState extends State<RoutingPage> {
                               ),
                             ],
                           ),
-                          trailing: widget.onSwitchToVpnMode != null
+                          trailing: !selected && widget.onSwitchToVpnMode != null
                               ? TextButton(
                                   onPressed: () async {
                                     await widget.onSwitchToVpnMode!();
@@ -522,7 +530,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                   index: i,
                                   rule: rule,
                                   isVpnActive:
-                                      widget.currentMode == TunnelMode.tun,
+                                      widget.currentMode.transport == TunnelMode.tun,
                                   onToggle: (v) => _toggleRule(i, v),
                                   onTap: () =>
                                       _openRuleEditor(existing: rule, index: i),
@@ -539,10 +547,17 @@ class _RoutingPageState extends State<RoutingPage> {
                             thickness: 1,
                             color: glassFillEdge(context),
                           ),
+                          if (selected)
+                            SelectedAppsBox(
+                              apps: widget.selectedApps,
+                              onChanged: widget.onSelectedAppsChanged,
+                              onFetchProcesses: widget.onFetchProcesses,
+                              inTable: true,
+                            ),
                           _LockedSystemRuleRow(
                             title: 'Everything Else (Default)',
                             subtitle: 'Catch-all fallback when no rule matches',
-                            action: _routing.finalAction,
+                            action: selected ? RoutingAction.direct : _routing.finalAction,
                           ),
                         ],
                       ),
@@ -578,20 +593,26 @@ class _RoutingPageState extends State<RoutingPage> {
                                 ),
                               ],
                             ),
-                            trailing: _ActionSwitch(
-                              actions: const [
-                                RoutingAction.proxy,
-                                RoutingAction.direct,
-                              ],
-                              value: _routing.finalAction,
-                              segmentWidth: 76,
-                              onChanged: (action) => _commitRouting(
-                                _routing.copyWith(
-                                  presetId: 'custom',
-                                  finalAction: action,
-                                ),
-                              ),
-                            ),
+                            trailing: selected
+                                ? const Row(mainAxisSize: MainAxisSize.min, children: [
+                                    Icon(Icons.lock_outline, size: 16),
+                                    SizedBox(width: 6),
+                                    Text('Direct'),
+                                  ])
+                                : _ActionSwitch(
+                                    actions: const [
+                                      RoutingAction.proxy,
+                                      RoutingAction.direct,
+                                    ],
+                                    value: _routing.finalAction,
+                                    segmentWidth: 76,
+                                    onChanged: (action) => _commitRouting(
+                                      _routing.copyWith(
+                                        presetId: 'custom',
+                                        finalAction: action,
+                                      ),
+                                    ),
+                                  ),
                           ),
                           const SizedBox(height: 12),
                           Divider(
@@ -1630,7 +1651,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
     final picked = await showDialog<List<String>>(
       context: context,
       builder: (ctx) =>
-          _ProcessPickerDialog(onFetchProcesses: widget.onFetchProcesses),
+          ProcessPickerDialog(onFetchProcesses: widget.onFetchProcesses),
     );
     if (picked == null || picked.isEmpty || !mounted) return;
     setState(() {
@@ -1916,12 +1937,14 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                       _EditorSection(
                         key: const ValueKey('editor_section_process'),
                         icon: Icons.apps_rounded,
-                        title: '4. Process (System VPN Only)',
-                        subtitle: 'Match app executable or folder path (like Proxifier)',
+                        title: '4. Process (VPN modes only)',
+                        subtitle: Platform.isAndroid
+                            ? 'Match an Android package name'
+                            : 'Match app executable or folder path (like Proxifier)',
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (isDesktop) ...[
+                            if (isDesktop || Platform.isAndroid) ...[
                               Align(
                                 alignment: Alignment.centerLeft,
                                 child: OutlinedButton.icon(
@@ -1931,7 +1954,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                                     Icons.search_rounded,
                                     size: 16,
                                   ),
-                                  label: const Text('Pick Running App'),
+                                  label: Text(Platform.isAndroid ? 'Pick App' : 'Pick Running App'),
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -1943,8 +1966,10 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                                     key: const ValueKey('rule_process_field'),
                                     controller: _procCtrl,
                                     style: choriMono(textTheme.bodySmall),
-                                    decoration: const InputDecoration(
-                                      hintText: 'Discord.exe, chrome.exe, or C:/Games/',
+                                    decoration: InputDecoration(
+                                      hintText: Platform.isAndroid
+                                          ? 'com.android.chrome'
+                                          : 'Discord.exe, chrome.exe, or C:/Games/',
                                     ),
                                     onSubmitted: (_) =>
                                         _addCommaTokens(_procCtrl, _processes),
@@ -2049,188 +2074,6 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                     key: const ValueKey('save_routing_rule_button'),
                     onPressed: _save,
                     child: const Text('Save Rule'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ProcessPickerDialog extends StatefulWidget {
-  const _ProcessPickerDialog({required this.onFetchProcesses});
-
-  final Future<List<RunningProcess>> Function() onFetchProcesses;
-
-  @override
-  State<_ProcessPickerDialog> createState() => _ProcessPickerDialogState();
-}
-
-class _ProcessPickerDialogState extends State<_ProcessPickerDialog> {
-  final TextEditingController _searchCtrl = TextEditingController();
-  final Set<String> _selected = {};
-  List<RunningProcess> _all = const [];
-  bool _loading = true;
-  String _error = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = '';
-    });
-    try {
-      final list = await widget.onFetchProcesses();
-      if (!mounted) return;
-      setState(() {
-        _all = list;
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = '$e';
-        _loading = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = ChoriTheme.paletteOf(context);
-    final size = MediaQuery.sizeOf(context);
-    final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _all
-        : _all
-              .where(
-                (item) =>
-                    item.name.toLowerCase().contains(q) ||
-                    item.exePath.toLowerCase().contains(q),
-              )
-              .toList();
-
-    return Dialog(
-      backgroundColor: p.surface,
-      insetPadding: EdgeInsets.symmetric(
-        horizontal: size.width < 520 ? 14 : 24,
-        vertical: 20,
-      ),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: p.border),
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 480,
-          maxHeight: math.min(560.0, size.height * 0.86),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Select Running App(s)',
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Refresh',
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _searchCtrl,
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search_rounded, size: 18),
-                  hintText: 'Filter by app name (e.g. chrome, discord)...',
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _error.isNotEmpty
-                    ? Center(
-                        child: Text(_error, style: TextStyle(color: p.danger)),
-                      )
-                    : ListView.builder(
-                        itemCount: filtered.length,
-                        itemBuilder: (ctx, i) {
-                          final proc = filtered[i];
-                          final checked = _selected.contains(proc.name);
-                          return CheckboxListTile(
-                            dense: true,
-                            value: checked,
-                            title: Text(
-                              proc.name,
-                              style: choriMono(
-                                Theme.of(ctx).textTheme.bodyMedium,
-                              ),
-                            ),
-                            subtitle: proc.exePath.isNotEmpty
-                                ? Text(
-                                    proc.exePath,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(ctx).textTheme.bodySmall
-                                        ?.copyWith(color: p.subtleInk),
-                                  )
-                                : null,
-                            onChanged: (v) {
-                              setState(() {
-                                if (v == true) {
-                                  _selected.add(proc.name);
-                                } else {
-                                  _selected.remove(proc.name);
-                                }
-                              });
-                            },
-                          );
-                        },
-                      ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Cancel'),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: _selected.isEmpty
-                        ? null
-                        : () => Navigator.of(context).pop(_selected.toList()),
-                    child: Text(
-                      _selected.isEmpty
-                          ? 'Add Selected'
-                          : 'Add (${_selected.length})',
-                    ),
                   ),
                 ],
               ),

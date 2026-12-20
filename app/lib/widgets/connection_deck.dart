@@ -62,6 +62,7 @@ class ConnectionDeck extends StatelessWidget {
     this.onGoToSettings,
     this.onOpenProxyPortSettings,
     this.showModePicker,
+    this.appSelector,
   });
 
   final EngineStatus status;
@@ -110,6 +111,7 @@ class ConnectionDeck extends StatelessWidget {
   final VoidCallback? onGoToSettings;
   final VoidCallback? onOpenProxyPortSettings;
   final bool? showModePicker;
+  final Widget? appSelector;
 
   String _configPresetLabel() {
     return switch (MainConfigPreset.fromUri(mainConfigUri)) {
@@ -669,6 +671,7 @@ class ConnectionDeck extends StatelessWidget {
                                             Icons.apps_rounded,
                                           TunnelMode.systemProxy =>
                                             Icons.settings_ethernet_rounded,
+                                          TunnelMode.selectedApps => Icons.apps_rounded,
                                           TunnelMode.tun =>
                                             Icons.vpn_lock_rounded,
                                         },
@@ -687,6 +690,10 @@ class ConnectionDeck extends StatelessWidget {
                               else
                                 routePicker,
                               const SizedBox(height: 8),
+                              if (appSelector != null) ...[
+                                appSelector!,
+                                const SizedBox(height: 8),
+                              ],
                               _MainActionButton(
                                 busy: busyConnecting,
                                 connected: isConnected,

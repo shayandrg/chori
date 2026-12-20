@@ -4,6 +4,10 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <shellapi.h>
+#include <gdiplus.h>
+#include <tlhelp32.h>
+#include <wrl/client.h>
+#pragma comment(lib, "gdiplus.lib")
 
 #include <optional>
 #include <vector>
@@ -25,8 +29,66 @@ constexpr UINT kCmdShowWindow = 1001;
 constexpr UINT kCmdModeLocalProxy = 1002;
 constexpr UINT kCmdModeSystemProxy = 1003;
 constexpr UINT kCmdModeTun = 1004;
+constexpr UINT kCmdSelectedApps = 1007;
 constexpr UINT kCmdQuit = 1005;
 constexpr UINT kCmdResetWindowPosition = 1006;
+
+// Resolve a saved executable name after restarting the UI.
+std::wstring RunningPath(const std::wstring& name) {
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return {};
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  std::wstring path;
+  for (BOOL ok = Process32FirstW(snapshot, &entry); ok;
+       ok = Process32NextW(snapshot, &entry)) {
+    if (_wcsicmp(entry.szExeFile, name.c_str()) != 0) continue;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                 entry.th32ProcessID);
+    if (!process) continue;
+    wchar_t buffer[MAX_PATH];
+    DWORD size = MAX_PATH;
+    if (QueryFullProcessImageNameW(process, 0, buffer, &size)) {
+      path.assign(buffer, size);
+    }
+    CloseHandle(process);
+    if (!path.empty()) break;
+  }
+  CloseHandle(snapshot);
+  return path;
+}
+
+std::vector<uint8_t> AppIcon(std::wstring path) {
+  if (path.find_first_of(L"/\\") == std::wstring::npos) path = RunningPath(path);
+  if (path.size() < 3 || path[1] != L':' ||
+      GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) return {};
+  SHFILEINFOW info{};
+  if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info),
+                      SHGFI_ICON | SHGFI_LARGEICON)) return {};
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  std::vector<uint8_t> bytes;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok) {
+    {
+      Gdiplus::Bitmap bitmap(info.hIcon);
+      Microsoft::WRL::ComPtr<IStream> stream;
+      const CLSID png = {0x557cf406, 0x1a04, 0x11d3,
+                         {0x9a, 0x73, 0, 0, 0xf8, 0x1e, 0xf3, 0x2e}};
+      STATSTG stat{};
+      if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
+          bitmap.Save(stream.Get(), &png) == Gdiplus::Ok &&
+          SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+          SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
+        bytes.resize(stat.cbSize.LowPart);
+        if (stream->Read(bytes.data(), stat.cbSize.LowPart, nullptr) != S_OK)
+          bytes.clear();
+      }
+    }
+    Gdiplus::GdiplusShutdown(token);
+  }
+  DestroyIcon(info.hIcon);
+  return bytes;
+}
 
 UINT GetMonitorDpi(HMONITOR monitor) {
   if (!monitor) {
@@ -294,6 +356,13 @@ void FlutterWindow::SetupTrayChannel() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
+        if (call.method_name() == "appIcon") {
+          const auto* name = std::get_if<std::string>(call.arguments());
+          auto icon = name ? AppIcon(Utf16FromUtf8(*name)) : std::vector<uint8_t>{};
+          if (icon.empty()) result->Success();
+          else result->Success(flutter::EncodableValue(icon));
+          return;
+        }
         if (call.method_name() == "syncState") {
           const auto* args =
               std::get_if<flutter::EncodableMap>(call.arguments());
@@ -762,13 +831,16 @@ void FlutterWindow::ShowTrayContextMenu() {
                 L"System proxy");
   ::AppendMenuW(tunnel_menu, mode_flags, kCmdModeTun, L"System VPN");
 
+  ::AppendMenuW(tunnel_menu, mode_flags, kCmdSelectedApps, L"Selected apps");
   UINT checked_cmd = kCmdModeLocalProxy;
   if (tunnel_mode_ == "system_proxy") {
     checked_cmd = kCmdModeSystemProxy;
   } else if (tunnel_mode_ == "tun") {
     checked_cmd = kCmdModeTun;
+  } else if (tunnel_mode_ == "selected_apps") {
+    checked_cmd = kCmdSelectedApps;
   }
-  ::CheckMenuRadioItem(tunnel_menu, kCmdModeLocalProxy, kCmdModeTun,
+  ::CheckMenuRadioItem(tunnel_menu, kCmdModeLocalProxy, kCmdSelectedApps,
                        checked_cmd, MF_BYCOMMAND);
 
   ::AppendMenuW(menu, MF_STRING, kCmdShowWindow,
@@ -801,6 +873,9 @@ void FlutterWindow::ShowTrayContextMenu() {
       break;
     case kCmdModeSystemProxy:
       NotifyTunnelModeSelected("system_proxy");
+      break;
+    case kCmdSelectedApps:
+      NotifyTunnelModeSelected("selected_apps");
       break;
     case kCmdModeTun:
       NotifyTunnelModeSelected("tun");

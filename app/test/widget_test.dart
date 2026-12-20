@@ -29,7 +29,7 @@ import 'package:chori_connect/widgets/routing_page.dart';
 void main() {
   test('System proxy is desktop only, including saved selections', () {
     for (final os in ['android', 'ios']) {
-      expect(TunnelMode.availableFor(os), [TunnelMode.localProxy, TunnelMode.tun]);
+      expect(TunnelMode.availableFor(os), [TunnelMode.localProxy, TunnelMode.tun, if (os == 'android') TunnelMode.selectedApps]);
       expect(TunnelMode.fromSaved('system_proxy', os), TunnelMode.tun);
       expect(TunnelMode.fromSaved('local_proxy', os), TunnelMode.localProxy);
     }

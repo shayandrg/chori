@@ -16,6 +16,7 @@ import 'services/startup_service.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/activation_gate.dart';
+import 'widgets/app_picker.dart';
 import 'widgets/chain_list_panel.dart';
 import 'widgets/chori_logo.dart';
 import 'widgets/config_sheet.dart';
@@ -170,6 +171,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ProxyChainItem? _selectedCdn;
   ProxyChainItem? _selectedFragment;
 
+  List<String> _selectedApps = const [];
   TunnelMode _selectedMode = TunnelMode.tun;
   RouteMode _routeMode = RouteMode.auto;
   String _autoPreferredKind = '';
@@ -502,7 +504,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       LightStatus.off => 'Not connected',
       LightStatus.finding => _busyConnecting ? 'Connecting' : 'Finding a route',
       LightStatus.blocked => 'Traffic blocked',
-      LightStatus.on => '${_status.mode.label}\n$speeds',
+      LightStatus.on => '${_selectedMode.label}\n$speeds',
     };
     unawaited(
       DesktopTrayService.instance.setHoverText(
@@ -537,6 +539,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       selectedCdnId: _selectedCdn?.hop.id ?? '',
       selectedFragmentId: _selectedFragment?.hop.id ?? '',
       selectedMode: _selectedMode,
+      selectedApps: _selectedApps,
       selectedRouteMode: _routeMode,
       autoPreferredKind: _autoPreferredKind,
       wasConnected: _wasConnected,
@@ -887,6 +890,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _selectedCdn = restoredCdn;
       _selectedFragment = restoredFragment;
       _selectedMode = saved.selectedMode;
+      _selectedApps = saved.selectedApps;
       _routeMode = saved.selectedRouteMode;
       _autoPreferredKind = saved.autoPreferredKind;
       _wasConnected = saved.wasConnected;
@@ -2331,15 +2335,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final int startEpoch = _connectEpoch;
 
     while (true) {
+      final routing = _settings.routing.forMode(nextMode, _selectedApps);
       final String? androidTunSig =
           (Platform.isAndroid && nextMode != TunnelMode.localProxy)
-          ? '${nextMode.wireValue}|${_settings.proxyPort}|${_settings.allowLan}|${_settings.dnsServer}|${jsonEncode(_settings.routing.toJson())}'
+          ? '${nextMode.wireValue}|${_settings.proxyPort}|${_settings.allowLan}|${_settings.dnsServer}|${jsonEncode(routing.toJson())}'
           : null;
       final bool isHotSwap =
           _status.connected &&
           !(Platform.isAndroid &&
               nextMode != TunnelMode.localProxy &&
-              (_status.mode != nextMode ||
+              (_status.mode != nextMode.transport ||
                   _connectedAndroidTunSignature != androidTunSig));
       _connectInFlight = true;
       _inFlightTargetSpeed = nextTarget.speedBytesPerSec;
@@ -2392,8 +2397,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         EngineStatus st;
         if (Platform.isLinux && widget.clientOverride == null) {
-          await _prepareLinuxConnection(nextMode, startEpoch);
-          if (nextMode == TunnelMode.tun) {
+          await _prepareLinuxConnection(nextMode.transport, startEpoch);
+          if (nextMode.transport == TunnelMode.tun) {
             await _client!.disableProxyForVpn();
           }
         }
@@ -2401,29 +2406,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final tunSig = androidTunSig!;
           final bool canHotSwapAndroid =
               _status.connected &&
-              _status.mode == nextMode &&
+              _status.mode == nextMode.transport &&
               _connectedAndroidTunSignature == tunSig;
           if (canHotSwapAndroid) {
             st = await _client!.connect(
               chain: nextTarget,
-              mode: nextMode,
+              mode: nextMode.transport,
               mainConfigUri: _settings.mainConfigUri,
               direct: nextDirect,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
               dnsServer: _settings.dnsServer,
-              routing: _settings.routing,
+              routing: routing,
             );
           } else {
             st = await _launcher.connectAndroidVpn(
               chain: nextTarget,
-              mode: nextMode,
+              mode: nextMode.transport,
               mainConfigUri: _settings.mainConfigUri,
               direct: nextDirect,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
               dnsServer: _settings.dnsServer,
-              routing: _settings.routing,
+              routing: routing,
             );
             _connectedAndroidTunSignature = st.connected ? tunSig : null;
           }
@@ -2437,13 +2442,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           st = await (_linuxTunClient ?? _client!).connect(
             chain: nextTarget,
-            mode: nextMode,
+            mode: nextMode.transport,
             mainConfigUri: _settings.mainConfigUri,
             direct: nextDirect,
             proxyPort: _settings.proxyPort,
             allowLan: _settings.allowLan,
             dnsServer: _settings.dnsServer,
-            routing: _settings.routing,
+            routing: routing,
           );
         }
         if (!mounted || _disposed) return;
@@ -2541,7 +2546,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
             if (prevMode != null) {
-              _selectedMode = _status.mode;
+              _selectedMode = prevMode.transport == _status.mode ? prevMode : _status.mode;
             }
           }
         });
@@ -3004,7 +3009,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _syncTrayState();
 
     final target = _effectiveTarget;
-    if (_status.connected && _status.mode != mode && target != null) {
+    if (_status.connected && prevMode != mode && target != null) {
       await _connectBridge(
         target.item,
         mode,
@@ -3294,6 +3299,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     await _flushSettingsEffects();
+  }
+
+  Future<List<RunningProcess>> _fetchProcesses() async {
+    if (Platform.isAndroid) {
+      final apps = await const MethodChannel('dev.choriconnect/bridge')
+          .invokeListMethod<List<dynamic>>('listApps');
+      return [
+        for (final app in apps ?? const <List<dynamic>>[])
+          RunningProcess(name: app.first as String, label: app.last as String),
+      ];
+    }
+    if (_client == null) return const [];
+    return _client!.listRunningProcesses();
+  }
+
+  void _updateSelectedApps(List<String> apps) {
+    _selectedApps = apps;
+    unawaited(_applyRoutingConfig(_settings.routing));
   }
 
   Future<void> _applyRoutingConfig(RoutingConfig next) async {
@@ -3763,6 +3786,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ? effective.item
                   : _selectedFragment,
               selectedMode: _selectedMode,
+              appSelector: _selectedMode == TunnelMode.selectedApps
+                  ? SelectedAppsBox(
+                      apps: _selectedApps,
+                      onChanged: _updateSelectedApps,
+                      onFetchProcesses: _fetchProcesses,
+                    )
+                  : null,
               selectedRouteMode: _routeMode,
               effectiveIsCdn: effective?.isCdn ?? (_routeMode == RouteMode.cdn),
               effectiveIsFragment:
@@ -3840,18 +3870,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       onGeoConfigChanged: (next) =>
                           unawaited(_applyGeoDataConfig(next)),
                       onUpdateGeoNow: _updateGeoDataNow,
-                      onFetchProcesses: () async {
-                        if (_client == null) return const [];
-                        return _client!.listRunningProcesses();
-                      },
+                      onFetchProcesses: _fetchProcesses,
+                      selectedApps: _selectedApps,
+                      onSelectedAppsChanged: _updateSelectedApps,
                       onSwitchToVpnMode: () async {
                         await _onModeChanged(TunnelMode.tun);
                       },
                       onValidateRouting: (cfg) async {
                         if (_client == null) return;
                         await _client!.validateRouting(
-                          routing: cfg,
-                          mode: _selectedMode,
+                          routing: cfg.forMode(_selectedMode, _selectedApps),
+                          mode: _selectedMode.transport,
                         );
                       },
                     ),

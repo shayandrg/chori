@@ -1082,6 +1082,7 @@ String _closeLabel(CloseButtonBehavior b) => switch (b) {
 IconData _tunnelModeIcon(TunnelMode m) => switch (m) {
   TunnelMode.localProxy => Icons.apps_rounded,
   TunnelMode.systemProxy => Icons.settings_ethernet_rounded,
+  TunnelMode.selectedApps => Icons.apps_rounded,
   TunnelMode.tun => Icons.vpn_lock_rounded,
 };
 

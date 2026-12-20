@@ -5,18 +5,44 @@ package mobile
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"syscall"
 
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/server"
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport/internet"
 )
 
 // SocketProtector is implemented in Kotlin (calling VpnService.protect(fd)) and passed via gomobile.
 type SocketProtector interface {
 	Protect(fd int) bool
+	Packages(protocol int, source string, port int, target string, targetPort int) string
+}
+
+func init() {
+	router.AndroidPackages = func(ctx routing.Context) []string {
+		mu.Lock()
+		cb := protector
+		mu.Unlock()
+		src, dst := ctx.GetSourceIPs(), ctx.GetLocalIPs()
+		if cb == nil || len(src) == 0 || len(dst) == 0 {
+			return nil
+		}
+		protocol := 6
+		if ctx.GetNetwork() == net.Network_UDP {
+			protocol = 17
+		}
+		names := cb.Packages(protocol, src[0].String(), int(ctx.GetSourcePort()), dst[0].String(), int(ctx.GetLocalPort()))
+		if names == "" {
+			return nil
+		}
+		return strings.Split(names, ",")
+	}
 }
 
 var (

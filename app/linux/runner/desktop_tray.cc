@@ -3,8 +3,8 @@
 #include <libayatana-appindicator/app-indicator.h>
 
 namespace {
-constexpr const char* modes[] = {"local_proxy", "system_proxy", "tun"};
-constexpr const char* labels[] = {"Local Proxy", "System proxy", "System VPN"};
+constexpr const char* modes[] = {"local_proxy", "system_proxy", "tun", "selected_apps"};
+constexpr const char* labels[] = {"Local Proxy", "System proxy", "System VPN", "Selected apps"};
 
 struct Tray {
   GtkWindow* window;
@@ -12,7 +12,7 @@ struct Tray {
   AppIndicator* indicator;
   GtkWidget* open;
   GtkWidget* status;
-  GtkWidget* choices[3];
+  GtkWidget* choices[4];
   bool syncing = false;
   bool hide_on_close = true;
   bool quitting = false;
@@ -73,11 +73,38 @@ void handle_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto str = [args](const char* key) {
     return fl_value_get_string(fl_value_lookup_string(args, key));
   };
-  if (g_str_equal(method, "syncState")) {
+  if (g_str_equal(method, "appIcon")) {
+    g_autofree gchar* name = g_path_get_basename(fl_value_get_string(args));
+    auto* theme = gtk_icon_theme_get_default();
+    g_autoptr(GdkPixbuf) icon = gtk_icon_theme_load_icon(
+        theme, name, 48, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
+    if (!icon) {
+      GList* apps = g_app_info_get_all();
+      for (auto* it = apps; it && !icon; it = it->next) {
+        auto* app = G_APP_INFO(it->data);
+        auto* exe = g_app_info_get_executable(app);
+        if (!exe || !g_app_info_get_icon(app)) continue;
+        g_autofree gchar* base = g_path_get_basename(exe);
+        if (!g_str_equal(base, name)) continue;
+        g_autoptr(GtkIconInfo) info = gtk_icon_theme_lookup_by_gicon(
+            theme, g_app_info_get_icon(app), 48, GTK_ICON_LOOKUP_FORCE_SIZE);
+        if (info) icon = gtk_icon_info_load_icon(info, nullptr);
+      }
+      g_list_free_full(apps, g_object_unref);
+    }
+    g_autofree gchar* buffer = nullptr;
+    gsize length = 0;
+    if (icon && gdk_pixbuf_save_to_buffer(icon, &buffer, &length, "png", nullptr, nullptr)) {
+      g_autoptr(FlValue) bytes = fl_value_new_uint8_list(
+          reinterpret_cast<const uint8_t*>(buffer), length);
+      fl_method_call_respond_success(call, bytes, nullptr);
+      return;
+    }
+  } else if (g_str_equal(method, "syncState")) {
     tray->hide_on_close = !g_str_equal(str("closeBehavior"), "exit_app");
     bool busy = fl_value_get_bool(fl_value_lookup_string(args, "busyConnecting"));
     tray->syncing = true;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
       gtk_widget_set_sensitive(tray->choices[i], !busy);
       if (g_str_equal(str("tunnelMode"), modes[i])) {
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(tray->choices[i]), TRUE);
@@ -136,14 +163,14 @@ void setup_desktop_tray(GtkWindow* window, FlView* view, bool startup) {
   auto* submenu = gtk_menu_new();
   gtk_menu_item_set_submenu(GTK_MENU_ITEM(add("Mode")), submenu);
   GSList* group = nullptr;
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4; ++i) {
     auto* item = gtk_radio_menu_item_new_with_label(group, labels[i]);
     tray->choices[i] = item;
     group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
     gtk_menu_shell_append(GTK_MENU_SHELL(submenu), item);
     g_signal_connect(item, "activate", G_CALLBACK(+[](GtkCheckMenuItem* choice, Tray* t) {
       if (t->syncing || !gtk_check_menu_item_get_active(choice)) return;
-      for (int j = 0; j < 3; ++j) {
+      for (int j = 0; j < 4; ++j) {
         if (t->choices[j] == GTK_WIDGET(choice)) {
           notify(t, "onTunnelModeSelected", fl_value_new_string(modes[j]));
         }

@@ -190,6 +190,7 @@ class AppStateData {
     this.selectedCdnId = '',
     this.selectedFragmentId = '',
     this.selectedMode = TunnelMode.tun,
+    this.selectedApps = const [],
     this.selectedRouteMode = RouteMode.auto,
     this.autoPreferredKind = '',
     this.wasConnected = false,
@@ -213,6 +214,7 @@ class AppStateData {
   final String selectedCdnId;
   final String selectedFragmentId;
   final TunnelMode selectedMode;
+  final List<String> selectedApps;
   final RouteMode selectedRouteMode;
   final String autoPreferredKind;
   final bool wasConnected;
@@ -236,6 +238,7 @@ class AppStateData {
     String? selectedCdnId,
     String? selectedFragmentId,
     TunnelMode? selectedMode,
+    List<String>? selectedApps,
     RouteMode? selectedRouteMode,
     String? autoPreferredKind,
     bool? wasConnected,
@@ -259,6 +262,7 @@ class AppStateData {
       selectedCdnId: selectedCdnId ?? this.selectedCdnId,
       selectedFragmentId: selectedFragmentId ?? this.selectedFragmentId,
       selectedMode: selectedMode ?? this.selectedMode,
+      selectedApps: selectedApps ?? this.selectedApps,
       selectedRouteMode: selectedRouteMode ?? this.selectedRouteMode,
       autoPreferredKind: autoPreferredKind ?? this.autoPreferredKind,
       wasConnected: wasConnected ?? this.wasConnected,
@@ -303,6 +307,7 @@ class AppStateData {
       selectedCdnId: (json['selectedCdnId'] as String?) ?? '',
       selectedFragmentId: (json['selectedFragmentId'] as String?) ?? '',
       selectedMode: TunnelMode.fromSaved(json['selectedMode'] as String?),
+      selectedApps: (json['selectedApps'] as List?)?.whereType<String>().toList() ?? const [],
       selectedRouteMode: RouteMode.fromWire(
         json['selectedRouteMode'] as String?,
       ),
@@ -332,6 +337,7 @@ class AppStateData {
     'selectedCdnId': selectedCdnId,
     'selectedFragmentId': selectedFragmentId,
     'selectedMode': selectedMode.wireValue,
+    'selectedApps': selectedApps,
     'selectedRouteMode': selectedRouteMode.wireValue,
     'autoPreferredKind': autoPreferredKind,
     'wasConnected': wasConnected,

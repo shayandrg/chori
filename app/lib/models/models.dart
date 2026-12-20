@@ -41,7 +41,10 @@ enum MainConfigPreset {
 enum TunnelMode {
   localProxy('local_proxy', 'Local Proxy'),
   systemProxy('system_proxy', 'System proxy'),
-  tun('tun', 'System VPN');
+  tun('tun', 'System VPN'),
+  selectedApps('selected_apps', 'Selected apps');
+
+  TunnelMode get transport => this == selectedApps ? tun : this;
 
   const TunnelMode(this.wireValue, this.label);
   final String wireValue;
@@ -58,12 +61,14 @@ enum TunnelMode {
       TunnelMode.systemProxy =>
         '${resolveSystemLabel(operatingSystem: operatingSystem, osReleaseContent: osReleaseContent)} proxy',
       TunnelMode.tun => 'Tunnel everything',
+      TunnelMode.selectedApps => 'Tunnel only your selected apps',
     };
   }
 
   static List<TunnelMode> availableFor([String? operatingSystem]) {
     return switch (operatingSystem ?? Platform.operatingSystem) {
-      'android' || 'ios' => const [TunnelMode.localProxy, TunnelMode.tun],
+      'android' => const [TunnelMode.localProxy, TunnelMode.tun, TunnelMode.selectedApps],
+      'ios' => const [TunnelMode.localProxy, TunnelMode.tun],
       _ => TunnelMode.values,
     };
   }
@@ -78,6 +83,7 @@ enum TunnelMode {
       'local_proxy' => TunnelMode.localProxy,
       'system_proxy' => TunnelMode.systemProxy,
       'tun' => TunnelMode.tun,
+      'selected_apps' => TunnelMode.selectedApps,
       _ => TunnelMode.tun,
     };
   }
@@ -1028,6 +1034,19 @@ class RoutingConfig {
     }
   }
 
+  // Keep the shortcut out of editable rules, exports and saved defaults.
+  RoutingConfig forMode(TunnelMode mode, List<String> apps) {
+    if (mode != TunnelMode.selectedApps) return this;
+    return copyWith(
+      finalAction: RoutingAction.direct,
+      rules: [
+        ...rules,
+        if (apps.isNotEmpty)
+          RoutingRule(id: 'selected-apps', name: 'Selected apps', processes: apps),
+      ],
+    );
+  }
+
   RoutingConfig copyWith({
     String? presetId,
     String? domainStrategy,
@@ -1275,11 +1294,13 @@ class GeoDataStatus {
 class RunningProcess {
   const RunningProcess({
     required this.name,
+    this.label = '',
     this.exePath = '',
     this.count = 1,
   });
 
   final String name;
+  final String label;
   final String exePath;
   final int count;
 

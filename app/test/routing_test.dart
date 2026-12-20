@@ -5,10 +5,81 @@ import 'package:chori_connect/services/app_storage.dart';
 import 'package:chori_connect/theme/app_theme.dart';
 import 'package:chori_connect/widgets/glass.dart';
 import 'package:chori_connect/widgets/routing_page.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Selected apps shortcut adds, deduplicates and removes apps', (tester) async {
+    var apps = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: Scaffold(body: StatefulBuilder(
+        builder: (_, update) => RoutingPage(
+          routing: RoutingConfig.defaultIranDirect(),
+          geoDataConfig: const GeoDataConfig(),
+          geoStatus: const GeoDataStatus(hasGeoip: true, hasGeosite: true),
+          currentMode: TunnelMode.selectedApps,
+          selectedApps: apps,
+          onSelectedAppsChanged: (next) => update(() => apps = next),
+          onRoutingChanged: (_) => fail('Edited saved rules'),
+          onGeoConfigChanged: (_) {},
+          onUpdateGeoNow: () async {},
+          onFetchProcesses: () async => const [RunningProcess(name: 'chat.exe')],
+        ),
+      )),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('selected_apps_direct_banner')), findsOneWidget);
+    expect(find.byKey(const ValueKey('process_vpn_required_banner')), findsNothing);
+    final add = find.byTooltip('Add apps');
+    await Scrollable.ensureVisible(tester.element(add), alignment: 0.5);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('chat.exe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add (1)'));
+    await tester.pumpAndSettle();
+    expect(apps, ['chat.exe']);
+    await tester.tap(find.text('Selected apps · Proxy'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('chat.exe'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'music.exe');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add typed name'));
+    await tester.pumpAndSettle();
+    expect(apps, ['chat.exe', 'music.exe']);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('chat.exe'))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove chat.exe'));
+    await tester.pumpAndSettle();
+    expect(apps, ['music.exe']);
+    await mouse.removePointer();
+  });
+
+  test('Selected apps uses a final proxy rule without editing saved routing', () {
+    const saved = AppStateData(
+      selectedMode: TunnelMode.selectedApps,
+      selectedApps: ['chat.exe'],
+    );
+    final state = AppStateData.fromJson(saved.toJson());
+    expect(state.selectedMode, TunnelMode.selectedApps);
+    expect(state.selectedMode.transport, TunnelMode.tun);
+    expect(state.selectedMode.subtitle, 'Tunnel only your selected apps');
+    final base = state.settings.routing;
+    final active = base.forMode(state.selectedMode, state.selectedApps);
+    expect(active.rules.take(base.rules.length), base.rules);
+    expect(active.rules.last.processes, ['chat.exe']);
+    expect(active.rules.last.action, RoutingAction.proxy);
+    expect(active.finalAction, RoutingAction.direct);
+    expect(base.forMode(state.selectedMode, []).rules, base.rules);
+    expect(base.forMode(TunnelMode.tun, state.selectedApps), same(base));
+    expect(base.finalAction, RoutingAction.proxy);
+  });
+
   test('AppSettingsData defaults to single iran rule and Chocolate4U 24h auto-update', () {
     const settings = AppSettingsData();
     expect(settings.routing.domainStrategy, 'IPIfNonMatch');

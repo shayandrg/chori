@@ -36,6 +36,8 @@ restore_gomod() {
 trap restore_gomod EXIT
 
 go mod edit -replace="golang.org/x/sys=./build/xsys"
+go mod download github.com/xtls/xray-core
+go run ./mobile/overlay
 gomobile bind -target=android/arm64,android/arm -androidapi 24 -trimpath -ldflags="-s -w" -o "$LIBS_DIR/chori_core.aar" ./mobile
 restore_gomod
 trap - EXIT

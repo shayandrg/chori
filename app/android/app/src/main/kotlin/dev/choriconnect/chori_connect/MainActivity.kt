@@ -6,6 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import java.net.InetSocketAddress
+import java.io.ByteArrayOutputStream
 import android.os.Build
 import android.system.Os
 import androidx.core.content.FileProvider
@@ -82,6 +87,27 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "listApps" -> bridgeExecutor.execute {
+                        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        val apps = packageManager.queryIntentActivities(intent, 0)
+                            .filter { it.activityInfo.packageName != packageName }
+                            .distinctBy { it.activityInfo.packageName }
+                            .map { listOf(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
+                            .sortedBy { it.last().lowercase() }
+                        runOnUiThread { result.success(apps) }
+                    }
+                    "appIcon" -> bridgeExecutor.execute {
+                        val bytes = runCatching {
+                            val icon = packageManager.getApplicationIcon(call.arguments as String)
+                            val image = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                            icon.setBounds(0, 0, 72, 72)
+                            icon.draw(Canvas(image))
+                            ByteArrayOutputStream().apply {
+                                image.compress(Bitmap.CompressFormat.PNG, 100, this)
+                            }.toByteArray()
+                        }.getOrNull()
+                        runOnUiThread { result.success(bytes) }
+                    }
                     "startDaemon" -> {
                         val dataDir = File(filesDir, "chori-connect").absolutePath
                         bridgeExecutor.execute {
@@ -219,13 +245,45 @@ object MobileBridge {
         m.invoke(null)
     }
 
+    // Before Android 10, socket ownership is available in the kernel tables.
+    private fun legacyOwner(protocol: Int, port: Int): Int {
+        val table = if (protocol == 6) "tcp" else "udp"
+        val owners = mutableSetOf<Int>()
+        for (suffix in listOf("", "6")) {
+            val file = File("/proc/net/$table$suffix")
+            if (!file.canRead()) continue
+            file.forEachLine { row ->
+                val fields = row.trim().split(Regex("\\s+"))
+                if (fields.size > 7 && fields[1].substringAfter(':').toIntOrNull(16) == port) {
+                    fields[7].toIntOrNull()?.let { owners.add(it) }
+                }
+            }
+        }
+        return owners.singleOrNull() ?: -1
+    }
+
     fun registerProtector(vpnService: VpnService) {
         val protectorIface = Class.forName("mobile.SocketProtector")
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
             protectorIface.classLoader,
             arrayOf(protectorIface)
         ) { _, method, args ->
-            if (method.name == "protect" && args != null && args.isNotEmpty()) {
+            if (method.name == "packages" && args != null) {
+                runCatching {
+                    val protocol = (args[0] as Number).toInt()
+                    val port = (args[2] as Number).toInt()
+                    val uid = if (Build.VERSION.SDK_INT >= 29) {
+                        vpnService.getSystemService(ConnectivityManager::class.java)
+                            .getConnectionOwnerUid(protocol,
+                                InetSocketAddress(args[1] as String, port),
+                                InetSocketAddress(args[3] as String, (args[4] as Number).toInt()))
+                    } else {
+                        legacyOwner(protocol, port)
+                    }
+                    if (uid < 0) "" else vpnService.packageManager.getPackagesForUid(uid)
+                        ?.joinToString(",").orEmpty()
+                }.getOrDefault("")
+            } else if (method.name == "protect" && args != null && args.isNotEmpty()) {
                 val fd = (args[0] as Number).toInt()
                 vpnService.protect(fd)
             } else {
