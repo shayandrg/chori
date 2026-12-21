@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/choriconnect/chori-core/pkg/torclient"
 )
 
 const (
@@ -122,6 +124,11 @@ func (t *selfPIDTracker) IsSelf(proto uint8, srcIP netip.Addr, srcPort uint16, d
 	return isSelf
 }
 
+// owns also covers the helper processes that carry the tunnel itself.
+func (t *selfPIDTracker) owns(pid uint32) bool {
+	return pid == t.selfPID || torclient.Owns(pid)
+}
+
 func (t *selfPIDTracker) lookupOwnerIsSelf(proto uint8, srcIP netip.Addr, srcPort uint16) bool {
 	isV4 := srcIP.Is4()
 	if proto == ProtoTCP {
@@ -149,7 +156,7 @@ func (t *selfPIDTracker) scanTCP4(srcIP netip.Addr, srcPort uint16) bool {
 	rows := unsafe.Slice((*mibTCPRowOwnerPID)(unsafe.Pointer(&buf[4])), count)
 	src4 := srcIP.As4()
 	for _, r := range rows {
-		if r.OwningPID != t.selfPID {
+		if !t.owns(r.OwningPID) {
 			continue
 		}
 		if ntohsU32(r.LocalPort) != srcPort {
@@ -176,7 +183,7 @@ func (t *selfPIDTracker) scanTCP6(srcIP netip.Addr, srcPort uint16) bool {
 	rows := unsafe.Slice((*mibTCP6RowOwnerPID)(unsafe.Pointer(&buf[4])), count)
 	src16 := srcIP.As16()
 	for _, r := range rows {
-		if r.OwningPID != t.selfPID {
+		if !t.owns(r.OwningPID) {
 			continue
 		}
 		if ntohsU32(r.LocalPort) != srcPort {
@@ -202,7 +209,7 @@ func (t *selfPIDTracker) scanUDP4(srcIP netip.Addr, srcPort uint16) bool {
 	rows := unsafe.Slice((*mibUDPRowOwnerPID)(unsafe.Pointer(&buf[4])), count)
 	src4 := srcIP.As4()
 	for _, r := range rows {
-		if r.OwningPID != t.selfPID {
+		if !t.owns(r.OwningPID) {
 			continue
 		}
 		if ntohsU32(r.LocalPort) != srcPort {
@@ -229,7 +236,7 @@ func (t *selfPIDTracker) scanUDP6(srcIP netip.Addr, srcPort uint16) bool {
 	rows := unsafe.Slice((*mibUDP6RowOwnerPID)(unsafe.Pointer(&buf[4])), count)
 	src16 := srcIP.As16()
 	for _, r := range rows {
-		if r.OwningPID != t.selfPID {
+		if !t.owns(r.OwningPID) {
 			continue
 		}
 		if ntohsU32(r.LocalPort) != srcPort {

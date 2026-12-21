@@ -52,6 +52,8 @@ class ConnectionDeck extends StatelessWidget {
     required this.onModeChanged,
     this.onRouteModeChanged,
     required this.onToggleConnect,
+    this.torProgress,
+    this.onStopTor,
     this.onFindAndKillPort,
     this.onKillPortAsAdmin,
     this.onSelectChain,
@@ -101,6 +103,8 @@ class ConnectionDeck extends StatelessWidget {
   final ValueChanged<TunnelMode> onModeChanged;
   final ValueChanged<RouteMode>? onRouteModeChanged;
   final VoidCallback onToggleConnect;
+  final TorScanProgress? torProgress;
+  final VoidCallback? onStopTor;
   final ValueChanged<int>? onFindAndKillPort;
   final ValueChanged<int>? onKillPortAsAdmin;
   final ValueChanged<ProxyChainItem>? onSelectChain;
@@ -193,7 +197,7 @@ class ConnectionDeck extends StatelessWidget {
     final effectiveChains = _mergeSavedAndScanned(
       chains,
       savedChains,
-      selectedChain,
+      selectedChain?.isTor == true ? null : selectedChain,
     );
     final effectiveCdns = _mergeSavedAndScanned(
       cdnItems,
@@ -232,7 +236,9 @@ class ConnectionDeck extends StatelessWidget {
         effectiveFragments.length;
 
     final String statusTitle;
-    if (busyConnecting) {
+    if (onStopTor != null) {
+      statusTitle = 'Scanning Tor';
+    } else if (busyConnecting) {
       statusTitle = isConnected ? 'Reconnecting' : 'Connecting';
     } else if (isScanningAny) {
       statusTitle = 'Finding a route';
@@ -250,7 +256,20 @@ class ConnectionDeck extends StatelessWidget {
         .copyWith(color: p.subtleInk, fontSize: 13);
 
     final Widget subline;
-    if (isConnected && !busyConnecting) {
+    if (onStopTor != null) {
+      final progress = torProgress;
+      final direct = progress?.direct ?? 0;
+      subline = FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          [
+            progress?.label ?? 'Preparing speed test',
+            if (direct > 0) 'Direct ${formatBandwidth(direct)}',
+          ].join('   '),
+          style: subStyle,
+        ),
+      );
+    } else if (isConnected && !busyConnecting) {
       subline = _ConnectedClock(
         connectedAtMs: status.connectedAtMs,
         style: subStyle.copyWith(color: p.success),
@@ -282,11 +301,13 @@ class ConnectionDeck extends StatelessWidget {
     } else if (killSwitchLocked) {
       subline = Text('Reconnect to restore traffic', style: subStyle);
     } else if (busyConnecting) {
-      // The route tiles already name the target; keep the line's height.
-      subline = Text(' ', style: subStyle);
+      subline = Text(
+        selectedRouteMode == RouteMode.tor ? 'Starting Tor and checking the exit...' : ' ',
+        style: subStyle,
+      );
     } else {
       subline = Text(
-        readyCount == 0
+        selectedRouteMode == RouteMode.tor ? 'Ready to start Tor' : readyCount == 0
             ? 'No routes yet'
             : (readyCount == 1 ? '1 route ready' : '$readyCount routes ready'),
         style: subStyle,
@@ -695,13 +716,14 @@ class ConnectionDeck extends StatelessWidget {
                                 const SizedBox(height: 8),
                               ],
                               _MainActionButton(
-                                busy: busyConnecting,
-                                connected: isConnected,
-                                scanning: isScanningAny,
-                                scanAndConnect: activeTarget == null,
-                                onPressed: busyConnecting
-                                    ? null
-                                    : onToggleConnect,
+                                busy: busyConnecting && onStopTor == null,
+                                connected: isConnected && onStopTor == null,
+                                scanning: isScanningAny || onStopTor != null,
+                                scanAndConnect: activeTarget == null ||
+                                    (activeTarget.isTor &&
+                                        activeTarget.torMethod.isEmpty),
+                                onPressed: onStopTor ??
+                                    (busyConnecting ? null : onToggleConnect),
                               ),
                             ],
                           ),
@@ -1162,6 +1184,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   int _countFor(RouteMode mode) => switch (mode) {
+    RouteMode.tor => 0,
     RouteMode.auto =>
       widget.effectiveCdns.length +
           widget.effectiveFragments.length +
@@ -1172,21 +1195,21 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   };
 
   List<ProxyChainItem> _itemsFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto => const [],
+    RouteMode.auto || RouteMode.tor => const [],
     RouteMode.cdn => widget.effectiveCdns,
     RouteMode.fragment => widget.effectiveFragments,
     RouteMode.bridge => widget.effectiveChains,
   };
 
   Set<String> _savedIdsFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto => const {},
+    RouteMode.auto || RouteMode.tor => const {},
     RouteMode.cdn => widget.savedCdnIds,
     RouteMode.fragment => widget.savedFragmentIds,
     RouteMode.bridge => widget.savedBridgeIds,
   };
 
   int _scannedAtFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto => 0,
+    RouteMode.auto || RouteMode.tor => 0,
     RouteMode.cdn => widget.cdnScannedAt,
     RouteMode.fragment => widget.fragmentScannedAt,
     RouteMode.bridge => widget.bridgeScannedAt,
@@ -1196,7 +1219,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     if (_selectedRouteMode != mode) return null;
     final items = _itemsFor(mode);
     final explicit = switch (mode) {
-      RouteMode.auto => null,
+      RouteMode.auto || RouteMode.tor => null,
       RouteMode.cdn => widget.selectedCdnId,
       RouteMode.fragment => widget.selectedFragmentId,
       RouteMode.bridge => widget.selectedChainId,
@@ -1208,7 +1231,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   void _onModeRowTap(RouteMode mode) {
-    if (mode == RouteMode.auto) {
+    if (mode == RouteMode.auto || mode == RouteMode.tor) {
       Navigator.of(context).pop();
       widget.onSelectMode?.call(mode);
       return;
@@ -1232,6 +1255,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   String _pluralHeaderLabel(RouteMode mode) => switch (mode) {
+    RouteMode.tor => 'Tor',
     RouteMode.auto => 'Auto',
     RouteMode.cdn => 'CDNs',
     RouteMode.fragment => 'Fragments',
@@ -1248,6 +1272,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
       case RouteMode.bridge:
         widget.onSelectChain?.call(item);
       case RouteMode.auto:
+      case RouteMode.tor:
         break;
     }
   }
@@ -1373,10 +1398,11 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (int i = 0; i < RouteMode.values.length; i++) ...[
-                if (i > 0) const SizedBox(height: 2),
-                _buildModeRow(context, RouteMode.values[i]),
-              ],
+              for (final mode in RouteMode.values)
+                if (mode != RouteMode.tor || Platform.isWindows) ...[
+                  if (mode != RouteMode.auto) const SizedBox(height: 2),
+                  _buildModeRow(context, mode),
+                ],
             ],
           ),
         ),
@@ -1395,6 +1421,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         widget.autoPickedLabel != null &&
         widget.autoPickedLabel!.isNotEmpty;
     final IconData icon = switch (mode) {
+      RouteMode.tor => Icons.hub_outlined,
       RouteMode.auto => Icons.speed_rounded,
       RouteMode.cdn => Icons.cloud_outlined,
       RouteMode.fragment => Icons.call_split_rounded,
@@ -1428,7 +1455,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
               ],
             )
           : null,
-      trailing: mode == RouteMode.auto
+      trailing: mode == RouteMode.auto || mode == RouteMode.tor
           ? null
           : Row(
               mainAxisSize: MainAxisSize.min,
@@ -2167,6 +2194,7 @@ class _SchemaRoutePath extends StatelessWidget {
   List<ProxyChainItem> get _dropdownItems => switch (selectedRouteMode) {
     RouteMode.cdn => effectiveCdns,
     RouteMode.fragment => effectiveFragments,
+    RouteMode.tor => const [ProxyChainItem.tor],
     RouteMode.bridge => effectiveChains,
     RouteMode.auto => [
       ...effectiveCdns,
@@ -2195,6 +2223,7 @@ class _SchemaRoutePath extends StatelessWidget {
     final String emptyLabel = switch (selectedRouteMode) {
       RouteMode.cdn => 'No CDN',
       RouteMode.fragment => 'No Fragment',
+      RouteMode.tor => 'Tor',
       RouteMode.bridge => 'No Bridge',
       RouteMode.auto => 'No Bridge',
     };
@@ -2261,7 +2290,7 @@ class _SchemaRoutePath extends StatelessWidget {
             // 2. Network bridge or CDN address (locked with tooltip on Auto; dropdown otherwise)
             Expanded(
               child: () {
-                final bool isAutoLocked = selectedRouteMode == RouteMode.auto;
+                final bool isAutoLocked = selectedRouteMode == RouteMode.auto || selectedRouteMode == RouteMode.tor;
                 final Widget iconBox = _SchemaIconBox(
                   size: boxSize,
                   iconSize: iconSize,
@@ -2289,7 +2318,9 @@ class _SchemaRoutePath extends StatelessWidget {
                 if (isAutoLocked) {
                   return Tooltip(
                     key: const ValueKey('auto_route_locked_tooltip'),
-                    message: 'Switch Route from Auto to pick one yourself',
+                    message: selectedRouteMode == RouteMode.tor
+                        ? 'Tor connects to the selected exit server'
+                        : 'Switch Route from Auto to pick one yourself',
                     waitDuration: const Duration(milliseconds: 250),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,

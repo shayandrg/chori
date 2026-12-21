@@ -30,11 +30,11 @@ func (h *ringLogHandler) Handle(msg xraylog.Message) {
 	if !ok || gm == nil || gm.Severity > xraylog.Severity_Warning {
 		return
 	}
-	entry := LogEntry{
-		TimestampMs: time.Now().UnixMilli(),
-		Severity:    gm.Severity.String(),
-		Message:     gm.String(),
-	}
+	h.add(gm.Severity.String(), gm.String())
+}
+
+func (h *ringLogHandler) add(severity, message string) {
+	entry := LogEntry{TimestampMs: time.Now().UnixMilli(), Severity: severity, Message: message}
 	h.mu.Lock()
 	if len(h.entries) >= maxCapturedLogs {
 		copy(h.entries, h.entries[1:])
@@ -43,6 +43,11 @@ func (h *ringLogHandler) Handle(msg xraylog.Message) {
 		h.entries = append(h.entries, entry)
 	}
 	h.mu.Unlock()
+}
+
+// LogInfo adds a line of our own to the captured diagnostics.
+func LogInfo(message string) {
+	diagnosticLogs.add(xraylog.Severity_Info.String(), message)
 }
 
 func registerDiagnosticLogHandler() {

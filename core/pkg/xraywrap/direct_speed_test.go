@@ -314,3 +314,29 @@ func TestMeasureDirectMultiStreamStopsAt10MiBCap(t *testing.T) {
 		t.Fatalf("expected download to stop near %d bytes, served %d bytes", directSpeedMaxBytes, got)
 	}
 }
+
+// A quick first byte from a throttled server must not pin all four downloads.
+func TestSpeedTestUsesIndependentMirrors(t *testing.T) {
+	var alternate atomic.Int64
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(make([]byte, 1024))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer slow.Close()
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alternate.Add(1)
+		chunk := make([]byte, 32*1024)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}))
+	defer fast.Close()
+	speed, err := measureDirectMultiStream(context.Background(), FetchHints{}, []string{slow.URL, fast.URL}, 2*time.Second)
+	if err != nil || speed < 500*1024 || alternate.Load() == 0 {
+		t.Fatalf("speed=%d alternate=%d error=%v", speed, alternate.Load(), err)
+	}
+}

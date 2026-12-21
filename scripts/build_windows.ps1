@@ -54,6 +54,12 @@ if (-not $SwapOnly) {
 
     Copy-Item -Force (Join-Path $CoreDir "build\chori-core.exe") (Join-Path $OutDir "chori-core.exe")
     Copy-Item -Recurse -Force (Join-Path $CoreDir "driver") $OutDir
+    $TorDir = Join-Path $CoreDir "build\tor"
+    if (Test-Path "$TorDir\tor.exe") {
+        Copy-Item -Recurse -Force $TorDir $OutDir
+    } else {
+        Write-Warning "Tor runtime unavailable. See scripts/TOR.md for setup."
+    }
 }
 
 $BinDir = Join-Path $Root "bin"

@@ -287,6 +287,10 @@ func openProbeStream(ctx context.Context, client *http.Client, idx int, targetUR
 // hammering rate-limited endpoints), and if that fails, races the remaining mirrors in parallel
 // to find the fastest responsive mirror while closing losing probe streams cleanly.
 func acquireInitialSpeedStream(ctx context.Context, client *http.Client, pool *speedMirrorPool) (probeStreamResult, error) {
+	return acquireSpeedStream(ctx, client, pool, 2500*time.Millisecond, 4*time.Second)
+}
+
+func acquireSpeedStream(ctx context.Context, client *http.Client, pool *speedMirrorPool, primaryTimeout, fallbackTimeout time.Duration) (probeStreamResult, error) {
 	mirrors := pool.urls
 	if len(mirrors) == 0 {
 		return probeStreamResult{}, fmt.Errorf("no speedtest URL configured")
@@ -295,7 +299,7 @@ func acquireInitialSpeedStream(ctx context.Context, client *http.Client, pool *s
 	// Probe primary mirror first with a single request (avoids 4x 429 bursts).
 	// Use a manual AfterFunc timer so winning streams are not killed after 2.5s.
 	pCtx, pCancel := context.WithCancel(ctx)
-	pTimer := time.AfterFunc(2500*time.Millisecond, pCancel)
+	pTimer := time.AfterFunc(primaryTimeout, pCancel)
 	firstRes := openProbeStream(pCtx, client, 0, mirrors[0])
 	pTimer.Stop()
 	if firstRes.err == nil {
@@ -330,7 +334,7 @@ func acquireInitialSpeedStream(ctx context.Context, client *http.Client, pool *s
 		}
 	}
 
-	raceTimer := time.AfterFunc(4000*time.Millisecond, func() {
+	raceTimer := time.AfterFunc(fallbackTimeout, func() {
 		cancelAllExcept(-1)
 	})
 	defer raceTimer.Stop()
@@ -375,6 +379,11 @@ type speedSample struct {
 }
 
 func measureDirectMultiStream(ctx context.Context, hints FetchHints, mirrors []string, timeout time.Duration) (int64, error) {
+	return measureMultiStream(ctx, hints, mirrors, timeout, nil)
+}
+
+// Use identical mirrors, sampling windows, worker counts and byte caps for both paths.
+func measureMultiStream(ctx context.Context, hints FetchHints, mirrors []string, timeout time.Duration, dial func(context.Context, string, string) (net.Conn, error)) (int64, error) {
 	if len(mirrors) == 0 {
 		return 0, fmt.Errorf("no speedtest URL configured")
 	}
@@ -394,7 +403,13 @@ func measureDirectMultiStream(ctx context.Context, hints FetchHints, mirrors []s
 	overallCtx, cancelOverall := context.WithTimeout(ctx, overallBudget)
 	defer cancelOverall()
 
-	dnsCache := newDirectDNSCache(overallCtx, hints)
+	throughTor := dial != nil
+	if dial == nil {
+		dnsCache := newDirectDNSCache(overallCtx, hints)
+		dial = func(dCtx context.Context, network, addr string) (net.Conn, error) {
+			return dialDirectCached(dCtx, network, addr, hints, dnsCache, 3500*time.Millisecond)
+		}
+	}
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DisableKeepAlives:     false,
@@ -405,9 +420,7 @@ func measureDirectMultiStream(ctx context.Context, hints FetchHints, mirrors []s
 		ResponseHeaderTimeout: 5000 * time.Millisecond,
 		// Disable HTTP/2 so concurrent workers open independent TCP streams.
 		TLSNextProto: make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-		DialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
-			return dialDirectCached(dCtx, network, addr, hints, dnsCache, 3500*time.Millisecond)
-		},
+		DialContext:  dial,
 	}
 	defer transport.CloseIdleConnections()
 
@@ -417,7 +430,15 @@ func measureDirectMultiStream(ctx context.Context, hints FetchHints, mirrors []s
 	sampleCtx, cancelSample := context.WithCancel(overallCtx)
 	defer cancelSample()
 
-	win, err := acquireInitialSpeedStream(sampleCtx, client, pool)
+	var win probeStreamResult
+	var err error
+	if throughTor {
+		// A new isolated circuit may still be forming during the first TLS handshake.
+		transport.TLSHandshakeTimeout = 10 * time.Second
+		win, err = acquireSpeedStream(sampleCtx, client, pool, 8*time.Second, 6*time.Second)
+	} else {
+		win, err = acquireInitialSpeedStream(sampleCtx, client, pool)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -431,14 +452,18 @@ func measureDirectMultiStream(ctx context.Context, hints FetchHints, mirrors []s
 	t0 := time.Now()
 
 	var wg sync.WaitGroup
-	// Worker 0 starts immediately with the already-opened winning stream, while
-	// Workers 1..N-1 join on that same healthy mirror (failing over if needed).
+	// Keep the first stream and a second connection to the proven mirror.
+	// Split the remaining downloads across independent origins so a responsive
+	// but rate-limited mirror cannot set the ceiling for the entire test.
 	for w := 0; w < directSpeedWorkers; w++ {
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
 			buf := make([]byte, 32*1024)
 			preferred := win.idx
+			if workerID >= 2 {
+				preferred = (win.idx + workerID - 1) % len(mirrors)
+			}
 
 			if workerID == 0 && win.resp != nil {
 				addBytes(int(win.firstRead))
@@ -501,7 +526,8 @@ sampleLoop:
 			s := speedSample{elapsed: time.Since(t0), bytes: totalBytes.Load()}
 			endSample = &s
 			break sampleLoop
-		case now := <-ticker.C:
+		case <-ticker.C:
+			now := time.Now()
 			curBytes := totalBytes.Load()
 			curElapsed := now.Sub(t0)
 			samples = append(samples, speedSample{elapsed: curElapsed, bytes: curBytes})

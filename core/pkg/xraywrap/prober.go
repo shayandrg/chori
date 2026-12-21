@@ -456,6 +456,18 @@ func (p *Prober) MeasureChainSpeedWithHopWrapper(ctx context.Context, hopOb *con
 	})
 }
 
+// MeasureTorSpeed uses the direct speed benchmark through a tagged two-hop outbound.
+func (p *Prober) MeasureTorSpeed(ctx context.Context, hop, exit *conf.OutboundDetourConfig, timeout time.Duration) (int64, error) {
+	var speed int64
+	err := p.withChainTag(hop, exit, func(inst *core.Instance, tag string) error {
+		tagged := context.WithValue(ctx, probeDialTargetKey{}, probeDialTarget{inst: inst, tag: tag})
+		var err error
+		speed, err = measureMultiStream(tagged, FetchHints{}, directSpeedMirrors, timeout, p.sharedTransport.DialContext)
+		return err
+	})
+	return speed, err
+}
+
 // MeasureChainSpeed measures sustained HTTP download throughput (bytes/sec) through
 // a 2-hop proxy chain within the bounded timeout window, rotating fallback mirrors on
 // upstream HTTP rate-limits, resets, TLS failures, or timeouts.

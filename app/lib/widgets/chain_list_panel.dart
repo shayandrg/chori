@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'glass.dart';
 import 'glass_segmented.dart';
+import 'tor_circuit_dialog.dart';
 
 enum ChainSortMode { fastest, orderFound }
 
@@ -61,6 +63,15 @@ class ChainListPanel extends StatefulWidget {
     this.onStartCdnScan,
     this.onStartFragmentScan,
     this.onStartFullScan,
+    this.onScanTor,
+    this.onStopTor,
+    this.torProgress,
+    this.torResult,
+    this.activeTorMethod = '',
+    this.loadTorCircuits,
+    this.torDestination = 'Poland 4',
+    this.onClearTor,
+    this.torError = '',
     this.onRetestCdn,
     this.onRetestFragment,
     this.onRetestBridges,
@@ -128,6 +139,15 @@ class ChainListPanel extends StatefulWidget {
   final VoidCallback? onStartCdnScan;
   final VoidCallback? onStartFragmentScan;
   final VoidCallback? onStartFullScan;
+  final VoidCallback? onScanTor;
+  final VoidCallback? onStopTor;
+  final TorScanProgress? torProgress;
+  final ProxyChainItem? torResult;
+  final String activeTorMethod;
+  final Future<List<TorCircuit>> Function()? loadTorCircuits;
+  final String torDestination;
+  final VoidCallback? onClearTor;
+  final String torError;
   final VoidCallback? onRetestCdn;
   final VoidCallback? onRetestFragment;
   final VoidCallback? onRetestBridges;
@@ -178,6 +198,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
   Set<String> _savedBridgeIds = const {};
 
   bool get _hasAnyScanTimestamp =>
+      widget.torResult != null ||
       widget.directSpeed.testedAt > 0 ||
       widget.allScannedAt > 0 ||
       widget.fragmentScannedAt > 0 ||
@@ -214,6 +235,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   _RouteFilter _filterFromMode(RouteMode mode) => switch (mode) {
     RouteMode.auto => _RouteFilter.all,
+    RouteMode.tor => Platform.isWindows ? _RouteFilter.tor : _RouteFilter.all,
     RouteMode.fragment => _RouteFilter.fragment,
     RouteMode.cdn => _RouteFilter.cdn,
     RouteMode.bridge => _RouteFilter.bridge,
@@ -228,6 +250,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   String? _scannedLabelFor(_RouteFilter filter) {
     return switch (filter) {
+      _RouteFilter.tor => formatScannedRelativeLabel(widget.torResult?.testedAt ?? 0),
       _RouteFilter.fragment => formatScannedRelativeLabel(
         widget.fragmentScannedAt,
         widget.fragmentItems,
@@ -240,7 +263,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
         widget.bridgeScannedAt,
         widget.chains,
       ),
-      _RouteFilter.all => formatScannedRelativeLabel(widget.allScannedAt, [
+      _RouteFilter.all => formatScannedRelativeLabel(math.max(widget.allScannedAt, widget.torResult?.testedAt ?? 0), [
         ...widget.cdnItems,
         ...widget.fragmentItems,
         ...widget.chains,
@@ -319,6 +342,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   bool _isSelectedItem(ProxyChainItem item) {
     final mode = widget.selectedRouteMode;
+    if (item.isTor) return mode == RouteMode.tor;
     if (mode != null) {
       final RouteMode kind = item.isCdn
           ? RouteMode.cdn
@@ -336,6 +360,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (widget.activeChainId.isEmpty || widget.activeChainId != item.hop.id) {
       return false;
     }
+    if (item.isTor) return widget.activeTorMethod == item.torMethod;
     if (item.isCdn) return widget.activeIsCdn;
     if (item.isFragment) return widget.activeIsFragment;
     return !widget.activeIsCdn && !widget.activeIsFragment;
@@ -451,18 +476,25 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final bridges = widget.sortMode == ChainSortMode.fastest
         ? _bridgeFastest
         : _bridgeSorted;
+    final tor = widget.torResult;
+    final torItems = <ProxyChainItem>[
+      if (tor != null && tor.speedBytesPerSec > 0 && _matchesQuery(tor, q)) tor,
+    ];
     final List<ProxyChainItem> scanned = switch (_filter) {
       _RouteFilter.all => [
         ..._cdnList,
         ..._fragList,
         ..._bridgeFastest,
+        ...torItems,
       ]..sort(compareBridgesFastest),
       _RouteFilter.fragment => _fragList,
       _RouteFilter.cdn => _cdnList,
       _RouteFilter.bridge => bridges,
+      _RouteFilter.tor => torItems,
     };
     bool inFilter(ProxyChainItem c) => switch (_filter) {
       _RouteFilter.all => true,
+      _RouteFilter.tor => false,
       _RouteFilter.fragment => c.isFragment,
       _RouteFilter.cdn => c.isCdn,
       _RouteFilter.bridge => !c.isCdn && !c.isFragment,
@@ -473,9 +505,10 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final pinned = _savedList.where(inFilter).toList();
     final rest = scanned.where((c) => !isSaved(c)).toList();
     final int workingCount =
-        _cdnList.length + _fragList.length + _bridgeFastest.length;
-    final bool anyRunning = _anyRunning;
+        _cdnList.length + _fragList.length + _bridgeFastest.length + torItems.length;
+    final bool anyRunning = _anyRunning || widget.onStopTor != null;
 
+    final showingTor = _filter == _RouteFilter.tor;
     final List<Widget> entries = [];
     void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
       if (items.isEmpty) return;
@@ -489,6 +522,16 @@ class _ChainListPanelState extends State<ChainListPanel> {
             selected: _isSelectedItem(item),
             saved: isSaved(item),
             onTap: () => _selectAnyItem(item),
+            onCircuit: item.isTor
+                ? () => showDialog<void>(
+                    context: context,
+                    builder: (_) => TorCircuitDialog(
+                      snapshot: item.torCircuits,
+                      destination: widget.torDestination,
+                      load: _isActiveItem(item) ? widget.loadTorCircuits : null,
+                    ),
+                  )
+                : null,
             onTogglePin: () => _toggleSaveAnyItem(item),
           ),
         );
@@ -541,12 +584,14 @@ class _ChainListPanelState extends State<ChainListPanel> {
                       child: _EmptyRoutes(
                         filter: _filter,
                         running: anyRunning,
+                        error: showingTor ? widget.torError : '',
                         onScan: switch (_filter) {
                           _RouteFilter.all =>
                             widget.onStartFullScan ?? widget.onStartScan,
                           _RouteFilter.fragment => widget.onStartFragmentScan,
                           _RouteFilter.cdn => widget.onStartCdnScan,
                           _RouteFilter.bridge => widget.onStartScan,
+                          _RouteFilter.tor => widget.onScanTor,
                         },
                       ),
                     )
@@ -616,16 +661,16 @@ class _ChainListPanelState extends State<ChainListPanel> {
                               OutlinedButton(
                                 key: const ValueKey('full_scan_stop_button'),
                                 style: buttonStyle,
-                                onPressed: _stopAll,
+                                onPressed: widget.onStopTor ?? _stopAll,
                                 child: const Text('Stop'),
                               )
                             else
                               OutlinedButton.icon(
                                 key: const ValueKey('full_scan_button'),
                                 style: buttonStyle,
-                                onPressed:
-                                    widget.onStartFullScan ??
-                                    widget.onStartScan,
+                                onPressed: showingTor
+                                    ? widget.onScanTor
+                                    : widget.onStartFullScan ?? widget.onStartScan,
                                 icon: const Icon(
                                   Icons.refresh_rounded,
                                   size: 16,
@@ -634,6 +679,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
                               ),
                             const SizedBox(width: 4),
                             _MoreMenu(
+                              onScanTor: widget.onScanTor,
                               running: anyRunning,
                               hasItems: scanned.isNotEmpty || pinned.isNotEmpty,
                               hasClearItems:
@@ -648,13 +694,14 @@ class _ChainListPanelState extends State<ChainListPanel> {
                                 _RouteFilter.all => 'Re-test all',
                                 _RouteFilter.fragment => 'Re-test Fragment',
                                 _RouteFilter.cdn => 'Re-test CDN',
-                                _RouteFilter.bridge => null,
+                                _RouteFilter.bridge || _RouteFilter.tor => null,
                               },
                               clearLabel: switch (_filter) {
                                 _RouteFilter.all => 'Clear all',
                                 _RouteFilter.fragment => 'Clear Fragment',
                                 _RouteFilter.cdn => 'Clear CDN',
                                 _RouteFilter.bridge => 'Clear all',
+                                _RouteFilter.tor => 'Clear Tor',
                               },
                               onScanCdn: widget.onStartCdnScan,
                               onScanFragment: widget.onStartFragmentScan,
@@ -664,7 +711,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
                                 _RouteFilter.fragment =>
                                   widget.onRetestFragment,
                                 _RouteFilter.cdn => widget.onRetestCdn,
-                                _RouteFilter.bridge => null,
+                                _RouteFilter.bridge || _RouteFilter.tor => null,
                               },
                               onRetestPinned: widget.onRetestSaved,
                               onTestDirectSpeed: widget.onTestDirectSpeed,
@@ -673,6 +720,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
                                 _RouteFilter.fragment => widget.onClearFragment,
                                 _RouteFilter.cdn => widget.onClearCdn,
                                 _RouteFilter.bridge => widget.onClearAll,
+                                _RouteFilter.tor => widget.onClearTor,
                               },
                             ),
                           ],
@@ -692,6 +740,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
                             _RouteFilter.fragment: _fragList.length,
                             _RouteFilter.cdn: _cdnList.length,
                             _RouteFilter.bridge: _bridgeFastest.length,
+                            _RouteFilter.tor: torItems.length,
                           },
                           onChanged: (f) => setState(() => _filter = f),
                         ),
@@ -725,7 +774,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
   }
 }
 
-enum _RouteFilter { all, fragment, cdn, bridge }
+enum _RouteFilter { all, fragment, cdn, bridge, tor }
 
 String _groupDigits(int n) {
   final s = n.abs().toString();
@@ -755,8 +804,12 @@ class _FilterTabs extends StatelessWidget {
       _RouteFilter.fragment => 'Fragment',
       _RouteFilter.cdn => 'CDN',
       _RouteFilter.bridge => 'Bridge',
+      _RouteFilter.tor => 'Tor',
     };
-    final values = _RouteFilter.values;
+    final values = [
+      for (final filter in _RouteFilter.values)
+        if (filter != _RouteFilter.tor || Platform.isWindows) filter,
+    ];
     return GlassSegmented(
       selected: values.indexOf(value),
       onChanged: (i) => onChanged(values[i]),
@@ -788,7 +841,11 @@ class _ScanStatusLine extends StatelessWidget {
     final String what;
     final ScanProgress fallback;
     final ValueListenable<ScanProgress>? listenable;
-    if (w.directSpeed.running) {
+    if (w.onStopTor != null) {
+      what = w.torProgress?.label ?? 'Preparing Tor scan';
+      fallback = const ScanProgress();
+      listenable = null;
+    } else if (w.directSpeed.running) {
       what = 'Testing your internet speed';
       fallback = const ScanProgress();
       listenable = null;
@@ -882,6 +939,7 @@ class _RouteRow extends StatelessWidget {
     required this.saved,
     required this.onTap,
     required this.onTogglePin,
+    this.onCircuit,
   });
 
   final ProxyChainItem item;
@@ -890,6 +948,7 @@ class _RouteRow extends StatelessWidget {
   final bool saved;
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
+  final VoidCallback? onCircuit;
 
   @override
   Widget build(BuildContext context) {
@@ -953,7 +1012,18 @@ class _RouteRow extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(speed, style: mono.copyWith(color: p.ink)),
                 const SizedBox(width: 4),
-                IconButton(
+                if (item.isTor)
+                  IconButton(
+                    key: const ValueKey('tor_circuit_button'),
+                    tooltip: 'Show Tor circuit',
+                    onPressed: onCircuit,
+                    iconSize: 18,
+                    visualDensity: VisualDensity.compact,
+                    color: p.subtleInk,
+                    icon: const Icon(Icons.account_tree_outlined),
+                  )
+                else
+                  IconButton(
                   key: ValueKey('pin_${item.hop.id}'),
                   tooltip: saved ? 'Unpin' : 'Pin',
                   onPressed: onTogglePin,
@@ -975,7 +1045,9 @@ class _RouteRow extends StatelessWidget {
 }
 
 class _EmptyRoutes extends StatelessWidget {
+  final String error;
   const _EmptyRoutes({
+    this.error = '',
     required this.filter,
     required this.running,
     required this.onScan,
@@ -990,12 +1062,14 @@ class _EmptyRoutes extends StatelessWidget {
     final p = ChoriTheme.paletteOf(context);
     final String what = switch (filter) {
       _RouteFilter.all => 'routes',
+      _RouteFilter.tor => 'Tor routes',
       _RouteFilter.fragment => 'Fragment routes',
       _RouteFilter.cdn => 'CDN routes',
       _RouteFilter.bridge => 'bridges',
     };
     final String scanLabel = switch (filter) {
       _RouteFilter.all => 'Scan',
+      _RouteFilter.tor => 'Scan Tor',
       _RouteFilter.fragment => 'Scan Fragment',
       _RouteFilter.cdn => 'Scan CDN',
       _RouteFilter.bridge => 'Scan Bridges',
@@ -1005,7 +1079,8 @@ class _EmptyRoutes extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            running ? 'Looking for $what' : 'No $what yet',
+            running ? 'Looking for $what' : error.isNotEmpty ? error : 'No $what yet',
+            textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(color: p.ink),
           ),
@@ -1024,7 +1099,9 @@ class _EmptyRoutes extends StatelessWidget {
 }
 
 class _MoreMenu extends StatelessWidget {
+  final VoidCallback? onScanTor;
   const _MoreMenu({
+    this.onScanTor,
     required this.running,
     required this.hasItems,
     required this.hasClearItems,
@@ -1106,6 +1183,8 @@ class _MoreMenu extends StatelessWidget {
               onScanBridges,
               enabled: !running,
             ),
+            if (Platform.isWindows && onScanTor != null)
+              item(Icons.hub_outlined, 'Scan Tor', onScanTor, enabled: !running),
             const GlassMenuGap<VoidCallback>(),
             if (retestLabel != null && onRetest != null)
               item(

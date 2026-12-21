@@ -148,6 +148,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ScanProgress _savedProgress = const ScanProgress();
   final ValueNotifier<ScanProgress> _savedProgressNotifier =
       ValueNotifier<ScanProgress>(const ScanProgress());
+  ProxyChainItem? _torResult;
+  TorScanProgress? _torProgress;
+  bool _torScanPending = false;
+  String _torScanError = '';
   DirectSpeedStatus _directSpeed = const DirectSpeedStatus();
   int _allScannedAt = 0;
   int _fragmentScannedAt = 0;
@@ -553,6 +557,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       fragmentScannedAt: _fragmentScannedAt,
       cdnScannedAt: _cdnScannedAt,
       bridgeScannedAt: _bridgeScannedAt,
+      torResult: _torResult,
     );
   }
 
@@ -646,7 +651,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ({bool isCdn, bool isFragment, ProxyChainItem item})?
   _fastestTargetForRouteMode() {
     final item = switch (_routeMode) {
-      RouteMode.auto => null,
+      RouteMode.auto || RouteMode.tor => null,
       RouteMode.cdn => _fastestAvailableCdn(),
       RouteMode.fragment => _fastestAvailableFragment(),
       RouteMode.bridge => _fastestAvailableBridge(),
@@ -710,6 +715,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final frag = _selectedFragment ?? _firstAvailableFragment();
         if (frag == null) return null;
         return (isCdn: false, isFragment: true, item: frag);
+      case RouteMode.tor:
+        return (
+          isCdn: false,
+          isFragment: false,
+          item: _activeTor ?? _torResult ?? ProxyChainItem.tor,
+        );
       case RouteMode.bridge:
         final bridge = _selectedChain ?? _firstAvailableBridge();
         if (bridge == null) return null;
@@ -721,6 +732,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return _fastestOverallTarget();
     }
   }
+
+  /// The Tor method carrying traffic now, or null when Tor is not in use.
+  ProxyChainItem? get _activeTor =>
+      _status.connected && _status.activeChainId == ProxyChainItem.tor.hop.id
+      ? _status.torResult
+      : null;
 
   bool get _activeStatusIsCdn {
     final activeId = _status.activeChainId;
@@ -911,6 +928,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _fragmentScannedAt = saved.fragmentScannedAt;
       _cdnScannedAt = saved.cdnScannedAt;
       _bridgeScannedAt = saved.bridgeScannedAt;
+      _torResult = saved.torResult;
     });
     if (effectiveSettings.runAtStartup != saved.settings.runAtStartup) {
       _persistState();
@@ -1324,6 +1342,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _scheduleUiRefresh(coalesce: _fragmentItems.length > 1);
           _schedulePersistState();
           _maybeAutoConnectOrSwitchDuringScan();
+        },
+        onTorScan: (progress) {
+          if (mounted && _torScanPending) {
+            setState(() => _torProgress = progress);
+          }
         },
         onDirectSpeed: (ds) {
           if (!mounted) return;
@@ -1983,6 +2006,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _clearAll() {
+    _torResult = null;
     _directSpeed = const DirectSpeedStatus();
     _allScannedAt = 0;
     _clearScanned(cdn: true, fragment: true, bridge: true);
@@ -2349,9 +2373,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               nextMode != TunnelMode.localProxy &&
               (_status.mode != nextMode.transport ||
                   _connectedAndroidTunSignature != androidTunSig));
+      // Only the first Tor connection scans. Later ones use the saved method.
+      final bool scanTor = nextTarget.isTor &&
+          nextTarget.torMethod.isEmpty &&
+          _activeTor == null;
       _connectInFlight = true;
       _inFlightTargetSpeed = nextTarget.speedBytesPerSec;
-      if (!isHotSwap) {
+      if (!isHotSwap || nextTarget.isTor) {
         setState(() {
           _busyConnecting = true;
           _clearConnectErrorLocked();
@@ -2443,8 +2471,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _connectedAndroidTunSignature = null;
             await _launcher.disconnectAndroidVpn();
           }
+          if (scanTor) {
+            setState(() {
+              _torScanError = '';
+              _torProgress = null;
+              _torScanPending = true;
+            });
+          }
           st = await (_linuxTunClient ?? _client!).connect(
             chain: nextTarget,
+            torScanLimit: scanTor ? _settings.maxTorScans : 0,
+            torSpeedTimeoutMs: _settings.speedTimeoutMs,
             mode: nextMode.transport,
             mainConfigUri: _settings.mainConfigUri,
             direct: nextDirect,
@@ -2472,10 +2509,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() {
           _status = st;
           if (st.connected) {
+            if (scanTor) _torResult = st.torResult;
             _activeConnectedTarget = (
               isCdn: nextDirect && !nextTarget.isFragment,
               isFragment: nextDirect && nextTarget.isFragment,
-              item: nextTarget,
+              item: nextTarget.isTor
+                  ? st.torResult ?? nextTarget
+                  : nextTarget,
             );
           } else {
             _activeConnectedTarget = null;
@@ -2486,7 +2526,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             } else {
               _selectedCdn = nextTarget;
             }
-          } else {
+          } else if (!nextTarget.isTor) {
             _selectedChain = nextTarget;
           }
           _selectedMode = nextMode;
@@ -2511,9 +2551,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return;
         }
         setState(() {
-          _connectError = e is PlatformException && e.code == 'VPN_ERR'
-              ? (e.message ?? 'Could not start the Android VPN.')
-              : e.toString();
+          _connectError = nextTarget.isTor && e.toString() == 'context canceled'
+              ? ''
+              : e is PlatformException && e.code == 'VPN_ERR'
+                  ? (e.message ?? 'Could not start the Android VPN.')
+                  : e.toString();
           _portConflictDetail = '';
           _portConflictNeedsAdmin = false;
           _portConflictAdminProcesses = const [];
@@ -2528,6 +2570,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               : null;
           _wasConnected = _status.connected;
           if (_status.connected) {
+            if (_status.activeChainId == ProxyChainItem.tor.hop.id) {
+              _routeMode = RouteMode.tor;
+            } else if (_routeMode == RouteMode.tor) {
+              _routeMode = _activeStatusIsCdn
+                  ? RouteMode.cdn
+                  : _activeStatusIsFragment ? RouteMode.fragment : RouteMode.bridge;
+            }
             final activeBridge = _findChainById(_status.activeChainId);
             final activeCdn = _findCdnById(_status.activeChainId);
             final activeFragment = _findFragmentById(_status.activeChainId);
@@ -2544,7 +2593,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _selectedFragment = prevChain;
               } else if (prevChain.isCdn) {
                 _selectedCdn = prevChain;
-              } else {
+              } else if (!prevChain.isTor) {
                 _selectedChain = prevChain;
               }
             }
@@ -2555,6 +2604,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
         _persistState();
         _syncTrayState();
+      } finally {
+        if (scanTor && mounted && !_disposed) {
+          setState(() {
+            _torScanPending = false;
+            _torProgress = null;
+          });
+        }
       }
 
       final queuedChain = _pendingConnectChain;
@@ -2859,6 +2915,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_client == null) return;
     if (_status.connected) {
       await _disconnect();
+    } else if (_torScanPending) {
+      await _cancelTorScan();
     } else if (_progress.running ||
         _cdnProgress.running ||
         _fragmentProgress.running ||
@@ -2893,7 +2951,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _scanTor() async {
+    final client = _client;
+    if (client == null ||
+        _connectInFlight ||
+        _torScanPending ||
+        _anyRouteScanRunning ||
+        _directSpeed.running) {
+      return;
+    }
+    setState(() {
+      _torScanPending = true;
+      _torScanError = '';
+      _torProgress = null;
+    });
+    try {
+      final result = await client.scanTor(
+        mainConfigUri: _settings.mainConfigUri,
+        limit: _settings.maxTorScans,
+        speedTimeoutMs: _settings.speedTimeoutMs,
+      );
+      if (!mounted || _disposed) return;
+      setState(() => _torResult = result);
+      _persistState();
+    } catch (e) {
+      if (!mounted || _disposed) return;
+      // A stopped scan keeps the earlier result. A failed one proves it stale.
+      if (e.toString() != 'context canceled') {
+        setState(() {
+          _torResult = null;
+          _torScanError = e.toString();
+        });
+        _persistState();
+      }
+    } finally {
+      if (mounted && !_disposed) {
+        setState(() {
+          _torScanPending = false;
+          _torProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _cancelTorScan() async {
+    try {
+      await _client?.stopTorScan();
+    } catch (e) {
+      if (mounted) setState(() => _connectError = e.toString());
+    }
+  }
+
   Future<void> _selectChain(ProxyChainItem item) async {
+    if (item.isTor) {
+      setState(() => _currentTab = 1);
+      final active = _activeTor;
+      if (active == null || active.torMethod == item.torMethod) {
+        await _onRouteModeChanged(RouteMode.tor);
+      } else if (item.torMethod.isNotEmpty) {
+        await _connectBridge(
+          item,
+          _selectedMode,
+          rollbackChain: active,
+          rollbackMode: _selectedMode,
+        );
+      }
+      return;
+    }
     final prevTarget = _effectiveTarget;
     setState(() {
       _selectedChain = item;
@@ -3053,6 +3177,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         bootstrapProxy: result.bootstrapProxy,
         dnsServer: result.dnsServer,
         maxWorkingChains: result.maxWorkingChains,
+        maxTorScans: result.maxTorScans,
         pingWorkers: result.pingWorkers,
         tcpConcurrency: result.tcpConcurrency,
         chainConcurrency: result.chainConcurrency,
@@ -3741,6 +3866,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onStartCdnScan: _startCdnScan,
             onStartFragmentScan: _startFragmentScan,
             onStartFullScan: () => _startFullScan(autoConnect: false),
+            onScanTor: _connectInFlight || _torScanPending ? null : _scanTor,
+            torResult: _torResult,
+            loadTorCircuits: _client?.torCircuits,
+            torDestination: MainConfigPreset.fromUri(_settings.mainConfigUri).label,
+            activeTorMethod: _activeTor?.torMethod ?? '',
+            torError: _torScanError.isEmpty && _routeMode == RouteMode.tor
+                ? _connectError
+                : _torScanError,
+            onClearTor: () {
+              setState(() => _torResult = null);
+              _persistState();
+            },
+            torProgress: _torProgress,
+            onStopTor: _torScanPending ? _cancelTorScan : null,
             onRetestCdn: _retestCdn,
             onRetestFragment: _retestFragment,
             onRetestBridges: _retestBridges,
@@ -3821,6 +3960,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onModeChanged: _onModeChanged,
               onRouteModeChanged: _onRouteModeChanged,
               onToggleConnect: _toggleConnect,
+              torProgress: _torScanPending ? _torProgress : null,
+              onStopTor: _torScanPending ? _cancelTorScan : null,
               onFindAndKillPort: Platform.isAndroid
                   ? null
                   : _findAndKillPortProcess,

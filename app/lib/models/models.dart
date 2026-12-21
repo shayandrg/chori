@@ -170,7 +170,8 @@ enum RouteMode {
   auto('auto', 'Auto', 'Automatically pick fastest CDN, Fragment, or Bridge'),
   cdn('cdn', 'CDN', 'Connect directly via Cloudflare or Fastly'),
   fragment('fragment', 'Fragment', 'Bypass DPI with TCP or TLS Fragment'),
-  bridge('bridge', 'Bridge', 'Chain through a Bridge hop to exit server');
+  bridge('bridge', 'Bridge', 'Chain through a Bridge hop to exit server'),
+  tor('tor', 'Tor', 'Use Tor to reach the exit server');
 
   const RouteMode(this.wireValue, this.label, this.subtitle);
   final String wireValue;
@@ -182,6 +183,7 @@ enum RouteMode {
       'cdn' => RouteMode.cdn,
       'fragment' => RouteMode.fragment,
       'bridge' => RouteMode.bridge,
+      'tor' when Platform.isWindows => RouteMode.tor,
       _ => RouteMode.auto,
     };
   }
@@ -317,11 +319,105 @@ class ConfigNode {
   }
 }
 
+class TorCircuit {
+  const TorCircuit(this.id, this.attached, this.linked, this.relays);
+
+  final String id;
+  final bool attached;
+  final bool linked;
+  final List<TorRelay> relays;
+
+  static List<TorCircuit> parse(Map<String, dynamic> json) => [
+    for (final path in json['circuits'] as List? ?? const [])
+      TorCircuit(
+        path['id'] as String,
+        path['attached'] == true,
+        path['linked'] == true,
+        [
+          for (final hop in path['relays'] as List)
+            TorRelay(hop['ip'] as String, hop['country'] as String),
+        ],
+      ),
+  ];
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'attached': attached,
+    'linked': linked,
+    'relays': [
+      for (final relay in relays) {'ip': relay.ip, 'country': relay.country},
+    ],
+  };
+}
+
+String torMethodLabel(String method) => switch (method) {
+  'direct' => 'Tor direct',
+  'obfs4' => 'Tor obfs4',
+  'webtunnel' => 'Tor WebTunnel',
+  'snowflake' => 'Tor Snowflake',
+  _ => 'Tor',
+};
+
+class TorRelay {
+  const TorRelay(this.ip, this.country);
+
+  final String ip;
+  final String country;
+
+  String get flag => RegExp(r'^[A-Z]{2}$').hasMatch(country)
+      ? String.fromCharCodes(country.codeUnits.map((c) => c + 0x1f1e6 - 65))
+      : '';
+}
+
 class ProxyChainItem {
+  factory ProxyChainItem.torResult(Map<String, dynamic> json) => ProxyChainItem(
+    index: 0,
+    label: torMethodLabel(json['method'] as String? ?? ''),
+    hop: tor.hop,
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    speedBytesPerSec: json['speedBytesPerSec'] as int,
+    testedAt: json['testedAt'] as int,
+    torMethod: json['method'] as String? ?? '',
+    torCircuits: TorCircuit.parse(json),
+  );
+  final List<TorCircuit> torCircuits;
+
+  /// How Tor is reached: `direct`, `obfs4`, `webtunnel` or `snowflake`.
+  /// Empty until a scan has picked one.
+  final String torMethod;
+
+  Map<String, dynamic> torResultToJson() => {
+    'method': torMethod,
+    'speedBytesPerSec': speedBytesPerSec,
+    'testedAt': testedAt,
+    'circuits': [for (final circuit in torCircuits) circuit.toJson()],
+  };
+
+  static const tor = ProxyChainItem(
+    index: 0,
+    label: 'Tor',
+    hop: ConfigNode(
+      id: 'managed-tor',
+      protocol: 'tor',
+      remark: 'Tor',
+      address: '127.0.0.1',
+      port: 0,
+      rawUri: '',
+    ),
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    testedAt: 0,
+  );
+
+  bool get isTor => hop.id == tor.hop.id;
+
   const ProxyChainItem({
     required this.index,
     required this.label,
     required this.hop,
+    this.torCircuits = const [],
+    this.torMethod = '',
     required this.hopDelayMs,
     required this.chainDelayMs,
     this.speedBytesPerSec = 0,
@@ -411,6 +507,31 @@ class ProxyChainItem {
     'chainDelayMs': chainDelayMs,
     'speedBytesPerSec': speedBytesPerSec,
     'testedAt': testedAt,
+  };
+}
+
+class TorScanProgress {
+  const TorScanProgress(this.phase, this.attempt, this.limit, this.direct, this.best);
+
+  final String phase;
+  final int attempt;
+  final int limit;
+  final int direct;
+  final int best;
+
+  factory TorScanProgress.fromJson(Map<String, dynamic> json) => TorScanProgress(
+    json['phase'] as String,
+    json['attempt'] as int,
+    json['limit'] as int,
+    json['direct'] as int,
+    json['best'] as int,
+  );
+
+  String get label => switch (phase) {
+    'baseline' => 'Testing direct speed',
+    'bootstrap' => 'Starting Tor $attempt/$limit',
+    'selected' => 'Best Tor speed ${formatBandwidth(best)}',
+    _ => '${torMethodLabel(phase)} $attempt/$limit${best > 0 ? "   Best ${formatBandwidth(best)}" : ""}',
   };
 }
 
@@ -540,7 +661,10 @@ class ScanProgress {
 }
 
 class EngineStatus {
+  final ProxyChainItem? torResult;
+
   const EngineStatus({
+    this.torResult,
     this.connected = false,
     this.connectedAtMs = 0,
     this.connecting = false,
@@ -586,6 +710,9 @@ class EngineStatus {
 
   factory EngineStatus.fromJson(Map<String, dynamic> json) {
     return EngineStatus(
+      torResult: json['torResult'] is Map<String, dynamic>
+          ? ProxyChainItem.torResult(json['torResult'] as Map<String, dynamic>)
+          : null,
       connected: (json['connected'] as bool?) ?? false,
       connectedAtMs: (json['connectedAtMs'] as num?)?.toInt() ?? 0,
       connecting: (json['connecting'] as bool?) ?? false,

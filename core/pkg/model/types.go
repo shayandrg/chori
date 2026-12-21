@@ -188,6 +188,13 @@ type ConnectRequest struct {
 	TunFD         int            `json:"tunFd,omitempty"` // Android VpnService file descriptor
 	DNSServer     string         `json:"dnsServer,omitempty"`
 	Routing       *RoutingConfig `json:"routing,omitempty"`
+
+	// TorMethod starts Tor over a method an earlier scan picked. TorScanLimit
+	// above zero scans every method instead and uses the fastest.
+	TorMethod         string     `json:"torMethod,omitempty"`
+	TorScanLimit      int        `json:"torScanLimit,omitempty"`
+	TorSpeedTimeoutMs int        `json:"torSpeedTimeoutMs,omitempty"`
+	TorResult         *TorResult `json:"-"`
 }
 
 // RoutingAction defines what happens when a routing rule matches.
@@ -289,6 +296,29 @@ type EngineStatus struct {
 	UplinkBytesPerSec   int64      `json:"uplinkBytesPerSec"`
 	DownlinkBytesPerSec int64      `json:"downlinkBytesPerSec"`
 	Error               string     `json:"error,omitempty"`
+
+	TorResult *TorResult `json:"torResult,omitempty"`
+}
+
+type TorRelay struct {
+	IP      string `json:"ip"`
+	Country string `json:"country"`
+}
+
+// TorResult is the fastest route of a Tor scan. Speed is zero when Tor was
+// started from an earlier result without measuring it again.
+type TorResult struct {
+	Method   string       `json:"method"`
+	TestedAt int64        `json:"testedAt"`
+	Speed    int64        `json:"speedBytesPerSec"`
+	Circuits []TorCircuit `json:"circuits"`
+}
+
+type TorCircuit struct {
+	ID       string     `json:"id"`
+	Attached bool       `json:"attached"`
+	Linked   bool       `json:"linked"`
+	Relays   []TorRelay `json:"relays"`
 }
 
 // EventEnvelope wraps SSE / mobile event notifications.

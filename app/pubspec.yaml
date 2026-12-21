@@ -19,5 +19,10 @@ flutter:
   uses-material-design: true
   assets:
     - assets/chori-logo.png
+    - assets/TwemojiCountryFlags-LICENSE.md
+  fonts:
+    - family: TorCountryFlags
+      fonts:
+        - asset: assets/TwemojiCountryFlags.ttf
   shaders:
     - shaders/liquid_glass.frag

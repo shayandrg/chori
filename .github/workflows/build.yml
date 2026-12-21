@@ -83,6 +83,7 @@ jobs:
           }
           $files = Get-ChildItem app\build\windows\x64\runner\Release -Recurse -Include *.exe, *.dll | ForEach-Object FullName
           scripts\sign.ps1 @files
+          ./scripts/prepare_tor_windows.ps1 -Destination app/build/windows/x64/runner/Release/tor
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.1 -y --no-progress }
           & $iscc "/DAppVersion=$env:VERSION" /DSign "/Ssign=pwsh -NoProfile -File `$q$PWD\scripts\sign.ps1`$q `$f" scripts\installer.iss

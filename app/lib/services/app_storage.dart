@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 
 const int kDefaultMaxBridges = 10;
+const int kDefaultMaxTorScans = 10;
 const int kDefaultPingWorkers = 8;
 const int kDefaultTcpConcurrency = 100;
 const int kDefaultChainConcurrency = 10;
@@ -26,6 +27,7 @@ class AppSettingsData {
     this.bootstrapProxy = '',
     this.dnsServer = '1.1.1.1',
     this.maxWorkingChains = kDefaultMaxBridges,
+    this.maxTorScans = kDefaultMaxTorScans,
     this.pingWorkers = kDefaultPingWorkers,
     this.tcpConcurrency = kDefaultTcpConcurrency,
     this.chainConcurrency = kDefaultChainConcurrency,
@@ -44,6 +46,7 @@ class AppSettingsData {
   final String bootstrapProxy;
   final String dnsServer;
   final int maxWorkingChains;
+  final int maxTorScans;
   final int pingWorkers;
   final int tcpConcurrency;
   final int chainConcurrency;
@@ -62,6 +65,7 @@ class AppSettingsData {
     String? bootstrapProxy,
     String? dnsServer,
     int? maxWorkingChains,
+    int? maxTorScans,
     int? pingWorkers,
     int? tcpConcurrency,
     int? chainConcurrency,
@@ -80,6 +84,7 @@ class AppSettingsData {
       bootstrapProxy: bootstrapProxy ?? this.bootstrapProxy,
       dnsServer: dnsServer ?? this.dnsServer,
       maxWorkingChains: maxWorkingChains ?? this.maxWorkingChains,
+      maxTorScans: maxTorScans ?? this.maxTorScans,
       pingWorkers: pingWorkers ?? this.pingWorkers,
       tcpConcurrency: tcpConcurrency ?? this.tcpConcurrency,
       chainConcurrency: chainConcurrency ?? this.chainConcurrency,
@@ -96,6 +101,9 @@ class AppSettingsData {
   }
 
   factory AppSettingsData.fromJson(Map<String, dynamic> json) {
+    final savedTorLimit = (json['maxTorScans'] as num?)?.toInt();
+    // Older builds saved the default 3 even when the field was untouched.
+    final legacyDefault = savedTorLimit == 3 && !json.containsKey('torLimitVersion');
     final rawMax = (json['maxWorkingChains'] as num?)?.toInt();
     final rawTcp = (json['tcpConcurrency'] as num?)?.toInt();
     final rawChain = (json['chainConcurrency'] as num?)?.toInt();
@@ -112,6 +120,9 @@ class AppSettingsData {
       ),
       bootstrapProxy: (json['bootstrapProxy'] as String?) ?? '',
       dnsServer: _nonEmptyOr(json['dnsServer'] as String?, '1.1.1.1'),
+      maxTorScans: legacyDefault || savedTorLimit == null
+          ? kDefaultMaxTorScans
+          : savedTorLimit.clamp(1, 20).toInt(),
       maxWorkingChains: (rawMax != null && rawMax > 0)
           ? rawMax
           : kDefaultMaxBridges,
@@ -157,6 +168,8 @@ class AppSettingsData {
     'bootstrapProxy': bootstrapProxy,
     'dnsServer': dnsServer,
     'maxWorkingChains': maxWorkingChains,
+    'maxTorScans': maxTorScans,
+    'torLimitVersion': 2,
     'pingWorkers': pingWorkers,
     'tcpConcurrency': tcpConcurrency,
     'chainConcurrency': chainConcurrency,
@@ -201,6 +214,7 @@ class AppStateData {
     this.fragmentScannedAt = 0,
     this.cdnScannedAt = 0,
     this.bridgeScannedAt = 0,
+    this.torResult,
   });
 
   final AppSettingsData settings;
@@ -225,6 +239,7 @@ class AppStateData {
   final int fragmentScannedAt;
   final int cdnScannedAt;
   final int bridgeScannedAt;
+  final ProxyChainItem? torResult;
 
   AppStateData copyWith({
     AppSettingsData? settings,
@@ -274,6 +289,7 @@ class AppStateData {
       fragmentScannedAt: fragmentScannedAt ?? this.fragmentScannedAt,
       cdnScannedAt: cdnScannedAt ?? this.cdnScannedAt,
       bridgeScannedAt: bridgeScannedAt ?? this.bridgeScannedAt,
+      torResult: torResult,
     );
   }
 
@@ -321,6 +337,9 @@ class AppStateData {
       fragmentScannedAt: (json['fragmentScannedAt'] as num?)?.toInt() ?? 0,
       cdnScannedAt: (json['cdnScannedAt'] as num?)?.toInt() ?? 0,
       bridgeScannedAt: (json['bridgeScannedAt'] as num?)?.toInt() ?? 0,
+      torResult: json['torResult'] is Map<String, dynamic>
+          ? ProxyChainItem.torResult(json['torResult'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -348,6 +367,7 @@ class AppStateData {
     'fragmentScannedAt': fragmentScannedAt,
     'cdnScannedAt': cdnScannedAt,
     'bridgeScannedAt': bridgeScannedAt,
+    if (torResult != null) 'torResult': torResult!.torResultToJson(),
   };
 }
 

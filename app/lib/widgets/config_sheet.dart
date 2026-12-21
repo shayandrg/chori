@@ -17,6 +17,7 @@ class SourceSettingsResult {
     required this.bootstrapProxy,
     required this.dnsServer,
     required this.maxWorkingChains,
+    this.maxTorScans = kDefaultMaxTorScans,
     this.pingWorkers = kDefaultPingWorkers,
     this.tcpConcurrency = kDefaultTcpConcurrency,
     this.chainConcurrency = kDefaultChainConcurrency,
@@ -33,6 +34,7 @@ class SourceSettingsResult {
   final String bootstrapProxy;
   final String dnsServer;
   final int maxWorkingChains;
+  final int maxTorScans;
   final int pingWorkers;
   final int tcpConcurrency;
   final int chainConcurrency;
@@ -82,6 +84,7 @@ class SettingsPage extends StatelessWidget {
       bootstrapProxy: settings.bootstrapProxy,
       dnsServer: settings.dnsServer,
       maxWorkingChains: settings.maxWorkingChains,
+      maxTorScans: settings.maxTorScans,
       pingWorkers: settings.pingWorkers,
       tcpConcurrency: settings.tcpConcurrency,
       chainConcurrency: settings.chainConcurrency,
@@ -117,6 +120,7 @@ class ConfigSettingsDialog extends StatelessWidget {
     required this.bootstrapProxy,
     required this.dnsServer,
     this.maxWorkingChains = kDefaultMaxBridges,
+    this.maxTorScans = kDefaultMaxTorScans,
     this.pingWorkers = kDefaultPingWorkers,
     this.tcpConcurrency = kDefaultTcpConcurrency,
     this.chainConcurrency = kDefaultChainConcurrency,
@@ -133,6 +137,7 @@ class ConfigSettingsDialog extends StatelessWidget {
   final String bootstrapProxy;
   final String dnsServer;
   final int maxWorkingChains;
+  final int maxTorScans;
   final int pingWorkers;
   final int tcpConcurrency;
   final int chainConcurrency;
@@ -168,6 +173,7 @@ class ConfigSettingsDialog extends StatelessWidget {
           bootstrapProxy: bootstrapProxy,
           dnsServer: dnsServer,
           maxWorkingChains: maxWorkingChains,
+          maxTorScans: maxTorScans,
           pingWorkers: pingWorkers,
           tcpConcurrency: tcpConcurrency,
           chainConcurrency: chainConcurrency,
@@ -194,6 +200,7 @@ class _SettingsForm extends StatefulWidget {
     required this.bootstrapProxy,
     required this.dnsServer,
     required this.maxWorkingChains,
+    this.maxTorScans = kDefaultMaxTorScans,
     required this.pingWorkers,
     required this.tcpConcurrency,
     required this.chainConcurrency,
@@ -227,6 +234,7 @@ class _SettingsForm extends StatefulWidget {
   final String bootstrapProxy;
   final String dnsServer;
   final int maxWorkingChains;
+  final int maxTorScans;
   final int pingWorkers;
   final int tcpConcurrency;
   final int chainConcurrency;
@@ -261,6 +269,7 @@ class _SettingsFormState extends State<_SettingsForm> {
   late final TextEditingController _bootstrapCtrl;
   late final TextEditingController _dnsCtrl;
   late final TextEditingController _maxBridgesCtrl;
+  late final TextEditingController _maxTorCtrl;
   late final TextEditingController _pingWorkersCtrl;
   late final TextEditingController _tcpConcCtrl;
   late final TextEditingController _chainConcCtrl;
@@ -289,6 +298,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     );
     _bootstrapCtrl = TextEditingController(text: widget.bootstrapProxy);
     _dnsCtrl = TextEditingController(text: widget.dnsServer);
+    _maxTorCtrl = TextEditingController(text: '${widget.maxTorScans}');
     _maxBridgesCtrl = TextEditingController(
       text:
           '${widget.maxWorkingChains > 0 ? widget.maxWorkingChains : kDefaultMaxBridges}',
@@ -311,6 +321,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     if (oldWidget.mainConfigUri != widget.mainConfigUri ||
         oldWidget.bootstrapProxy != widget.bootstrapProxy ||
         oldWidget.dnsServer != widget.dnsServer ||
+        oldWidget.maxTorScans != widget.maxTorScans ||
         oldWidget.maxWorkingChains != widget.maxWorkingChains ||
         oldWidget.pingWorkers != widget.pingWorkers ||
         oldWidget.tcpConcurrency != widget.tcpConcurrency ||
@@ -331,6 +342,7 @@ class _SettingsFormState extends State<_SettingsForm> {
           : '';
       _bootstrapCtrl.text = widget.bootstrapProxy;
       _dnsCtrl.text = widget.dnsServer;
+      _maxTorCtrl.text = '${widget.maxTorScans}';
       _maxBridgesCtrl.text =
           '${widget.maxWorkingChains > 0 ? widget.maxWorkingChains : kDefaultMaxBridges}';
       _pingWorkersCtrl.text = '${widget.pingWorkers}';
@@ -370,6 +382,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     return r.mainConfigUri == widget.mainConfigUri &&
         r.bootstrapProxy == widget.bootstrapProxy &&
         r.dnsServer == widget.dnsServer &&
+        r.maxTorScans == widget.maxTorScans &&
         r.maxWorkingChains == widget.maxWorkingChains &&
         r.pingWorkers == widget.pingWorkers &&
         r.tcpConcurrency == widget.tcpConcurrency &&
@@ -390,6 +403,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     _customMainCtrl.dispose();
     _bootstrapCtrl.dispose();
     _dnsCtrl.dispose();
+    _maxTorCtrl.dispose();
     _maxBridgesCtrl.dispose();
     _pingWorkersCtrl.dispose();
     _tcpConcCtrl.dispose();
@@ -420,6 +434,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     _proxyPortCtrl.text = '$kDefaultProxyPort';
     _dnsCtrl.text = '1.1.1.1';
     _bootstrapCtrl.clear();
+    _maxTorCtrl.text = '$kDefaultMaxTorScans';
     _maxBridgesCtrl.text = '$kDefaultMaxBridges';
     _pingWorkersCtrl.text = '$kDefaultPingWorkers';
     _tcpConcCtrl.text = '$kDefaultTcpConcurrency';
@@ -521,6 +536,7 @@ class _SettingsFormState extends State<_SettingsForm> {
           ? '1.1.1.1'
           : _dnsCtrl.text.trim(),
       maxWorkingChains: maxBridges,
+      maxTorScans: _parseClamped(_maxTorCtrl.text, 1, 20, kDefaultMaxTorScans),
       pingWorkers: pingWorkers,
       tcpConcurrency: tcpConc,
       chainConcurrency: chainConc,
@@ -951,6 +967,15 @@ class _SettingsFormState extends State<_SettingsForm> {
                               onChanged: onText(),
                             ),
                           ),
+                          if (Platform.isWindows) ...[
+                            _NumberField(
+                              label: 'Max Tor scans (1-20)',
+                              hint: '$kDefaultMaxTorScans',
+                              controller: _maxTorCtrl,
+                              onChanged: onText(),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
                           _FieldPair(
                             left: _NumberField(
                               label: 'Real Ping Timeout (ms)',

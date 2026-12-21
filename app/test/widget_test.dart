@@ -320,12 +320,40 @@ void main() {
       );
 
       ChainSortMode sortMode = ChainSortMode.fastest;
+      ProxyChainItem? torResult;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: StatefulBuilder(
               builder: (context, setState) {
                 return ChainListPanel(
+                  torResult: torResult,
+                  onScanTor: () => setState(() {
+                    torResult = EngineStatus.fromJson({
+                      'torResult': {
+                        'testedAt': DateTime.now().millisecondsSinceEpoch,
+                        'speedBytesPerSec': 1048576,
+                        'circuits': [
+                          {
+                            'id': '1',
+                            'relays': [
+                              {'ip': '192.0.2.1', 'country': 'NL'},
+                              {'ip': '192.0.2.2', 'country': 'DE'},
+                              {'ip': '192.0.2.3', 'country': 'PL'},
+                            ],
+                          },
+                          {
+                            'id': '2',
+                            'relays': [
+                              {'ip': '192.0.2.4', 'country': 'FR'},
+                              {'ip': '192.0.2.5', 'country': 'GB'},
+                              {'ip': '192.0.2.6', 'country': 'IE'},
+                            ],
+                          },
+                        ],
+                      },
+                    }).torResult;
+                  }),
                   chains: [chain1, chain2],
                   progress: const ScanProgress(phase: 'done'),
                   selectedChain: selected,
@@ -370,6 +398,44 @@ void main() {
       await tester.tap(find.text('Bridge 1'));
       await tester.pumpAndSettle();
       expect(selected?.hop.id, 'hop-1');
+
+      final torTab = find.byKey(const ValueKey('route_filter_tor'));
+      if (Platform.isWindows) {
+        await tester.tap(torTab);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
+        expect(find.byKey(const ValueKey('routes_more_menu')), findsOneWidget);
+        expect(find.byKey(const ValueKey('route_row_managed-tor')), findsNothing);
+        expect(find.text('Bridge 1'), findsNothing);
+        await tester.tap(find.text('Rescan'));
+        await tester.pumpAndSettle();
+        expect(find.text('Fastest'), findsOneWidget);
+        expect(find.text('Scanned just now'), findsOneWidget);
+        expect(find.text('192.0.2.1'), findsNothing);
+        expect(tester.getSize(find.byKey(const ValueKey('route_row_managed-tor'))).height, 52);
+        await tester.tap(find.byTooltip('Show Tor circuit'));
+        await tester.pumpAndSettle();
+        expect(find.text('192.0.2.1'), findsOneWidget);
+        expect(find.text('192.0.2.2'), findsOneWidget);
+        expect(find.text('192.0.2.3'), findsOneWidget);
+        expect(find.text('At scan time'), findsOneWidget);
+        await tester.tap(find.byTooltip('Next path'));
+        await tester.pumpAndSettle();
+        expect(find.text('192.0.2.4'), findsOneWidget);
+        expect(find.text('192.0.2.1'), findsNothing);
+        await tester.tap(find.byTooltip('Close'));
+        await tester.pumpAndSettle();
+        expect(find.text('1.00 MB/s'), findsOneWidget);
+        expect(find.byKey(const ValueKey('pin_managed-tor')), findsNothing);
+        await tester.tap(find.text('Rescan'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('route_row_managed-tor')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('route_row_managed-tor')));
+        await tester.pumpAndSettle();
+        expect(selected?.isTor, isTrue);
+      } else {
+        expect(torTab, findsNothing);
+      }
 
       // CDN filter is empty and offers a scan
       await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
@@ -633,6 +699,8 @@ void main() {
         findsNothing,
       );
 
+      expect(find.text('Max Tor scans (1-20)'),
+          Platform.isWindows ? findsOneWidget : findsNothing);
       // New & updated fields and defaults
       expect(find.text('Proxy port'), findsOneWidget);
       expect(find.text('Allow LAN devices'), findsOneWidget);
@@ -3372,6 +3440,217 @@ void main() {
       expect(find.text('Poland 4'), findsOneWidget);
     },
   );
+
+  test('Tor scan limit persists and clamps out-of-range values', () {
+    final settings = const AppSettingsData().copyWith(maxTorScans: 7);
+    expect(AppSettingsData.fromJson(settings.toJson()).maxTorScans, 7);
+    expect(AppSettingsData.fromJson({}).maxTorScans, 10);
+    expect(AppSettingsData.fromJson({'maxTorScans': 3}).maxTorScans, 10);
+    final explicit = const AppSettingsData(maxTorScans: 3);
+    expect(AppSettingsData.fromJson(explicit.toJson()).maxTorScans, 3);
+    expect(AppSettingsData.fromJson({'maxTorScans': 0}).maxTorScans, 1);
+    expect(AppSettingsData.fromJson({'maxTorScans': 80}).maxTorScans, 20);
+  });
+
+  testWidgets('Tor can be selected without a scan on Windows', (tester) async {
+    var route = RouteMode.auto;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ChoriTheme.build(Brightness.dark),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => ConnectionDeck(
+              status: const EngineStatus(platform: 'windows', isElevated: true),
+              progress: const ScanProgress(),
+              selectedChain: route == RouteMode.tor ? ProxyChainItem.tor : null,
+              selectedMode: TunnelMode.localProxy,
+              selectedRouteMode: route,
+              chains: const [],
+              busyConnecting: false,
+              connectError: '',
+              onModeChanged: (_) {},
+              onRouteModeChanged: (value) => setState(() => route = value),
+              onToggleConnect: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
+    await tester.pumpAndSettle();
+    final option = find.byKey(const ValueKey('route_mode_option_tor'));
+    if (!Platform.isWindows) {
+      expect(option, findsNothing);
+      return;
+    }
+    await tester.ensureVisible(option);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(route, RouteMode.tor);
+    expect(RouteMode.fromWire(route.wireValue), route);
+    expect(find.text('Ready to start Tor'), findsOneWidget);
+    expect(find.text('Poland 4'), findsOneWidget);
+    expect(find.text('Scan and Connect'), findsOneWidget);
+  });
+
+  test('Tor result survives a restart', () {
+    final result = ProxyChainItem.torResult(const {
+      'method': 'snowflake',
+      'speedBytesPerSec': 2048,
+      'testedAt': 7,
+      'circuits': [
+        {
+          'id': '1',
+          'relays': [
+            {'ip': '192.0.2.1', 'country': 'NL'},
+          ],
+        },
+      ],
+    });
+    final saved = jsonDecode(jsonEncode(AppStateData(torResult: result).toJson()));
+    final restored = AppStateData.fromJson(saved as Map<String, dynamic>).torResult!;
+    expect(restored.torMethod, 'snowflake');
+    expect(restored.label, 'Tor Snowflake');
+    expect(restored.speedBytesPerSec, 2048);
+    expect(restored.torCircuits.single.relays.single.ip, '192.0.2.1');
+    expect(AppStateData.fromJson(const {}).torResult, isNull);
+  });
+
+  testWidgets('Tor scans on the first connection only and Rescan never connects', (
+    tester,
+  ) async {
+    if (!Platform.isWindows) return;
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = (await tester.runAsync(
+        () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+      ))!;
+      server.idleTimeout = null;
+      final connects = <Map<String, dynamic>>[];
+      var scans = 0;
+      var connected = false;
+      var method = '';
+      Map<String, dynamic> torResult(String name) => {
+        'method': name,
+        'speedBytesPerSec': 1048576,
+        'testedAt': DateTime.now().millisecondsSinceEpoch,
+        'circuits': null,
+      };
+      Map<String, dynamic> status() => {
+        'connected': connected,
+        'mode': 'local_proxy',
+        'platform': 'windows',
+        'httpPort': 2020,
+        'socksPort': 2020,
+        if (connected) 'activeChainId': 'managed-tor',
+        if (connected) 'torResult': torResult(method),
+      };
+      server.listen((req) async {
+        final res = req.response;
+        final body = await utf8.decoder.bind(req).join();
+        if (req.uri.path == '/api/events') {
+          res.headers.contentType = ContentType('text', 'event-stream');
+          res.bufferOutput = false;
+          res.write(': ok\n\n');
+          await res.flush();
+          return;
+        }
+        res.headers.contentType = ContentType.json;
+        Object reply = <String, dynamic>{};
+        switch (req.uri.path) {
+          case '/api/status':
+            reply = status();
+          case '/api/tor/scan':
+            scans++;
+            reply = torResult('webtunnel');
+          case '/api/connect':
+            final payload = jsonDecode(body) as Map<String, dynamic>;
+            connects.add(payload);
+            connected = true;
+            method = payload['torScanLimit'] == 0
+                ? payload['torMethod'] as String
+                : 'obfs4';
+            reply = status();
+          case '/api/disconnect':
+            connected = false;
+            reply = status();
+        }
+        res.write(jsonEncode(reply));
+        await res.close();
+      });
+      Future<void> settleUntil(bool Function() done) async {
+        for (var i = 0; i < 100 && !done(); i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(done(), isTrue);
+      }
+
+      await tester.binding.setSurfaceSize(const Size(420, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final storage = MemoryAppStorage(
+        const AppStateData(
+          selectedRouteMode: RouteMode.tor,
+          selectedMode: TunnelMode.localProxy,
+        ),
+      );
+      await tester.pumpWidget(
+        ChoriConnectApp(
+          clientOverride: CoreClient(
+            DaemonEndpoint(port: server.port, token: 'tok'),
+          ),
+          storageOverride: storage,
+        ),
+      );
+      bool shows(String text) => find.text(text).evaluate().isNotEmpty;
+      final power = find.byKey(const ValueKey('power_connect_button'));
+
+      await settleUntil(() => shows('Scan and Connect'));
+      await tester.tap(power);
+      await settleUntil(() => connected && shows('Disconnect'));
+      expect(connects.single['torScanLimit'], 10);
+
+      await tester.tap(power);
+      // The bottom tab is labelled Connect too, so look inside the button.
+      await settleUntil(
+        () => find
+            .descendant(of: power, matching: find.text('Connect'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.tap(power);
+      await settleUntil(() => connected && shows('Disconnect'));
+      expect(connects.last['torScanLimit'], 0);
+      expect(connects.last['torMethod'], 'obfs4');
+
+      final panel = tester.widget<ChainListPanel>(
+        find.byType(ChainListPanel, skipOffstage: false),
+      );
+      panel.onScanTor!();
+      ProxyChainItem? found;
+      await settleUntil(() {
+        found = tester
+            .widget<ChainListPanel>(
+              find.byType(ChainListPanel, skipOffstage: false),
+            )
+            .torResult;
+        return found?.torMethod == 'webtunnel';
+      });
+      expect(scans, 1);
+      expect(connects, hasLength(2));
+      expect(connected, isTrue);
+
+      // Picking the new result is what switches to it.
+      panel.onSelectChain(found!);
+      await settleUntil(() => connects.length == 3);
+      expect(connects.last['torScanLimit'], 0);
+      expect(connects.last['torMethod'], 'webtunnel');
+      expect((await storage.load()).torResult?.torMethod, 'webtunnel');
+      await tester.runAsync(() => server.close(force: true));
+    }, _PassthroughHttpOverrides());
+  });
 
   testWidgets(
     'ChoriConnectApp Connect triggers Full Scan when unscanned and chains CDN, Fragment, then Bridges before auto-connecting',
@@ -7635,7 +7914,7 @@ void main() {
 
       // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
       final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
-      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(4));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 5 : 4));
       final autoLabelText = tester.widget<Text>(
         find.descendant(of: autoRow, matching: find.text('Auto')),
       );

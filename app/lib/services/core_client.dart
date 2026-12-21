@@ -227,7 +227,40 @@ class CoreClient {
     await _request('POST', '/api/saved-retest/stop');
   }
 
+  Future<List<TorCircuit>> torCircuits() async {
+    return TorCircuit.parse(await _request('GET', '/api/tor/circuits'));
+  }
+
+  /// Finds the fastest way to reach Tor. Does not connect or disconnect.
+  Future<ProxyChainItem> scanTor({
+    required String mainConfigUri,
+    required int limit,
+    int speedTimeoutMs = 10000,
+  }) async {
+    return ProxyChainItem.torResult(
+      await _request(
+        'POST',
+        '/api/tor/scan',
+        timeout: _torTimeout(limit),
+        body: {
+          'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+          'torScanLimit': limit,
+          'torSpeedTimeoutMs': speedTimeoutMs,
+        },
+      ),
+    );
+  }
+
+  static Duration _torTimeout(int scanLimit) =>
+      Duration(seconds: 210 + 35 * scanLimit);
+
+  Future<void> stopTorScan() async {
+    await _request('POST', '/api/tor/stop');
+  }
+
   Future<EngineStatus> connect({
+    int torScanLimit = 0,
+    int torSpeedTimeoutMs = 10000,
     required ProxyChainItem chain,
     required TunnelMode mode,
     required String mainConfigUri,
@@ -241,9 +274,16 @@ class CoreClient {
       'POST',
       '/api/connect',
       // The first VPN connection also installs the driver.
-      timeout: const Duration(seconds: 90),
+      timeout: chain.isTor
+          ? _torTimeout(torScanLimit)
+          : const Duration(seconds: 90),
       body: {
         'chainId': chain.hop.id,
+        if (chain.isTor) ...{
+          'torMethod': chain.torMethod,
+          'torScanLimit': torScanLimit,
+          'torSpeedTimeoutMs': torSpeedTimeoutMs,
+        },
         'hop': chain.hop.toJson(),
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'mode': mode.wireValue,
@@ -362,6 +402,7 @@ class CoreClient {
     void Function(ProxyChainItem item)? onFragmentFound,
     void Function(List<ProxyChainItem> snapshot)? onFragmentSnapshot,
     void Function(DirectSpeedStatus status)? onDirectSpeed,
+    void Function(TorScanProgress progress)? onTorScan,
     void Function(ScanProgress progress)? onSavedProgress,
     void Function(ProxyChainItem item, bool alive)? onSavedItemTested,
     void Function(GeoDataStatus status)? onGeoDataStatus,
@@ -472,6 +513,10 @@ class CoreClient {
                               .map(ProxyChainItem.fromJson)
                               .toList(),
                         );
+                      }
+                    case 'tor_scan':
+                      if (payload is Map<String, dynamic>) {
+                        onTorScan?.call(TorScanProgress.fromJson(payload));
                       }
                     case 'direct_speed':
                       if (payload is Map<String, dynamic>) {

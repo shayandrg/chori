@@ -56,6 +56,14 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/fragment-scan/stop", s.auth(s.handleFragmentScanStop))
 	mux.HandleFunc("/api/fragment-scan/snapshot", s.auth(s.handleFragmentScanSnapshot))
 	mux.HandleFunc("/api/speedtest/start", s.auth(s.handleDirectSpeedStart))
+	mux.HandleFunc("GET /api/tor/circuits", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"circuits": s.Engine.TorCircuits(r.Context())})
+	}))
+	mux.HandleFunc("POST /api/tor/scan", s.auth(s.handleTorScan))
+	mux.HandleFunc("POST /api/tor/stop", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		s.Engine.StopTorScan()
+		writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
+	}))
 	mux.HandleFunc("/api/speedtest/stop", s.auth(s.handleDirectSpeedStop))
 	mux.HandleFunc("/api/saved-retest/start", s.auth(s.handleSavedRetestStart))
 	mux.HandleFunc("/api/saved-retest/stop", s.auth(s.handleSavedRetestStop))
@@ -280,7 +288,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	st, err := s.Engine.Connect(req)
+	st, err := s.Engine.ConnectContext(r.Context(), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error":  err.Error(),
@@ -289,6 +297,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleTorScan(w http.ResponseWriter, r *http.Request) {
+	var req model.ConnectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	result, err := s.Engine.ScanTor(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {

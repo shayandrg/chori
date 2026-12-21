@@ -15,6 +15,7 @@ import (
 	"github.com/choriconnect/chori-core/pkg/parser"
 	"github.com/choriconnect/chori-core/pkg/portproc"
 	"github.com/choriconnect/chori-core/pkg/sysproxy"
+	"github.com/choriconnect/chori-core/pkg/torclient"
 	"github.com/choriconnect/chori-core/pkg/tun"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
 	"github.com/xtls/xray-core/common"
@@ -31,6 +32,12 @@ import (
 // Engine coordinates config scanning, active Xray tunnel instances, system proxy, NDIS/TUN, and live stats.
 type Engine struct {
 	connectMu       sync.Mutex
+	tor             *torclient.Client
+	pendingTor      *torclient.Client
+	torScanMu       sync.Mutex
+	torCancel       context.CancelFunc
+	torDone         chan struct{}
+	torHop          model.ConfigNode
 	lastReqMu       sync.Mutex
 	lastReq         *model.ConnectRequest
 	preDisconnect   func()
@@ -306,10 +313,18 @@ func (e *Engine) Status() model.EngineStatus {
 
 // Connect starts or switches the Xray tunnel in Local Proxy, System Proxy, or System VPN (NDIS/TUN) mode.
 func (e *Engine) Connect(req model.ConnectRequest) (model.EngineStatus, error) {
-	st, err := e.connect(req)
+	return e.ConnectContext(context.Background(), req)
+}
+
+func (e *Engine) ConnectContext(ctx context.Context, req model.ConnectRequest) (model.EngineStatus, error) {
+	st, err := e.connect(ctx, req)
 	if err == nil && st.Connected {
 		e.lastReqMu.Lock()
 		r := req
+		if r.ChainID == torID && st.TorResult != nil {
+			// Reconnect over the method in use instead of scanning again.
+			r.TorScanLimit, r.TorMethod = 0, st.TorResult.Method
+		}
 		e.lastReq = &r
 		e.lastReqMu.Unlock()
 	}
@@ -333,10 +348,45 @@ func (e *Engine) ReconnectLast() (model.EngineStatus, error) {
 	return e.Connect(req)
 }
 
-func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
+func parseExit(uri string) (model.ConfigNode, error) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return model.ConfigNode{}, fmt.Errorf("no exit config: activate the app first")
+	}
+	node, reason, ok := parser.ParseURI(uri)
+	if !ok {
+		return model.ConfigNode{}, fmt.Errorf("invalid main config URI: %s", reason)
+	}
+	return node, nil
+}
+
+func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result model.EngineStatus, connectErr error) {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 
+	defer func() {
+		// Preserve the active client until Xray successfully swaps to the winner.
+		if next := e.pendingTor; next != nil {
+			e.pendingTor = nil
+			if connectErr == nil && result.Connected && result.ActiveChainID == torID {
+				if next != e.tor {
+					e.stopTor()
+					e.tor = next
+					go e.watchTor(next)
+				}
+			} else if next != e.tor {
+				next.Stop()
+			}
+		}
+		if !result.Connected || result.ActiveChainID != torID {
+			e.stopTor()
+		} else if connectErr == nil && req.ChainID == torID {
+			e.torHop = req.Hop
+		}
+	}()
+	if req.ChainID == torID && (runtime.GOOS != "windows" || req.Direct) {
+		return e.Status(), fmt.Errorf("Tor requires a Windows chained connection")
+	}
 	if req.Mode != model.ModeSystemProxy && req.Mode != model.ModeLocalProxy && req.Mode != model.ModeTun {
 		req.Mode = model.ModeLocalProxy
 	}
@@ -357,15 +407,15 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 
 	var mainNode model.ConfigNode
 	if !req.Direct {
-		mainURI := strings.TrimSpace(req.MainConfigURI)
-		if mainURI == "" {
-			return e.Status(), fmt.Errorf("no exit config: activate the app first")
+		var err error
+		if mainNode, err = parseExit(req.MainConfigURI); err != nil {
+			return e.Status(), err
 		}
-		var reason string
-		var ok bool
-		mainNode, reason, ok = parser.ParseURI(mainURI)
-		if !ok {
-			return e.Status(), fmt.Errorf("invalid main config URI: %s", reason)
+	}
+
+	if req.ChainID == torID {
+		if err := e.prepareTor(ctx, &req); err != nil {
+			return e.Status(), err
 		}
 	}
 
@@ -606,6 +656,7 @@ func (e *Engine) connect(req model.ConnectRequest) (model.EngineStatus, error) {
 		ConnectedAtMs:    time.Now().UnixMilli(),
 		Mode:             req.Mode,
 		ActiveChainID:    req.ChainID,
+		TorResult:        req.TorResult,
 		ActiveLabel:      activeLabel,
 		ActiveHopAddr:    fmt.Sprintf("%s:%d", req.Hop.Address, req.Hop.Port),
 		SocksPort:        proxyPort,
@@ -843,6 +894,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 	}
 	e.status.Connected = true
 	e.status.ActiveChainID = req.ChainID
+	e.status.TorResult = req.TorResult
 	e.status.ActiveLabel = activeLabel
 	e.status.ActiveHopAddr = fmt.Sprintf("%s:%d", req.Hop.Address, req.Hop.Port)
 	e.status.DNSThroughProxy = true
@@ -1177,6 +1229,7 @@ func (e *Engine) Disconnect() model.EngineStatus {
 }
 
 func (e *Engine) disconnect() model.EngineStatus {
+	e.StopTorScan()
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	e.mu.Lock()
@@ -1186,6 +1239,7 @@ func (e *Engine) disconnect() model.EngineStatus {
 		port = e.lastProxyPort
 	}
 	e.disconnectLocked(true)
+	e.stopTor()
 	e.clearSystemProxyForPortLocked(port)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
@@ -1523,6 +1577,7 @@ func (e *Engine) Shutdown(proxyPort int) {
 	e.scanner.Stop()
 	e.cdnScanner.Stop()
 	e.fragmentScanner.Stop()
+	e.StopTorScan()
 	e.directSpeed.Stop()
 	e.savedRetester.Stop()
 	if e.geoCancel != nil {
@@ -1546,6 +1601,7 @@ func (e *Engine) Shutdown(proxyPort int) {
 		}
 	}
 	e.disconnectLocked(true)
+	e.stopTor()
 	e.clearSystemProxyForPortLocked(proxyPort)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
