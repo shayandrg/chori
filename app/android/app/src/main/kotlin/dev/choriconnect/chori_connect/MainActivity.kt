@@ -230,7 +230,17 @@ object MobileBridge {
         Class.forName("mobile.Mobile")
     }
 
+    /** The core cannot rely on seeing variables set with [Os.setenv]. */
+    fun setPaths(ctx: android.content.Context) {
+        mobileClass.getMethod("setPaths", String::class.java, String::class.java).invoke(
+            null,
+            File(ctx.filesDir, "chori-connect").absolutePath,
+            ctx.applicationInfo.nativeLibraryDir
+        )
+    }
+
     fun startDaemon(ctx: android.content.Context): String {
+        setPaths(ctx)
         val m = mobileClass.getMethod("startDaemon")
         return m.invoke(null) as String
     }
@@ -238,6 +248,10 @@ object MobileBridge {
     fun connectWithRequestJson(reqJson: String): String {
         val m = mobileClass.getMethod("connectWithRequestJSON", String::class.java)
         return m.invoke(null, reqJson) as String
+    }
+
+    fun cancelConnect() {
+        mobileClass.getMethod("cancelConnect").invoke(null)
     }
 
     fun disconnect() {

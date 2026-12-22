@@ -31,6 +31,8 @@ android {
     // Compressed native libraries make the download much smaller.
     packaging {
         jniLibs.useLegacyPackaging = true
+        // Programs, not libraries: ship them exactly as they are.
+        jniLibs.keepDebugSymbols += listOf("**/libaether.so", "**/libpsiphon.so")
     }
 
     signingConfigs {

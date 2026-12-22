@@ -84,6 +84,12 @@ jobs:
           $files = Get-ChildItem app\build\windows\x64\runner\Release -Recurse -Include *.exe, *.dll | ForEach-Object FullName
           scripts\sign.ps1 @files
           ./scripts/prepare_tor_windows.ps1 -Destination app/build/windows/x64/runner/Release/tor
+          Push-Location core
+          go run ./cmd/fetch-aether windows ../app/build/windows/x64/runner/Release
+          if ($LASTEXITCODE -ne 0) { throw "Fetching the WARP runtime failed" }
+          go run ./cmd/build-psiphon windows ../app/build/windows/x64/runner/Release
+          if ($LASTEXITCODE -ne 0) { throw "Building Psiphon failed" }
+          Pop-Location
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --version 6.7.1 -y --no-progress }
           & $iscc "/DAppVersion=$env:VERSION" /DSign "/Ssign=pwsh -NoProfile -File `$q$PWD\scripts\sign.ps1`$q `$f" scripts\installer.iss
@@ -166,11 +172,6 @@ jobs:
           bash scripts/package_linux.sh "$VERSION"
       - name: Smoke test
         run: |
-          chmod +x "dist/chori-linux-$VERSION.AppImage"
-          code=0
-          timeout 15 xvfb-run -a "dist/chori-linux-$VERSION.AppImage" --appimage-extract-and-run || code=$?
-          test "$code" = 124
-
           sudo apt-get install -y "./dist/chori-linux-$VERSION.deb"
           dpkg -s chori
           desktop-file-validate /usr/share/applications/dev.choriconnect.chori_connect.desktop
@@ -270,9 +271,8 @@ jobs:
           entry() { jq -n --arg n "$1" --arg h "$(sha256sum "$1" | cut -d' ' -f1)" '{name: $n, sha256: $h}'; }
           jq -n --arg v "$VERSION" \
             --argjson windows "$(entry "chori-windows-$VERSION.exe")" \
-            --argjson linux "$(entry "chori-linux-$VERSION.AppImage")" \
             --argjson android "$(entry "chori-android-$VERSION.apk")" \
-            '{version: $v, files: {windows: $windows, linux: $linux, android: $android}}' > latest.json
+            '{version: $v, files: {windows: $windows, android: $android}}' > latest.json
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*

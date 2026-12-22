@@ -227,6 +227,26 @@ class CoreClient {
     await _request('POST', '/api/saved-retest/stop');
   }
 
+  Future<ExportResult> exportRoute({
+    required ProxyChainItem item,
+    required String mainConfigUri,
+    required bool direct,
+    String dnsServer = '1.1.1.1',
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/export',
+      body: {
+        'label': item.label,
+        'hop': item.hop.toJson(),
+        'mainConfigUri': direct ? '' : ActiveConfigs.resolve(mainConfigUri),
+        'direct': direct,
+        'dnsServer': dnsServer,
+      },
+    );
+    return ExportResult.fromJson(json);
+  }
+
   Future<List<TorCircuit>> torCircuits() async {
     return TorCircuit.parse(await _request('GET', '/api/tor/circuits'));
   }
@@ -258,6 +278,45 @@ class CoreClient {
     await _request('POST', '/api/tor/stop');
   }
 
+  /// Tests every WARP variant. Results also arrive one by one over
+  /// `onWarpTest`.
+  Future<Map<String, WarpResult>> testWarp({
+    required String mainConfigUri,
+    int speedTimeoutMs = 10000,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/warp/test',
+      // HTTP/2 and HTTP/3 run one after the other, then each is measured.
+      timeout: const Duration(minutes: 4),
+      body: {
+        'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+        'speedTimeoutMs': speedTimeoutMs,
+      },
+    );
+    return WarpResult.parse(json['results']);
+  }
+
+  Future<PsiphonTest> testPsiphon({
+    required String mainConfigUri,
+    int speedTimeoutMs = 10000,
+  }) async => PsiphonTest.parse(
+    await _request(
+      'POST',
+      '/api/psiphon/test',
+      timeout: const Duration(seconds: 150),
+      body: {
+        'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+        'speedTimeoutMs': speedTimeoutMs,
+      },
+    ),
+  );
+
+  /// Ends a WARP or Psiphon start or test. A connected route stays up.
+  Future<void> cancelStart() async {
+    await _request('POST', '/api/connect/cancel');
+  }
+
   Future<EngineStatus> connect({
     int torScanLimit = 0,
     int torSpeedTimeoutMs = 10000,
@@ -276,7 +335,8 @@ class CoreClient {
       // The first VPN connection also installs the driver.
       timeout: chain.isTor
           ? _torTimeout(torScanLimit)
-          : const Duration(seconds: 90),
+          // WARP needs up to 100 s to find a transport, Psiphon 130 s for a server.
+          : Duration(seconds: chain.hasHelper ? 150 : 90),
       body: {
         'chainId': chain.hop.id,
         if (chain.isTor) ...{
@@ -284,6 +344,7 @@ class CoreClient {
           'torScanLimit': torScanLimit,
           'torSpeedTimeoutMs': torSpeedTimeoutMs,
         },
+        if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
         'hop': chain.hop.toJson(),
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'mode': mode.wireValue,
@@ -403,6 +464,9 @@ class CoreClient {
     void Function(List<ProxyChainItem> snapshot)? onFragmentSnapshot,
     void Function(DirectSpeedStatus status)? onDirectSpeed,
     void Function(TorScanProgress progress)? onTorScan,
+    void Function(String stage)? onConnectStage,
+    void Function(Map<String, WarpResult> results, Set<String> testing)?
+    onWarpTest,
     void Function(ScanProgress progress)? onSavedProgress,
     void Function(ProxyChainItem item, bool alive)? onSavedItemTested,
     void Function(GeoDataStatus status)? onGeoDataStatus,
@@ -517,6 +581,17 @@ class CoreClient {
                     case 'tor_scan':
                       if (payload is Map<String, dynamic>) {
                         onTorScan?.call(TorScanProgress.fromJson(payload));
+                      }
+                    case 'connect_stage':
+                      if (payload is Map<String, dynamic>) {
+                        onConnectStage?.call(payload['stage'] as String? ?? '');
+                      }
+                    case 'warp_test':
+                      if (payload is Map<String, dynamic>) {
+                        onWarpTest?.call(WarpResult.parse(payload['results']), {
+                          for (final v in payload['testing'] as List? ?? const [])
+                            v as String,
+                        });
                       }
                     case 'direct_speed':
                       if (payload is Map<String, dynamic>) {

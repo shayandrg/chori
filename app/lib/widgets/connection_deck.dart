@@ -41,6 +41,8 @@ class ConnectionDeck extends StatelessWidget {
     this.cdnScannedAt = 0,
     this.fragmentScannedAt = 0,
     this.bridgeScannedAt = 0,
+    this.warpTests = const WarpTests(),
+    this.selectedWarpVariant = '',
     this.mainConfigUri = kDefaultMainConfigUri,
     this.proxyPort = 2020,
     this.allowLan = true,
@@ -54,6 +56,8 @@ class ConnectionDeck extends StatelessWidget {
     required this.onToggleConnect,
     this.torProgress,
     this.onStopTor,
+    this.connectStage,
+    this.onCancelStart,
     this.onFindAndKillPort,
     this.onKillPortAsAdmin,
     this.onSelectChain,
@@ -92,6 +96,8 @@ class ConnectionDeck extends StatelessWidget {
   final int cdnScannedAt;
   final int fragmentScannedAt;
   final int bridgeScannedAt;
+  final WarpTests warpTests;
+  final String selectedWarpVariant;
   final String mainConfigUri;
   final int proxyPort;
   final bool allowLan;
@@ -105,6 +111,10 @@ class ConnectionDeck extends StatelessWidget {
   final VoidCallback onToggleConnect;
   final TorScanProgress? torProgress;
   final VoidCallback? onStopTor;
+
+  /// What a WARP or Psiphon start is doing, or null when none is running.
+  final String? connectStage;
+  final VoidCallback? onCancelStart;
   final ValueChanged<int>? onFindAndKillPort;
   final ValueChanged<int>? onKillPortAsAdmin;
   final ValueChanged<ProxyChainItem>? onSelectChain;
@@ -186,6 +196,7 @@ class ConnectionDeck extends StatelessWidget {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
     final bool isConnected = status.connected;
+    final bool startingHelper = busyConnecting && connectStage != null;
     final bool killSwitchLocked = !isConnected && status.killSwitchLocked;
     final bool isScanningAny =
         !isConnected &&
@@ -197,7 +208,9 @@ class ConnectionDeck extends StatelessWidget {
     final effectiveChains = _mergeSavedAndScanned(
       chains,
       savedChains,
-      selectedChain?.isTor == true ? null : selectedChain,
+      selectedChain?.isTor == true || selectedChain?.hasHelper == true
+          ? null
+          : selectedChain,
     );
     final effectiveCdns = _mergeSavedAndScanned(
       cdnItems,
@@ -269,6 +282,19 @@ class ConnectionDeck extends StatelessWidget {
           style: subStyle,
         ),
       );
+    } else if (startingHelper) {
+      subline = Semantics(
+        liveRegion: true,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            connectStage!.isEmpty
+                ? 'Starting ${selectedRouteMode.label}'
+                : connectStage!,
+            style: subStyle,
+          ),
+        ),
+      );
     } else if (isConnected && !busyConnecting) {
       subline = _ConnectedClock(
         connectedAtMs: status.connectedAtMs,
@@ -307,7 +333,9 @@ class ConnectionDeck extends StatelessWidget {
       );
     } else {
       subline = Text(
-        selectedRouteMode == RouteMode.tor ? 'Ready to start Tor' : readyCount == 0
+        selectedRouteMode.isManaged
+            ? 'Ready to start ${selectedRouteMode.label}'
+            : readyCount == 0
             ? 'No routes yet'
             : (readyCount == 1 ? '1 route ready' : '$readyCount routes ready'),
         style: subStyle,
@@ -364,6 +392,8 @@ class ConnectionDeck extends StatelessWidget {
       cdnScannedAt: cdnScannedAt,
       fragmentScannedAt: fragmentScannedAt,
       bridgeScannedAt: bridgeScannedAt,
+      warpTests: warpTests,
+      selectedWarpVariant: selectedWarpVariant,
       onSelected: onRouteModeChanged,
       onSelectCdn: onSelectCdn,
       onSelectFragment: onSelectFragment,
@@ -716,14 +746,27 @@ class ConnectionDeck extends StatelessWidget {
                                 const SizedBox(height: 8),
                               ],
                               _MainActionButton(
-                                busy: busyConnecting && onStopTor == null,
-                                connected: isConnected && onStopTor == null,
-                                scanning: isScanningAny || onStopTor != null,
+                                busy: busyConnecting &&
+                                    onStopTor == null &&
+                                    !startingHelper,
+                                connected: isConnected &&
+                                    onStopTor == null &&
+                                    !startingHelper,
+                                scanning: isScanningAny ||
+                                    onStopTor != null ||
+                                    startingHelper,
+                                cancelSemantics: startingHelper
+                                    ? 'Cancel ${selectedRouteMode.label}'
+                                    : 'Stop Full Scan',
                                 scanAndConnect: activeTarget == null ||
                                     (activeTarget.isTor &&
                                         activeTarget.torMethod.isEmpty),
                                 onPressed: onStopTor ??
-                                    (busyConnecting ? null : onToggleConnect),
+                                    (startingHelper
+                                        ? onCancelStart
+                                        : busyConnecting
+                                        ? null
+                                        : onToggleConnect),
                               ),
                             ],
                           ),
@@ -806,6 +849,7 @@ class _MainActionButton extends StatelessWidget {
     required this.connected,
     required this.scanning,
     this.scanAndConnect = false,
+    this.cancelSemantics = 'Stop Full Scan',
     required this.onPressed,
   });
 
@@ -813,6 +857,7 @@ class _MainActionButton extends StatelessWidget {
   final bool connected;
   final bool scanning;
   final bool scanAndConnect;
+  final String cancelSemantics;
   final VoidCallback? onPressed;
 
   @override
@@ -829,7 +874,7 @@ class _MainActionButton extends StatelessWidget {
     final String semantics = connected
         ? 'Turn Off Tunnel'
         : (scanning
-              ? 'Stop Full Scan'
+              ? cancelSemantics
               : (scanAndConnect ? 'Scan and Connect' : 'Turn On Tunnel'));
 
     final Color bg = primary ? p.accent : glassFillColor(context);
@@ -902,6 +947,8 @@ class _RouteModePicker extends StatelessWidget {
     this.cdnScannedAt = 0,
     this.fragmentScannedAt = 0,
     this.bridgeScannedAt = 0,
+    this.warpTests = const WarpTests(),
+    this.selectedWarpVariant = '',
     required this.onSelected,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -925,6 +972,8 @@ class _RouteModePicker extends StatelessWidget {
   final int cdnScannedAt;
   final int fragmentScannedAt;
   final int bridgeScannedAt;
+  final WarpTests warpTests;
+  final String selectedWarpVariant;
   final ValueChanged<RouteMode>? onSelected;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -957,6 +1006,8 @@ class _RouteModePicker extends StatelessWidget {
         cdnScannedAt: cdnScannedAt,
         fragmentScannedAt: fragmentScannedAt,
         bridgeScannedAt: bridgeScannedAt,
+        warpTests: warpTests,
+        selectedWarpVariant: selectedWarpVariant,
         onSelectMode: onSelected,
         onSelectCdn: onSelectCdn,
         onSelectFragment: onSelectFragment,
@@ -1029,6 +1080,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
     this.cdnScannedAt = 0,
     this.fragmentScannedAt = 0,
     this.bridgeScannedAt = 0,
+    this.warpTests = const WarpTests(),
+    this.selectedWarpVariant = '',
     required this.onSelectMode,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -1051,6 +1104,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
   final int cdnScannedAt;
   final int fragmentScannedAt;
   final int bridgeScannedAt;
+  final WarpTests warpTests;
+  final String selectedWarpVariant;
   final ValueChanged<RouteMode>? onSelectMode;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1093,6 +1148,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
         cdnScannedAt: cdnScannedAt,
         fragmentScannedAt: fragmentScannedAt,
         bridgeScannedAt: bridgeScannedAt,
+        warpTests: warpTests,
+        selectedWarpVariant: selectedWarpVariant,
         onSelectMode: onSelectMode,
         onSelectCdn: onSelectCdn,
         onSelectFragment: onSelectFragment,
@@ -1120,6 +1177,8 @@ class _RouteMenuOverlay extends StatefulWidget {
     this.cdnScannedAt = 0,
     this.fragmentScannedAt = 0,
     this.bridgeScannedAt = 0,
+    this.warpTests = const WarpTests(),
+    this.selectedWarpVariant = '',
     required this.onSelectMode,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -1142,6 +1201,8 @@ class _RouteMenuOverlay extends StatefulWidget {
   final int cdnScannedAt;
   final int fragmentScannedAt;
   final int bridgeScannedAt;
+  final WarpTests warpTests;
+  final String selectedWarpVariant;
   final ValueChanged<RouteMode>? onSelectMode;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1184,7 +1245,8 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   int _countFor(RouteMode mode) => switch (mode) {
-    RouteMode.tor => 0,
+    RouteMode.warp => widget.warpTests.working.length,
+    RouteMode.psiphon || RouteMode.tor => 0,
     RouteMode.auto =>
       widget.effectiveCdns.length +
           widget.effectiveFragments.length +
@@ -1195,21 +1257,30 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   };
 
   List<ProxyChainItem> _itemsFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto || RouteMode.tor => const [],
+    RouteMode.auto ||
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.tor => const [],
     RouteMode.cdn => widget.effectiveCdns,
     RouteMode.fragment => widget.effectiveFragments,
     RouteMode.bridge => widget.effectiveChains,
   };
 
   Set<String> _savedIdsFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto || RouteMode.tor => const {},
+    RouteMode.auto ||
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.tor => const {},
     RouteMode.cdn => widget.savedCdnIds,
     RouteMode.fragment => widget.savedFragmentIds,
     RouteMode.bridge => widget.savedBridgeIds,
   };
 
   int _scannedAtFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto || RouteMode.tor => 0,
+    RouteMode.auto ||
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.tor => 0,
     RouteMode.cdn => widget.cdnScannedAt,
     RouteMode.fragment => widget.fragmentScannedAt,
     RouteMode.bridge => widget.bridgeScannedAt,
@@ -1219,7 +1290,10 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     if (_selectedRouteMode != mode) return null;
     final items = _itemsFor(mode);
     final explicit = switch (mode) {
-      RouteMode.auto || RouteMode.tor => null,
+      RouteMode.auto ||
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.tor => null,
       RouteMode.cdn => widget.selectedCdnId,
       RouteMode.fragment => widget.selectedFragmentId,
       RouteMode.bridge => widget.selectedChainId,
@@ -1230,8 +1304,11 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     return items.isNotEmpty ? items.first.hop.id : null;
   }
 
+  static bool _hasSubmenu(RouteMode mode) =>
+      mode == RouteMode.warp || (mode != RouteMode.auto && !mode.isManaged);
+
   void _onModeRowTap(RouteMode mode) {
-    if (mode == RouteMode.auto || mode == RouteMode.tor) {
+    if (!_hasSubmenu(mode)) {
       Navigator.of(context).pop();
       widget.onSelectMode?.call(mode);
       return;
@@ -1255,8 +1332,10 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   String _pluralHeaderLabel(RouteMode mode) => switch (mode) {
-    RouteMode.tor => 'Tor',
-    RouteMode.auto => 'Auto',
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.tor ||
+    RouteMode.auto => mode.label,
     RouteMode.cdn => 'CDNs',
     RouteMode.fragment => 'Fragments',
     RouteMode.bridge => 'Bridges',
@@ -1269,9 +1348,10 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         widget.onSelectCdn?.call(item);
       case RouteMode.fragment:
         widget.onSelectFragment?.call(item);
-      case RouteMode.bridge:
+      case RouteMode.bridge || RouteMode.warp:
         widget.onSelectChain?.call(item);
       case RouteMode.auto:
+      case RouteMode.psiphon:
       case RouteMode.tor:
         break;
     }
@@ -1420,13 +1500,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         mode == RouteMode.auto &&
         widget.autoPickedLabel != null &&
         widget.autoPickedLabel!.isNotEmpty;
-    final IconData icon = switch (mode) {
-      RouteMode.tor => Icons.hub_outlined,
-      RouteMode.auto => Icons.speed_rounded,
-      RouteMode.cdn => Icons.cloud_outlined,
-      RouteMode.fragment => Icons.call_split_rounded,
-      RouteMode.bridge => Icons.link_rounded,
-    };
+    final IconData icon = _routeModeIcon(mode);
 
     return GlassMenuRow(
       key: ValueKey('route_mode_option_${mode.name}'),
@@ -1455,26 +1529,70 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
               ],
             )
           : null,
-      trailing: mode == RouteMode.auto || mode == RouteMode.tor
+      trailing: !_hasSubmenu(mode)
           ? null
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const SizedBox(width: 8),
-                Text(
-                  '$count',
-                  style: choriMono(textTheme.bodySmall)?.copyWith(color: ink2),
-                ),
+                // WARP can be used before anything was scanned.
+                if (count > 0 || mode != RouteMode.warp)
+                  Text(
+                    '$count',
+                    style: choriMono(textTheme.bodySmall)
+                        .copyWith(color: ink2),
+                  ),
                 const SizedBox(width: 6),
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: count > 0 ? ink2 : ink2.withValues(alpha: 0.4),
+                  color: count > 0 || mode == RouteMode.warp
+                      ? ink2
+                      : ink2.withValues(alpha: 0.4),
                 ),
               ],
             ),
       onTap: () => _onModeRowTap(mode),
     );
+  }
+
+  /// Automatic, then every way to run WARP with the fastest on top.
+  List<Widget> _buildWarpRows() {
+    final results = widget.warpTests.results;
+    final variants = warpVariantNames.keys.toList();
+    mergeSort(
+      variants,
+      compare: (a, b) => (results[b]?.speedBytesPerSec ?? 0).compareTo(
+        results[a]?.speedBytesPerSec ?? 0,
+      ),
+    );
+    return [
+      for (final variant in ['', ...variants]) ...[
+        if (variant.isNotEmpty) const SizedBox(height: 2),
+        GlassMenuRow(
+          key: ValueKey(
+            'route_submenu_warp_${variant.isEmpty ? 'auto' : variant}',
+          ),
+          label: warpVariantNames[variant] ?? 'Automatic',
+          subtitle: switch (results[variant]) {
+            _ when variant.isEmpty => null,
+            WarpResult(speedBytesPerSec: final speed) when speed > 0 =>
+              formatBandwidth(speed),
+            null || WarpResult(skipped: true) => 'Not tested',
+            _ => '—',
+          },
+          subtitleMono: (results[variant]?.speedBytesPerSec ?? 0) > 0,
+          icon: _routeModeIcon(RouteMode.warp),
+          selected: _selectedRouteMode == RouteMode.warp &&
+              variant == widget.selectedWarpVariant,
+          showCheck: false,
+          onTap: () => _selectSubmenuItem(
+            RouteMode.warp,
+            ProxyChainItem.warpRoute(variant),
+          ),
+        ),
+      ],
+    ];
   }
 
   Widget _buildSubmenuPage(
@@ -1530,6 +1648,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
       );
     }
 
+    if (mode == RouteMode.warp) rows.addAll(_buildWarpRows());
     if (saved.isNotEmpty) {
       rows.add(
         const RouteSectionLabel(
@@ -2194,6 +2313,8 @@ class _SchemaRoutePath extends StatelessWidget {
   List<ProxyChainItem> get _dropdownItems => switch (selectedRouteMode) {
     RouteMode.cdn => effectiveCdns,
     RouteMode.fragment => effectiveFragments,
+    RouteMode.warp => const [ProxyChainItem.warp],
+    RouteMode.psiphon => const [ProxyChainItem.psiphon],
     RouteMode.tor => const [ProxyChainItem.tor],
     RouteMode.bridge => effectiveChains,
     RouteMode.auto => [
@@ -2223,6 +2344,8 @@ class _SchemaRoutePath extends StatelessWidget {
     final String emptyLabel = switch (selectedRouteMode) {
       RouteMode.cdn => 'No CDN',
       RouteMode.fragment => 'No Fragment',
+      RouteMode.warp => 'WARP',
+      RouteMode.psiphon => 'Psiphon',
       RouteMode.tor => 'Tor',
       RouteMode.bridge => 'No Bridge',
       RouteMode.auto => 'No Bridge',
@@ -2290,7 +2413,9 @@ class _SchemaRoutePath extends StatelessWidget {
             // 2. Network bridge or CDN address (locked with tooltip on Auto; dropdown otherwise)
             Expanded(
               child: () {
-                final bool isAutoLocked = selectedRouteMode == RouteMode.auto || selectedRouteMode == RouteMode.tor;
+                final bool isAutoLocked =
+                    selectedRouteMode == RouteMode.auto ||
+                    selectedRouteMode.isManaged;
                 final Widget iconBox = _SchemaIconBox(
                   size: boxSize,
                   iconSize: iconSize,
@@ -2308,6 +2433,13 @@ class _SchemaRoutePath extends StatelessWidget {
                                 size: iconSize,
                                 color: !hasItems ? p.mutedInk : nodeIconColor,
                               )
+                            : selectedRouteMode.isManaged
+                            ? Icon(
+                                _routeModeIcon(selectedRouteMode),
+                                key: const ValueKey('managed_route_icon'),
+                                size: iconSize,
+                                color: !hasItems ? p.mutedInk : nodeIconColor,
+                              )
                             : _BridgeRoadIcon(
                                 key: const ValueKey('bridge_road_icon'),
                                 size: iconSize + 2,
@@ -2318,8 +2450,8 @@ class _SchemaRoutePath extends StatelessWidget {
                 if (isAutoLocked) {
                   return Tooltip(
                     key: const ValueKey('auto_route_locked_tooltip'),
-                    message: selectedRouteMode == RouteMode.tor
-                        ? 'Tor connects to the selected exit server'
+                    message: selectedRouteMode.isManaged
+                        ? '${selectedRouteMode.label} connects to the selected exit server'
                         : 'Switch Route from Auto to pick one yourself',
                     waitDuration: const Duration(milliseconds: 250),
                     child: Column(
@@ -2567,6 +2699,16 @@ class _SchemaRoutePath extends StatelessWidget {
     );
   }
 }
+
+IconData _routeModeIcon(RouteMode mode) => switch (mode) {
+  RouteMode.warp => Icons.private_connectivity_rounded,
+  RouteMode.psiphon => Icons.alt_route_rounded,
+  RouteMode.tor => Icons.hub_outlined,
+  RouteMode.auto => Icons.speed_rounded,
+  RouteMode.cdn => Icons.cloud_outlined,
+  RouteMode.fragment => Icons.call_split_rounded,
+  RouteMode.bridge => Icons.link_rounded,
+};
 
 class _SchemaIconBox extends StatelessWidget {
   const _SchemaIconBox({

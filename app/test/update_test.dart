@@ -51,13 +51,14 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  UpdateService service(String version) => UpdateService(
-    proxyPort: () => null,
-    version: version,
-    releasesUrl: 'http://127.0.0.1:${server.port}',
-    dir: dir,
-    platform: 'windows',
-  );
+  UpdateService service(String version, {String platform = 'windows'}) =>
+      UpdateService(
+        proxyPort: () => null,
+        version: version,
+        releasesUrl: 'http://127.0.0.1:${server.port}',
+        dir: dir,
+        platform: platform,
+      );
 
   test('compares versions by number', () {
     expect(UpdateService.isNewer('1.10.0', '1.9.9'), isTrue);
@@ -88,12 +89,15 @@ void main() {
     expect(await Directory('${dir.path}/updates').list().isEmpty, isTrue);
   });
 
-  test('does nothing on the latest version or a local build', () async {
+  test('does nothing on the latest version, local build, or linux', () async {
     for (final v in ['1.10.0', '']) {
       final s = service(v);
       await s.check();
       expect(s.ready.value, isFalse);
     }
+    final linux = service('1.9.0', platform: 'linux');
+    await linux.check();
+    expect(linux.ready.value, isFalse);
     expect(ranges, isEmpty);
   });
 

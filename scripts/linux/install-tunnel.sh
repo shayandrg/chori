@@ -17,6 +17,12 @@ case "${1:-}" in
     install -d -m 0755 "/usr/local/lib/$name"
     install -o root -g root -m 0755 "$src" "$core.new"
     mv -f "$core.new" "$core"
+    # WARP and Psiphon in VPN mode run from the service, so their programs go along.
+    for helper in aether/aether psiphon/psiphon-tunnel-core; do
+      install -d -m 0755 "/usr/local/lib/$name/$(dirname "$helper")"
+      install -o root -g root -m 0755 "$(dirname "$src")/$helper" "/usr/local/lib/$name/$helper.new"
+      mv -f "/usr/local/lib/$name/$helper.new" "/usr/local/lib/$name/$helper"
+    done
     ;;
   *) echo "Usage: sudo $0 --dev|--standalone" >&2; exit 2 ;;
 esac

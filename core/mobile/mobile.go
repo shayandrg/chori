@@ -5,6 +5,7 @@ package mobile
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -138,6 +139,23 @@ func ConnectWithRequestJSON(reqJSON string) (string, error) {
 	st, err := e.Connect(req)
 	b, _ := json.Marshal(st)
 	return string(b), err
+}
+
+// SetPaths tells the core where the app may write and where Android unpacked
+// the bundled programs. Call it before StartDaemon.
+func SetPaths(dataDir, nativeDir string) {
+	_ = os.Setenv("CHORI_DATA_DIR", dataDir)
+	_ = os.Setenv("CHORI_NATIVE_DIR", nativeDir)
+}
+
+// CancelConnect ends a slow connection attempt without waiting for it.
+func CancelConnect() {
+	mu.Lock()
+	e := eng
+	mu.Unlock()
+	if e != nil {
+		e.CancelStart()
+	}
 }
 
 // Disconnect stops any active Xray tunnel.

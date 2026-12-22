@@ -204,6 +204,7 @@ class DaemonLauncher {
   }) async {
     final reqJson = jsonEncode({
       'chainId': chain.hop.id,
+      if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
       'hop': chain.hop.toJson(),
       'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
       'mode': mode.wireValue,

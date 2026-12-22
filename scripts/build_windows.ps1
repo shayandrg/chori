@@ -60,6 +60,12 @@ if (-not $SwapOnly) {
     } else {
         Write-Warning "Tor runtime unavailable. See scripts/TOR.md for setup."
     }
+    Push-Location $CoreDir
+    go run ./cmd/fetch-aether windows $OutDir
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Fetching the WARP runtime failed" }
+    go run ./cmd/build-psiphon windows $OutDir
+    if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Building Psiphon failed" }
+    Pop-Location
 }
 
 $BinDir = Join-Path $Root "bin"

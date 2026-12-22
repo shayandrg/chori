@@ -64,6 +64,15 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 		s.Engine.StopTorScan()
 		writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
 	}))
+	mux.HandleFunc("POST /api/warp/test", s.auth(handleRouteTest(func(ctx context.Context, req model.RouteTestRequest) (map[string]any, error) {
+		results, err := eng.TestWarp(ctx, req)
+		return map[string]any{"results": results}, err
+	})))
+	mux.HandleFunc("POST /api/psiphon/test", s.auth(handleRouteTest(eng.TestPsiphon)))
+	mux.HandleFunc("POST /api/connect/cancel", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		s.Engine.CancelStart()
+		writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
+	}))
 	mux.HandleFunc("/api/speedtest/stop", s.auth(s.handleDirectSpeedStop))
 	mux.HandleFunc("/api/saved-retest/start", s.auth(s.handleSavedRetestStart))
 	mux.HandleFunc("/api/saved-retest/stop", s.auth(s.handleSavedRetestStop))
@@ -85,6 +94,7 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/geodata/update", s.auth(s.handleGeoDataUpdate))
 	mux.HandleFunc("/api/processes", s.auth(s.handleProcesses))
 	mux.HandleFunc("/api/routing/validate", s.auth(s.handleRoutingValidate))
+	mux.HandleFunc("/api/export", s.auth(s.handleExport))
 	mux.HandleFunc("/api/events", s.auth(s.handleEvents))
 	mux.HandleFunc("/api/logs", s.auth(s.handleLogs))
 
@@ -311,6 +321,22 @@ func (s *Server) handleTorScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func handleRouteTest[T any](test func(context.Context, model.RouteTestRequest) (T, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req model.RouteTestRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		result, err := test(r.Context(), req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}
 }
 
 func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {

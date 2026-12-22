@@ -215,6 +215,9 @@ class AppStateData {
     this.cdnScannedAt = 0,
     this.bridgeScannedAt = 0,
     this.torResult,
+    this.warpTests = const WarpTests(),
+    this.warpVariant = '',
+    this.psiphonTest = const PsiphonTest(),
   });
 
   final AppSettingsData settings;
@@ -240,6 +243,11 @@ class AppStateData {
   final int cdnScannedAt;
   final int bridgeScannedAt;
   final ProxyChainItem? torResult;
+  final WarpTests warpTests;
+
+  /// The WARP variant Connect uses. Empty lets the core pick.
+  final String warpVariant;
+  final PsiphonTest psiphonTest;
 
   AppStateData copyWith({
     AppSettingsData? settings,
@@ -290,6 +298,9 @@ class AppStateData {
       cdnScannedAt: cdnScannedAt ?? this.cdnScannedAt,
       bridgeScannedAt: bridgeScannedAt ?? this.bridgeScannedAt,
       torResult: torResult,
+      warpTests: warpTests,
+      warpVariant: warpVariant,
+      psiphonTest: psiphonTest,
     );
   }
 
@@ -340,6 +351,11 @@ class AppStateData {
       torResult: json['torResult'] is Map<String, dynamic>
           ? ProxyChainItem.torResult(json['torResult'] as Map<String, dynamic>)
           : null,
+      warpTests: WarpTests(results: WarpResult.parse(json['warpResults'])),
+      warpVariant: warpVariantNames.containsKey(json['warpVariant'])
+          ? json['warpVariant'] as String
+          : '',
+      psiphonTest: PsiphonTest.parse(json['psiphonResult']),
     );
   }
 
@@ -368,6 +384,9 @@ class AppStateData {
     'cdnScannedAt': cdnScannedAt,
     'bridgeScannedAt': bridgeScannedAt,
     if (torResult != null) 'torResult': torResult!.torResultToJson(),
+    'warpResults': warpTests.toJson(),
+    'warpVariant': warpVariant,
+    if (psiphonTest.testedAt > 0) 'psiphonResult': psiphonTest.toJson(),
   };
 }
 

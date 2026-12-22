@@ -15,32 +15,6 @@ trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$ROOT/dist"
 
-# AppImage
-cp -r "$BUNDLE_DIR" "$WORK/chori.AppDir"
-for lib in libayatana-appindicator3.so.1 libayatana-indicator3.so.7 libayatana-ido3-0.4.so.0 libdbusmenu-gtk3.so.4 libdbusmenu-glib.so.4; do
-  cp -L "/usr/lib/x86_64-linux-gnu/$lib" "$WORK/chori.AppDir/lib/"
-done
-cp "$ROOT/app/assets/chori-logo.png" "$WORK/chori.AppDir/chori.png"
-cat > "$WORK/chori.AppDir/chori.desktop" <<'DESKTOP'
-[Desktop Entry]
-Type=Application
-Name=chori
-Exec=chori
-Icon=chori
-Categories=Network;
-DESKTOP
-cat > "$WORK/chori.AppDir/AppRun" <<'RUN'
-#!/bin/sh
-dir="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$dir/chori" "$@"
-RUN
-chmod +x "$WORK/chori.AppDir/AppRun"
-
-curl -fsSL -o "$WORK/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
-chmod +x "$WORK/appimagetool"
-ARCH=x86_64 "$WORK/appimagetool" --appimage-extract-and-run "$WORK/chori.AppDir" "$ROOT/dist/chori-linux-$VERSION.AppImage"
-
 # Debian package (.deb)
 DEB_DIR="$WORK/chori-deb"
 mkdir -p \

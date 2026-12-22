@@ -14,9 +14,11 @@ import (
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
 	"github.com/choriconnect/chori-core/pkg/portproc"
+	"github.com/choriconnect/chori-core/pkg/psiphonclient"
 	"github.com/choriconnect/chori-core/pkg/sysproxy"
 	"github.com/choriconnect/chori-core/pkg/torclient"
 	"github.com/choriconnect/chori-core/pkg/tun"
+	"github.com/choriconnect/chori-core/pkg/warpclient"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
@@ -38,6 +40,12 @@ type Engine struct {
 	torCancel       context.CancelFunc
 	torDone         chan struct{}
 	torHop          model.ConfigNode
+	warp            *warpclient.Client
+	startWarp       func(ctx context.Context, opts warpclient.Options) (*warpclient.Client, error)
+	startMu         sync.Mutex
+	warpCancel      context.CancelFunc
+	psiphon         *psiphonRoute
+	routeTest       *routeTest
 	lastReqMu       sync.Mutex
 	lastReq         *model.ConnectRequest
 	preDisconnect   func()
@@ -78,6 +86,7 @@ func New() *Engine {
 		fragmentScanner: xraywrap.NewFragmentScanner(),
 		directSpeed:     xraywrap.NewDirectSpeedTester(),
 		savedRetester:   xraywrap.NewSavedRetester(),
+		startWarp:       startWarp,
 		sysProxy:        sysproxy.New(),
 		tunMgr:          tm,
 		geoCtx:          geoCtx,
@@ -88,6 +97,7 @@ func New() *Engine {
 			IsElevated: tm.IsElevated(),
 		},
 	}
+	eng.psiphon = newPsiphonRoute(tm, eng.connectStage, eng.publishPsiphonRoute)
 	eng.geoMgr = geodata.NewManager("", func(st model.GeoDataStatus) {
 		eng.broadcast(model.EventEnvelope{Type: "geodata_status", Payload: st})
 	})
@@ -364,6 +374,16 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result 
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 
+	var nextWarp *warpclient.Client
+	defer func() { e.settleWarp(nextWarp, result, connectErr) }()
+	var nextPsiphon *psiphonclient.Client
+	defer func() {
+		e.psiphon.settle(nextPsiphon, result, connectErr)
+		e.publishPsiphonRoute()
+		if connectErr == nil {
+			result.PsiphonRoute = e.Status().PsiphonRoute
+		}
+	}()
 	defer func() {
 		// Preserve the active client until Xray successfully swaps to the winner.
 		if next := e.pendingTor; next != nil {
@@ -415,6 +435,20 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result 
 
 	if req.ChainID == torID {
 		if err := e.prepareTor(ctx, &req); err != nil {
+			return e.Status(), err
+		}
+	}
+
+	if req.ChainID == warpID {
+		var err error
+		if nextWarp, err = e.prepareWarp(ctx, &req); err != nil {
+			return e.Status(), err
+		}
+	}
+	if req.ChainID == psiphonID {
+		e.endRouteTest()
+		var err error
+		if nextPsiphon, err = e.psiphon.prepare(ctx, &req, mainNode); err != nil {
 			return e.Status(), err
 		}
 	}
@@ -657,6 +691,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result 
 		Mode:             req.Mode,
 		ActiveChainID:    req.ChainID,
 		TorResult:        req.TorResult,
+		WarpRoute:        req.WarpRoute,
 		ActiveLabel:      activeLabel,
 		ActiveHopAddr:    fmt.Sprintf("%s:%d", req.Hop.Address, req.Hop.Port),
 		SocksPort:        proxyPort,
@@ -895,6 +930,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 	e.status.Connected = true
 	e.status.ActiveChainID = req.ChainID
 	e.status.TorResult = req.TorResult
+	e.status.WarpRoute = req.WarpRoute
 	e.status.ActiveLabel = activeLabel
 	e.status.ActiveHopAddr = fmt.Sprintf("%s:%d", req.Hop.Address, req.Hop.Port)
 	e.status.DNSThroughProxy = true
@@ -1230,6 +1266,7 @@ func (e *Engine) Disconnect() model.EngineStatus {
 
 func (e *Engine) disconnect() model.EngineStatus {
 	e.StopTorScan()
+	e.CancelStart()
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	e.mu.Lock()
@@ -1240,6 +1277,8 @@ func (e *Engine) disconnect() model.EngineStatus {
 	}
 	e.disconnectLocked(true)
 	e.stopTor()
+	e.stopWarp()
+	e.psiphon.stop()
 	e.clearSystemProxyForPortLocked(port)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
@@ -1578,6 +1617,7 @@ func (e *Engine) Shutdown(proxyPort int) {
 	e.cdnScanner.Stop()
 	e.fragmentScanner.Stop()
 	e.StopTorScan()
+	e.CancelStart()
 	e.directSpeed.Stop()
 	e.savedRetester.Stop()
 	if e.geoCancel != nil {
@@ -1602,6 +1642,8 @@ func (e *Engine) Shutdown(proxyPort int) {
 	}
 	e.disconnectLocked(true)
 	e.stopTor()
+	e.stopWarp()
+	e.psiphon.stop()
 	e.clearSystemProxyForPortLocked(proxyPort)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})

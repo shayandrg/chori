@@ -120,6 +120,8 @@ class ChoriVpnService : VpnService() {
                 pendingStart?.cancel()
                 pendingStart = null
             }
+            // A WARP or Psiphon start can take over a minute and holds vpnExecutor.
+            runCatching { MobileBridge.cancelConnect() }
             return stopEpoch
         }
 
@@ -142,7 +144,8 @@ class ChoriVpnService : VpnService() {
                 context.startService(intent)
             }
 
-            val finished = pending.latch.await(25, TimeUnit.SECONDS)
+            val slow = JSONObject(reqJson).optString("chainId") in setOf("managed-warp", "managed-psiphon")
+            val finished = pending.latch.await(if (slow) 150 else 25, TimeUnit.SECONDS)
             if (!finished) {
                 sessionEpoch.compareAndSet(epoch, epoch + 1)
                 cancelPendingIfMatch(epoch)
@@ -233,6 +236,7 @@ class ChoriVpnService : VpnService() {
             }
 
             Os.setenv("CHORI_DATA_DIR", dataDir, true)
+            MobileBridge.setPaths(this)
             MobileBridge.registerProtector(this)
             val req = JSONObject(reqJson)
             val mode = req.optString("mode", "tun")

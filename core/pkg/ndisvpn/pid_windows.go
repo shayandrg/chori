@@ -10,7 +10,9 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/choriconnect/chori-core/pkg/childproc"
 	"github.com/choriconnect/chori-core/pkg/torclient"
+	"github.com/choriconnect/chori-core/pkg/warpclient"
 )
 
 const (
@@ -126,7 +128,7 @@ func (t *selfPIDTracker) IsSelf(proto uint8, srcIP netip.Addr, srcPort uint16, d
 
 // owns also covers the helper processes that carry the tunnel itself.
 func (t *selfPIDTracker) owns(pid uint32) bool {
-	return pid == t.selfPID || torclient.Owns(pid)
+	return pid == t.selfPID || torclient.Owns(pid) || warpclient.Owns(pid) || childproc.Owns(pid)
 }
 
 func (t *selfPIDTracker) lookupOwnerIsSelf(proto uint8, srcIP netip.Addr, srcPort uint16) bool {

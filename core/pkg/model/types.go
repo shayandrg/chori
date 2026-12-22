@@ -23,34 +23,34 @@ type FragmentConfig struct {
 
 // ConfigNode is a normalized outbound proxy node parsed from a share URI.
 type ConfigNode struct {
-	ID          string `json:"id"`
-	Protocol    string `json:"protocol"`
-	Remark      string `json:"remark"`
-	Address     string `json:"address"`
-	Port        int    `json:"port"`
-	RawURI      string `json:"rawUri"`
-	UUID        string `json:"uuid,omitempty"`
-	AlterID     int    `json:"alterId,omitempty"`
-	Security    string `json:"security,omitempty"`
-	Encryption  string `json:"encryption,omitempty"`
-	Flow        string `json:"flow,omitempty"`
-	Password    string `json:"password,omitempty"`
-	Method      string `json:"method,omitempty"`
-	Username    string `json:"username,omitempty"`
-	Network     string `json:"network,omitempty"`
-	HeaderType  string `json:"headerType,omitempty"`
-	Host        string `json:"host,omitempty"`
-	Path        string `json:"path,omitempty"`
-	TLS         string `json:"tls,omitempty"`
-	SNI         string `json:"sni,omitempty"`
-	ALPN        string `json:"alpn,omitempty"`
-	Fingerprint string `json:"fp,omitempty"`
-	Insecure    bool   `json:"insecure,omitempty"`
-	PublicKey   string `json:"pbk,omitempty"`
-	ShortID     string `json:"sid,omitempty"`
-	SpiderX     string `json:"spx,omitempty"`
-	Mode        string `json:"mode,omitempty"`
-	ServiceName string `json:"serviceName,omitempty"`
+	ID          string          `json:"id"`
+	Protocol    string          `json:"protocol"`
+	Remark      string          `json:"remark"`
+	Address     string          `json:"address"`
+	Port        int             `json:"port"`
+	RawURI      string          `json:"rawUri"`
+	UUID        string          `json:"uuid,omitempty"`
+	AlterID     int             `json:"alterId,omitempty"`
+	Security    string          `json:"security,omitempty"`
+	Encryption  string          `json:"encryption,omitempty"`
+	Flow        string          `json:"flow,omitempty"`
+	Password    string          `json:"password,omitempty"`
+	Method      string          `json:"method,omitempty"`
+	Username    string          `json:"username,omitempty"`
+	Network     string          `json:"network,omitempty"`
+	HeaderType  string          `json:"headerType,omitempty"`
+	Host        string          `json:"host,omitempty"`
+	Path        string          `json:"path,omitempty"`
+	TLS         string          `json:"tls,omitempty"`
+	SNI         string          `json:"sni,omitempty"`
+	ALPN        string          `json:"alpn,omitempty"`
+	Fingerprint string          `json:"fp,omitempty"`
+	Insecure    bool            `json:"insecure,omitempty"`
+	PublicKey   string          `json:"pbk,omitempty"`
+	ShortID     string          `json:"sid,omitempty"`
+	SpiderX     string          `json:"spx,omitempty"`
+	Mode        string          `json:"mode,omitempty"`
+	ServiceName string          `json:"serviceName,omitempty"`
 	Authority   string          `json:"authority,omitempty"`
 	Extra       string          `json:"extra,omitempty"`
 	Fragment    *FragmentConfig `json:"fragment,omitempty"`
@@ -91,22 +91,22 @@ type ScanProgress struct {
 
 // ScanRequest configures a discovery and chain-testing run.
 type ScanRequest struct {
-	SourceURL          string `json:"sourceUrl,omitempty"`
-	RawContent         string `json:"rawContent,omitempty"`
-	MainConfigURI      string `json:"mainConfigUri,omitempty"`
-	TestURL            string `json:"testUrl,omitempty"`
-	SpeedTestURL       string `json:"speedTestUrl,omitempty"`
-	BootstrapProxy     string `json:"bootstrapProxy,omitempty"`
-	TcpConcurrency     int    `json:"tcpConcurrency,omitempty"`
-	PingWorkers        int    `json:"pingWorkers,omitempty"`
-	PingConcurrency    int    `json:"pingConcurrency,omitempty"`
-	ChainConcurrency   int    `json:"chainConcurrency,omitempty"`
-	SpeedWorkers       int    `json:"speedWorkers,omitempty"`
-	TcpTimeoutMs       int    `json:"tcpTimeoutMs,omitempty"`
-	PingTimeoutMs      int    `json:"pingTimeoutMs,omitempty"`
-	ChainTimeoutMs     int    `json:"chainTimeoutMs,omitempty"`
-	SpeedTimeoutMs     int    `json:"speedTimeoutMs,omitempty"`
-	MaxChainCandidates int    `json:"maxChainCandidates,omitempty"`
+	SourceURL              string           `json:"sourceUrl,omitempty"`
+	RawContent             string           `json:"rawContent,omitempty"`
+	MainConfigURI          string           `json:"mainConfigUri,omitempty"`
+	TestURL                string           `json:"testUrl,omitempty"`
+	SpeedTestURL           string           `json:"speedTestUrl,omitempty"`
+	BootstrapProxy         string           `json:"bootstrapProxy,omitempty"`
+	TcpConcurrency         int              `json:"tcpConcurrency,omitempty"`
+	PingWorkers            int              `json:"pingWorkers,omitempty"`
+	PingConcurrency        int              `json:"pingConcurrency,omitempty"`
+	ChainConcurrency       int              `json:"chainConcurrency,omitempty"`
+	SpeedWorkers           int              `json:"speedWorkers,omitempty"`
+	TcpTimeoutMs           int              `json:"tcpTimeoutMs,omitempty"`
+	PingTimeoutMs          int              `json:"pingTimeoutMs,omitempty"`
+	ChainTimeoutMs         int              `json:"chainTimeoutMs,omitempty"`
+	SpeedTimeoutMs         int              `json:"speedTimeoutMs,omitempty"`
+	MaxChainCandidates     int              `json:"maxChainCandidates,omitempty"`
 	MaxWorkingChains       int              `json:"maxWorkingChains,omitempty"`
 	SkipTcpPrefilter       bool             `json:"skipTcpPrefilter,omitempty"`
 	DirectSpeedBytesPerSec int64            `json:"directSpeedBytesPerSec,omitempty"`
@@ -195,6 +195,10 @@ type ConnectRequest struct {
 	TorScanLimit      int        `json:"torScanLimit,omitempty"`
 	TorSpeedTimeoutMs int        `json:"torSpeedTimeoutMs,omitempty"`
 	TorResult         *TorResult `json:"-"`
+
+	// WarpVariant is the one way to run WARP. Empty uses the first that works.
+	WarpVariant string     `json:"warpVariant,omitempty"`
+	WarpRoute   *WarpRoute `json:"-"`
 }
 
 // RoutingAction defines what happens when a routing rule matches.
@@ -276,21 +280,21 @@ type RunningProcess struct {
 
 // EngineStatus describes the active connection and system privilege state.
 type EngineStatus struct {
-	Connected       bool       `json:"connected"`
-	ConnectedAtMs   int64      `json:"connectedAtMs,omitempty"`
-	Connecting      bool       `json:"connecting"`
-	Mode            TunnelMode `json:"mode,omitempty"`
-	ActiveChainID   string     `json:"activeChainId,omitempty"`
-	ActiveLabel     string     `json:"activeLabel,omitempty"`
-	ActiveHopAddr   string     `json:"activeHopAddr,omitempty"`
-	SocksPort       int        `json:"socksPort,omitempty"`
-	HttpPort        int        `json:"httpPort,omitempty"`
+	Connected           bool       `json:"connected"`
+	ConnectedAtMs       int64      `json:"connectedAtMs,omitempty"`
+	Connecting          bool       `json:"connecting"`
+	Mode                TunnelMode `json:"mode,omitempty"`
+	ActiveChainID       string     `json:"activeChainId,omitempty"`
+	ActiveLabel         string     `json:"activeLabel,omitempty"`
+	ActiveHopAddr       string     `json:"activeHopAddr,omitempty"`
+	SocksPort           int        `json:"socksPort,omitempty"`
+	HttpPort            int        `json:"httpPort,omitempty"`
 	AllowLan            bool       `json:"allowLan"`
 	DNSThroughProxy     bool       `json:"dnsThroughProxy"`
 	KillSwitchActive    bool       `json:"killSwitchActive"`
 	KillSwitchLocked    bool       `json:"killSwitchLocked"`
 	IsElevated          bool       `json:"isElevated"`
-	Platform        string     `json:"platform"`
+	Platform            string     `json:"platform"`
 	UplinkBytes         int64      `json:"uplinkBytes"`
 	DownlinkBytes       int64      `json:"downlinkBytes"`
 	UplinkBytesPerSec   int64      `json:"uplinkBytesPerSec"`
@@ -298,6 +302,22 @@ type EngineStatus struct {
 	Error               string     `json:"error,omitempty"`
 
 	TorResult *TorResult `json:"torResult,omitempty"`
+	WarpRoute *WarpRoute `json:"warpRoute,omitempty"`
+
+	PsiphonRoute *PsiphonRoute `json:"psiphonRoute,omitempty"`
+}
+
+// PsiphonRoute is the Psiphon server a connection runs over. IP stays empty
+// until it is known, and changes when Psiphon moves to another server.
+type PsiphonRoute struct {
+	Transport string `json:"transport"`
+	IP        string `json:"ip,omitempty"`
+}
+
+// WarpRoute is how a connected WARP runs, and the gateway it runs to.
+type WarpRoute struct {
+	Variant  string `json:"variant"`
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 type TorRelay struct {
@@ -314,11 +334,51 @@ type TorResult struct {
 	Circuits []TorCircuit `json:"circuits"`
 }
 
+type RouteTestRequest struct {
+	MainConfigURI  string `json:"mainConfigUri"`
+	SpeedTestURL   string `json:"speedTestUrl,omitempty"`
+	SpeedTimeoutMs int    `json:"speedTimeoutMs,omitempty"`
+}
+
+type RouteTestResult struct {
+	Transport string `json:"transport"`
+	Speed     int64  `json:"speedBytesPerSec"`
+	TestedAt  int64  `json:"testedAt"`
+}
+
+// WarpResult is the test of one WARP variant. Endpoint is set when it reached
+// a gateway, Speed when data also came back from the exit server.
+type WarpResult struct {
+	WarpRoute
+	Speed    int64  `json:"speedBytesPerSec"`
+	Error    string `json:"error,omitempty"`
+	Skipped  bool   `json:"skipped,omitempty"`
+	TestedAt int64  `json:"testedAt"`
+}
+
 type TorCircuit struct {
 	ID       string     `json:"id"`
 	Attached bool       `json:"attached"`
 	Linked   bool       `json:"linked"`
 	Relays   []TorRelay `json:"relays"`
+}
+
+// ExportRequest asks the core to build a shareable URI and/or client-ready Xray JSON
+// for a scanned CDN, Fragment, or Bridge route.
+type ExportRequest struct {
+	Label         string     `json:"label,omitempty"`
+	Hop           ConfigNode `json:"hop"`
+	MainConfigURI string     `json:"mainConfigUri,omitempty"`
+	Direct        bool       `json:"direct,omitempty"`
+	DNSServer     string     `json:"dnsServer,omitempty"`
+}
+
+// ExportResult holds the shareable URI and minified Xray JSON.
+type ExportResult struct {
+	Remark   string `json:"remark"`
+	ShareURI string `json:"shareUri,omitempty"`
+	XrayJSON string `json:"xrayJson"`
+	Note     string `json:"note,omitempty"`
 }
 
 // EventEnvelope wraps SSE / mobile event notifications.

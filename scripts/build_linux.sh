@@ -16,6 +16,7 @@ flutter build linux --release --dart-define-from-file="$ROOT/private/build.json"
 
 BUNDLE_DIR="$APP_DIR/build/linux/x64/release/bundle"
 cp "$CORE_DIR/build/chori-core" "$BUNDLE_DIR/chori-core"
+(cd "$CORE_DIR" && go run ./cmd/fetch-aether linux "$BUNDLE_DIR" && go run ./cmd/build-psiphon linux "$BUNDLE_DIR")
 install -m 0755 "$ROOT/scripts/linux/install-tunnel.sh" "$BUNDLE_DIR/install-tunnel.sh"
 # Generate the five AppIndicator icons from the same logo as the Flutter UI.
 python3 - "$BUNDLE_DIR/data/tray" <<'PY'

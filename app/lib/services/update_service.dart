@@ -42,9 +42,7 @@ class UpdateService {
   /// Version string of the downloaded update once [ready] is true.
   String? get readyVersion => _readyVersion;
 
-  bool get _enabled =>
-      version.isNotEmpty &&
-      (_platform != 'linux' || Platform.environment['APPIMAGE'] != null);
+  bool get _enabled => version.isNotEmpty && _platform != 'linux';
 
   void start() {
     if (!_enabled) return;
@@ -60,7 +58,7 @@ class UpdateService {
 
   /// Network errors are ignored; the next check resumes the download.
   Future<void> check() async {
-    if (version.isEmpty || _checking || _disposed) return;
+    if (!_enabled || _checking || _disposed) return;
     _checking = true;
     final http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
@@ -173,14 +171,9 @@ class UpdateService {
       await quit();
       exit(0);
     }
-    final image = Platform.environment['APPIMAGE']!;
-    final next = await file.copy('$image.new');
-    final chmod = await Process.run('chmod', ['755', next.path]);
-    if (chmod.exitCode != 0) throw const FileSystemException('chmod failed');
-    await next.rename(image);
-    await quit();
-    await Process.start(image, const [], mode: ProcessStartMode.detached);
-    exit(0);
+    throw UnsupportedError(
+      'Self-update is not supported on ${Platform.operatingSystem}',
+    );
   }
 
   static bool isNewer(String a, String b) {

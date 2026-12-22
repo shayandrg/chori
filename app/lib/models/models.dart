@@ -67,7 +67,11 @@ enum TunnelMode {
 
   static List<TunnelMode> availableFor([String? operatingSystem]) {
     return switch (operatingSystem ?? Platform.operatingSystem) {
-      'android' => const [TunnelMode.localProxy, TunnelMode.tun, TunnelMode.selectedApps],
+      'android' => const [
+        TunnelMode.localProxy,
+        TunnelMode.tun,
+        TunnelMode.selectedApps,
+      ],
       'ios' => const [TunnelMode.localProxy, TunnelMode.tun],
       _ => TunnelMode.values,
     };
@@ -93,10 +97,7 @@ String? _cachedHostSystemLabel;
 
 /// Returns a display name for the user's operating system (e.g. `Windows`,
 /// `Ubuntu`, `macOS`, `Android`, `Linux`).
-String resolveSystemLabel({
-  String? operatingSystem,
-  String? osReleaseContent,
-}) {
+String resolveSystemLabel({String? operatingSystem, String? osReleaseContent}) {
   if (operatingSystem == null && osReleaseContent == null) {
     return _cachedHostSystemLabel ??= _detectSystemLabel(
       Platform.operatingSystem,
@@ -171,6 +172,8 @@ enum RouteMode {
   cdn('cdn', 'CDN', 'Connect directly via Cloudflare or Fastly'),
   fragment('fragment', 'Fragment', 'Bypass DPI with TCP or TLS Fragment'),
   bridge('bridge', 'Bridge', 'Chain through a Bridge hop to exit server'),
+  warp('warp', 'WARP', 'Use Cloudflare WARP to reach the exit server'),
+  psiphon('psiphon', 'Psiphon', 'Use Psiphon to reach the exit server'),
   tor('tor', 'Tor', 'Use Tor to reach the exit server');
 
   const RouteMode(this.wireValue, this.label, this.subtitle);
@@ -178,11 +181,19 @@ enum RouteMode {
   final String label;
   final String subtitle;
 
+  /// Runs its own tunnel to the exit server, so there is no route to pick.
+  bool get isManaged => switch (this) {
+    RouteMode.warp || RouteMode.psiphon || RouteMode.tor => true,
+    _ => false,
+  };
+
   static RouteMode fromWire(String? value) {
     return switch (value) {
       'cdn' => RouteMode.cdn,
       'fragment' => RouteMode.fragment,
       'bridge' => RouteMode.bridge,
+      'warp' => RouteMode.warp,
+      'psiphon' => RouteMode.psiphon,
       'tor' when Platform.isWindows => RouteMode.tor,
       _ => RouteMode.auto,
     };
@@ -369,6 +380,175 @@ class TorRelay {
       : '';
 }
 
+/// The ways to run WARP, by the name the core gives each.
+const Map<String, String> warpVariantNames = {
+  'h2': 'MASQUE HTTP/2',
+  'h3': 'MASQUE HTTP/3',
+  'wg': 'WireGuard',
+};
+
+/// How the connected WARP runs.
+class WarpRoute {
+  const WarpRoute(this.variant, this.endpoint);
+
+  final String variant;
+
+  /// The Cloudflare gateway, as `ip:port`.
+  final String endpoint;
+}
+
+/// The last test of one WARP variant.
+class WarpResult {
+  const WarpResult({
+    this.endpoint = '',
+    this.speedBytesPerSec = 0,
+    this.error = '',
+    this.skipped = false,
+    this.testedAt = 0,
+  });
+
+  final String endpoint;
+  final int speedBytesPerSec;
+  final String error;
+
+  /// Not tested, because the connected WARP uses the same WARP device.
+  final bool skipped;
+  final int testedAt;
+
+  static Map<String, WarpResult> parse(dynamic json) => {
+    for (final r in json is List ? json : const [])
+      if (r is Map<String, dynamic> &&
+          warpVariantNames.containsKey(r['variant']))
+        r['variant'] as String: WarpResult(
+          endpoint: r['endpoint'] as String? ?? '',
+          speedBytesPerSec: (r['speedBytesPerSec'] as num?)?.toInt() ?? 0,
+          error: r['error'] as String? ?? '',
+          skipped: r['skipped'] == true,
+          testedAt: (r['testedAt'] as num?)?.toInt() ?? 0,
+        ),
+  };
+}
+
+/// Every WARP variant's last test, and the test that runs now.
+class WarpTests {
+  const WarpTests({
+    this.results = const {},
+    this.testing = const {},
+    this.running = false,
+    this.error = '',
+  });
+
+  final Map<String, WarpResult> results;
+  final Set<String> testing;
+  final bool running;
+
+  /// Why the whole test could not run.
+  final String error;
+
+  WarpTests start() => WarpTests(results: results, running: true);
+
+  WarpTests stop([String error = '']) =>
+      WarpTests(results: results, error: error);
+
+  /// A variant that was skipped keeps the result it had.
+  WarpTests update(Map<String, WarpResult> next, Set<String> testing) =>
+      WarpTests(
+        results: {
+          ...results,
+          for (final e in next.entries)
+            if (!e.value.skipped || (results[e.key]?.skipped ?? true))
+              e.key: e.value,
+        },
+        testing: testing,
+        running: running,
+      );
+
+  int get testedAt =>
+      results.values.fold(0, (last, r) => r.testedAt > last ? r.testedAt : last);
+
+  /// The variants that carried traffic, as routes.
+  List<ProxyChainItem> get working => [
+    for (final e in results.entries)
+      if (e.value.speedBytesPerSec > 0)
+        ProxyChainItem.warpRoute(
+          e.key,
+          speedBytesPerSec: e.value.speedBytesPerSec,
+          testedAt: e.value.testedAt,
+        ),
+  ];
+
+  List<Map<String, dynamic>> toJson() => [
+    for (final e in results.entries)
+      if (!e.value.skipped)
+        {
+          'variant': e.key,
+          'endpoint': e.value.endpoint,
+          'speedBytesPerSec': e.value.speedBytesPerSec,
+          'error': e.value.error,
+          'testedAt': e.value.testedAt,
+        },
+  ];
+}
+
+/// The last Psiphon test, and the one that runs now.
+class PsiphonTest {
+  const PsiphonTest({
+    this.protocol = '',
+    this.speedBytesPerSec = 0,
+    this.error = '',
+    this.testedAt = 0,
+    this.stage,
+  });
+
+  /// Psiphon's own name for how it reached its network.
+  final String protocol;
+  final int speedBytesPerSec;
+  final String error;
+  final int testedAt;
+
+  /// What the running test is doing. Null when none runs.
+  final String? stage;
+
+  bool get running => stage != null;
+
+  static PsiphonTest parse(dynamic json) => json is Map<String, dynamic>
+      ? PsiphonTest(
+          protocol: json['transport'] as String? ?? '',
+          speedBytesPerSec: (json['speedBytesPerSec'] as num?)?.toInt() ?? 0,
+          error: json['error'] as String? ?? '',
+          testedAt: (json['testedAt'] as num?)?.toInt() ?? 0,
+        )
+      : const PsiphonTest();
+
+  PsiphonTest withStage(String? stage) => PsiphonTest(
+    protocol: protocol,
+    speedBytesPerSec: speedBytesPerSec,
+    error: error,
+    testedAt: testedAt,
+    stage: stage,
+  );
+
+  /// Psiphon as a route, when it carried traffic.
+  ProxyChainItem? get working => speedBytesPerSec == 0
+      ? null
+      : ProxyChainItem(
+          index: 0,
+          label: ProxyChainItem.psiphon.label,
+          hop: ProxyChainItem.psiphon.hop,
+          hopDelayMs: 0,
+          chainDelayMs: 0,
+          speedBytesPerSec: speedBytesPerSec,
+          testedAt: testedAt,
+        );
+
+  Map<String, dynamic> toJson() => {
+    'transport': protocol,
+    'speedBytesPerSec': speedBytesPerSec,
+    'error': error,
+    'testedAt': testedAt,
+  };
+}
+
 class ProxyChainItem {
   factory ProxyChainItem.torResult(Map<String, dynamic> json) => ProxyChainItem(
     index: 0,
@@ -412,12 +592,80 @@ class ProxyChainItem {
 
   bool get isTor => hop.id == tor.hop.id;
 
+  static const warp = ProxyChainItem(
+    index: 0,
+    label: 'WARP',
+    hop: ConfigNode(
+      id: 'managed-warp',
+      protocol: 'warp',
+      remark: 'WARP',
+      address: '127.0.0.1',
+      port: 0,
+      rawUri: '',
+    ),
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    testedAt: 0,
+  );
+
+  /// WARP over one variant, or over the first that works when [variant] is
+  /// empty. [label] replaces the usual name.
+  factory ProxyChainItem.warpRoute(
+    String variant, {
+    String label = '',
+    int speedBytesPerSec = 0,
+    int testedAt = 0,
+  }) => ProxyChainItem(
+    index: 0,
+    label: label.isNotEmpty
+        ? label
+        : switch (variant) {
+            'h3' => 'WARP HTTP/3',
+            'h2' => 'WARP HTTP/2',
+            'wg' => 'WARP WireGuard',
+            _ => warp.label,
+          },
+    hop: warp.hop,
+    warpVariant: variant,
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    speedBytesPerSec: speedBytesPerSec,
+    testedAt: testedAt,
+  );
+
+  /// One of [warpVariantNames]. Empty lets the core pick.
+  final String warpVariant;
+
+  bool get isWarp => hop.id == warp.hop.id;
+
+  static const psiphon = ProxyChainItem(
+    index: 0,
+    label: 'Psiphon',
+    hop: ConfigNode(
+      id: 'managed-psiphon',
+      protocol: 'psiphon',
+      remark: 'Psiphon',
+      address: '127.0.0.1',
+      port: 0,
+      rawUri: '',
+    ),
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    testedAt: 0,
+  );
+
+  bool get isPsiphon => hop.id == psiphon.hop.id;
+
+  /// The core starts a program for this route when it connects.
+  bool get hasHelper => isWarp || isPsiphon;
+
   const ProxyChainItem({
     required this.index,
     required this.label,
     required this.hop,
     this.torCircuits = const [],
     this.torMethod = '',
+    this.warpVariant = '',
     required this.hopDelayMs,
     required this.chainDelayMs,
     this.speedBytesPerSec = 0,
@@ -508,6 +756,29 @@ class ProxyChainItem {
     'speedBytesPerSec': speedBytesPerSec,
     'testedAt': testedAt,
   };
+}
+
+class ExportResult {
+  const ExportResult({
+    required this.remark,
+    this.shareUri = '',
+    required this.xrayJson,
+    this.note = '',
+  });
+
+  final String remark;
+  final String shareUri;
+  final String xrayJson;
+  final String note;
+
+  factory ExportResult.fromJson(Map<String, dynamic> json) {
+    return ExportResult(
+      remark: (json['remark'] as String?) ?? '',
+      shareUri: (json['shareUri'] as String?) ?? '',
+      xrayJson: (json['xrayJson'] as String?) ?? '',
+      note: (json['note'] as String?) ?? '',
+    );
+  }
 }
 
 class TorScanProgress {
@@ -660,11 +931,23 @@ class ScanProgress {
   }
 }
 
+/// The Psiphon server a connection runs over. [ip] is empty until it is known.
+class PsiphonRoute {
+  const PsiphonRoute(this.transport, this.ip);
+
+  final String transport;
+  final String ip;
+}
+
 class EngineStatus {
   final ProxyChainItem? torResult;
+  final WarpRoute? warpRoute;
+  final PsiphonRoute? psiphonRoute;
 
   const EngineStatus({
     this.torResult,
+    this.warpRoute,
+    this.psiphonRoute,
     this.connected = false,
     this.connectedAtMs = 0,
     this.connecting = false,
@@ -713,6 +996,20 @@ class EngineStatus {
       torResult: json['torResult'] is Map<String, dynamic>
           ? ProxyChainItem.torResult(json['torResult'] as Map<String, dynamic>)
           : null,
+      warpRoute: switch (json['warpRoute']) {
+        final Map<String, dynamic> r => WarpRoute(
+          r['variant'] as String? ?? '',
+          r['endpoint'] as String? ?? '',
+        ),
+        _ => null,
+      },
+      psiphonRoute: switch (json['psiphonRoute']) {
+        final Map<String, dynamic> r => PsiphonRoute(
+          r['transport'] as String? ?? '',
+          r['ip'] as String? ?? '',
+        ),
+        _ => null,
+      },
       connected: (json['connected'] as bool?) ?? false,
       connectedAtMs: (json['connectedAtMs'] as num?)?.toInt() ?? 0,
       connecting: (json['connecting'] as bool?) ?? false,
@@ -870,6 +1167,26 @@ String formatBandwidth(int bytesPerSec) {
   return '${formatBytes(safe)}/s';
 }
 
+/// Best fragment speed when the ISP is throttling fragmented TLS, else null.
+///
+/// Some ISPs (MCI, for one) cut any connection whose ClientHello they cannot
+/// parse to ~10-20 KB/s, whatever the destination. A healthy line where every
+/// fragment route sits under 200 KB/s and below 1/20 of the direct speed is
+/// that case, not a bad scan; on ISPs without it fragments run at MB/s.
+int? throttledFragmentBestSpeed(
+  Iterable<ProxyChainItem> fragments,
+  int directBytesPerSec,
+) {
+  if (directBytesPerSec < 1024 * 1024) return null;
+  int best = 0;
+  for (final f in fragments) {
+    if (f.speedBytesPerSec > best) best = f.speedBytesPerSec;
+  }
+  if (best <= 0) return null;
+  if (best >= 200 * 1024 || best * 20 >= directBytesPerSec) return null;
+  return best;
+}
+
 String formatRelativeTime(int timestampMs, {DateTime? now}) {
   if (timestampMs <= 0) return '';
   final current = now ?? DateTime.now();
@@ -906,7 +1223,6 @@ String? formatScannedRelativeLabel(
   if (rel.isEmpty) return null;
   return rel == 'Just now' ? 'Scanned just now' : 'Scanned $rel';
 }
-
 
 enum RoutingAction {
   proxy('proxy', 'Proxy', 'Send through proxy'),
@@ -1068,8 +1384,7 @@ class RoutingRule {
       id: rawId.isNotEmpty
           ? rawId
           : 'rule-${DateTime.now().microsecondsSinceEpoch}-${_nextRoutingRuleSeq++}',
-      name:
-          (json['name'] as String?) ?? (json['remarks'] as String?) ?? 'Rule',
+      name: (json['name'] as String?) ?? (json['remarks'] as String?) ?? 'Rule',
       enabled: (json['enabled'] as bool?) ?? true,
       action: RoutingAction.fromWire(
         (json['action'] as String?) ?? (json['outboundTag'] as String?),
@@ -1169,7 +1484,11 @@ class RoutingConfig {
       rules: [
         ...rules,
         if (apps.isNotEmpty)
-          RoutingRule(id: 'selected-apps', name: 'Selected apps', processes: apps),
+          RoutingRule(
+            id: 'selected-apps',
+            name: 'Selected apps',
+            processes: apps,
+          ),
       ],
     );
   }
@@ -1439,7 +1758,6 @@ class RunningProcess {
     );
   }
 }
-
 
 const String kDefaultIranRuleId = 'default-iran';
 

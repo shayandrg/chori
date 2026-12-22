@@ -2,9 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// An AppImage runs from a temporary mount, so use the image file itself.
-String get appLaunchPath =>
-    Platform.environment['APPIMAGE'] ?? Platform.resolvedExecutable;
+String get appLaunchPath => Platform.resolvedExecutable;
 
 /// Manages OS auto-start registration for desktop platforms.
 ///

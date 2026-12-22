@@ -225,6 +225,10 @@ $env:PATH = "$ToolsDir;$env:PATH"
 
 $BuildDir = Join-Path $CoreDir "build"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
+go run ./cmd/fetch-aether android (Join-Path $AppDir "android\app\src\main")
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Fetching the WARP runtime failed" }
+go run ./cmd/build-psiphon android (Join-Path $AppDir "android\app\src\main")
+if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Building Psiphon failed" }
 go mod download golang.org/x/sys
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "go mod download golang.org/x/sys failed" }
 $XsysDir = (& go list -m -f '{{.Dir}}' golang.org/x/sys).Trim()

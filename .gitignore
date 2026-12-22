@@ -6,3 +6,5 @@
 /dist/
 /bin.old*/
 /bin.staging/
+/app/android/app/src/main/jniLibs/
+/app/android/app/src/main/assets/licenses/

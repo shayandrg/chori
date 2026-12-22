@@ -407,7 +407,7 @@ void main() {
         expect(find.byKey(const ValueKey('routes_more_menu')), findsOneWidget);
         expect(find.byKey(const ValueKey('route_row_managed-tor')), findsNothing);
         expect(find.text('Bridge 1'), findsNothing);
-        await tester.tap(find.text('Rescan'));
+        await tester.tap(find.byKey(const ValueKey('empty_scan_tor')));
         await tester.pumpAndSettle();
         expect(find.text('Fastest'), findsOneWidget);
         expect(find.text('Scanned just now'), findsOneWidget);
@@ -425,9 +425,17 @@ void main() {
         expect(find.text('192.0.2.1'), findsNothing);
         await tester.tap(find.byTooltip('Close'));
         await tester.pumpAndSettle();
-        expect(find.text('1.00 MB/s'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('route_row_managed-tor')),
+            matching: find.text('1.00 MB/s'),
+          ),
+          findsOneWidget,
+        );
         expect(find.byKey(const ValueKey('pin_managed-tor')), findsNothing);
-        await tester.tap(find.text('Rescan'));
+        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Scan Tor'));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('route_row_managed-tor')), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('route_row_managed-tor')));
@@ -2915,8 +2923,20 @@ void main() {
       );
 
       // Every row shows its speed; no ping of any kind
-      expect(find.text('2.00 MB/s'), findsOneWidget);
-      expect(find.text('256.0 KB/s'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('route_row_hop-fast')),
+          matching: find.text('2.00 MB/s'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('route_row_hop-slow')),
+          matching: find.text('256.0 KB/s'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('240 ms'), findsNothing);
       expect(find.text('90 ms'), findsNothing);
       expect(find.textContaining('hop'), findsNothing);
@@ -3110,7 +3130,12 @@ void main() {
       final titleFinder = find.text('Bridge 13  In use');
       expect(titleFinder, findsOneWidget);
       final titleRect = tester.getRect(titleFinder);
-      final speedRect = tester.getRect(find.text('2.54 MB/s'));
+      final speedRect = tester.getRect(
+        find.descendant(
+          of: find.byKey(const ValueKey('route_row_hop-13')),
+          matching: find.text('2.54 MB/s'),
+        ),
+      );
       expect(find.text('110 ms'), findsNothing);
       final pinRect = tester.getRect(find.byKey(const ValueKey('pin_hop-13')));
       final rowRect = tester.getRect(
@@ -7686,7 +7711,9 @@ void main() {
       final rescanRect = tester.getRect(find.byKey(const ValueKey('full_scan_button')));
       expect(rescanRect.height, greaterThanOrEqualTo(44));
 
-      // Tab counts sit BEFORE tab titles: e.g. "3 All", "1 Fragment", "1 CDN", "1 Bridge"
+      expect(find.text('Scan all'), findsOneWidget);
+
+      // Each method is one line: its route count, then its name.
       final allTab = find.byKey(const ValueKey('route_filter_all'));
       final fragTab = find.byKey(const ValueKey('route_filter_fragment'));
       expect(
@@ -7914,7 +7941,7 @@ void main() {
 
       // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
       final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
-      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 5 : 4));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 7 : 6));
       final autoLabelText = tester.widget<Text>(
         find.descendant(of: autoRow, matching: find.text('Auto')),
       );
@@ -7960,7 +7987,7 @@ void main() {
       expect(find.descendant(of: menuPanel, matching: find.text('1')), findsNWidgets(2));
       expect(
         find.descendant(of: menuPanel, matching: find.byIcon(Icons.chevron_right_rounded)),
-        findsNWidgets(3),
+        findsNWidgets(4),
       );
       final cdnRow = find.byKey(const ValueKey('route_mode_option_cdn'));
       final cdnLabelRect = tester.getRect(
