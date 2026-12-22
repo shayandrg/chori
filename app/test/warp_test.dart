@@ -61,6 +61,12 @@ class _FakeCore {
   final scans = <String>[];
   Future<void> _sending = Future.value();
 
+  /// Sent when the CDN scan starts, like the state a reconnected stream repeats.
+  Map<String, dynamic>? bridgesDuringCdn;
+
+  /// Found by the bridge scan.
+  ProxyChainItem? foundBridge;
+
   /// Requests without an answer yet.
   int open = 0;
 
@@ -90,6 +96,9 @@ class _FakeCore {
   void _scan(String name, String type) {
     scans.add(name);
     _emit(type, {'phase': 'real_ping', 'running': true});
+    if (foundBridge case final found? when name == 'bridge') {
+      _emit('chain_found', found.toJson());
+    }
     _emit(type, {'phase': 'done', 'running': false});
   }
 
@@ -151,6 +160,7 @@ class _FakeCore {
         scans.add('direct');
         _directSpeed();
       case '/api/cdn-scan/start':
+        if (bridgesDuringCdn case final old?) _emit('progress', old);
         _scan('cdn', 'cdn_progress');
       case '/api/fragment-scan/start':
         _scan('fragment', 'fragment_progress');
@@ -826,6 +836,183 @@ void main() {
           expect(core.scans, before);
           core.scans.clear();
         }
+      },
+    );
+  });
+
+  testWidgets('All lists Tor and says why it failed', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    ProxyChainItem? picked;
+    Future<void> show({
+      String error = '',
+      String active = '',
+      String activeMethod = '',
+      ProxyChainItem? result,
+      WarpTests warp = const WarpTests(),
+    }) => tester.pumpWidget(
+      MaterialApp(
+        theme: ChoriTheme.build(Brightness.dark),
+        home: Scaffold(
+          body: ChainListPanel(
+            chains: const [_bridge],
+            progress: const ScanProgress(),
+            selectedChain: null,
+            selectedRouteMode: RouteMode.bridge,
+            activeChainId: active,
+            activeTorMethod: activeMethod,
+            torResult: result,
+            torError: error,
+            warpTests: warp,
+            searchQuery: '',
+            sortMode: ChainSortMode.fastest,
+            onSortChanged: (_) {},
+            onSelectChain: (item) => picked = item,
+            onStartScan: () {},
+            onOpenImport: () {},
+          ),
+        ),
+      ),
+    );
+    final row = find.byKey(const ValueKey('route_row_managed-tor'));
+    final circuit = find.byKey(const ValueKey('tor_circuit_button'));
+
+    await show();
+    if (!Platform.isWindows) {
+      expect(row, findsNothing);
+      return;
+    }
+    expect(row, findsOneWidget);
+    expect(circuit, findsNothing);
+    expect(find.byKey(const ValueKey('pin_managed-tor')), findsNothing);
+    expect(find.text('Not tested yet'), findsOneWidget);
+    expect(find.text('Not working'), findsNothing);
+    expect(find.bySemanticsLabel('Tor, Not scanned'), findsOneWidget);
+    await tester.tap(row);
+    expect(picked?.isTor, isTrue);
+
+    const reason =
+        'Tor is unreachable on this network, directly and over every bridge type';
+    await show(
+      error: reason,
+      warp: const WarpTests(
+        results: {'wg': WarpResult(error: 'No gateway', testedAt: 1)},
+      ),
+    );
+    expect(find.text(reason), findsOneWidget);
+    expect(find.bySemanticsLabel('Tor, Not working'), findsOneWidget);
+    double top(Finder f) => tester.getTopLeft(f).dy;
+    final untested = top(find.text('Not tested yet'));
+    expect(top(find.text('Not working')), lessThan(top(row)));
+    expect(top(row), lessThan(untested));
+    expect(
+      top(find.byKey(const ValueKey('route_row_managed-warp'))),
+      lessThan(untested),
+    );
+    expect(
+      top(find.byKey(const ValueKey('route_row_managed-psiphon'))),
+      greaterThan(untested),
+    );
+
+    await show(
+      result: ProxyChainItem.torResult(const {
+        'method': 'obfs4',
+        'speedBytesPerSec': 2048,
+        'testedAt': 1,
+      }),
+    );
+    expect(find.text('Tor obfs4'), findsOneWidget);
+    expect(row, findsOneWidget);
+    expect(circuit, findsOneWidget);
+
+    await show(active: 'managed-tor', activeMethod: 'obfs4');
+    expect(row, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Rescan goes on to Tor after Auto switches route', (tester) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.auto,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      active: 'hop-1',
+      (core, until) async {
+        final rescan = find.byKey(const ValueKey('full_scan_button'));
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+
+        core.foundBridge = ProxyChainItem(
+          index: 2,
+          label: 'Bridge 2',
+          hop: ConfigNode.fromJson({..._bridge.hop.toJson(), 'id': 'hop-2'}),
+          hopDelayMs: 40,
+          chainDelayMs: 80,
+          speedBytesPerSec: 6000000,
+          testedAt: 1,
+        );
+        await tester.tap(rescan);
+        await until(() => core.active == 'hop-2' && core.testWaiting);
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.last == 'psiphon' && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => rescan.evaluate().isNotEmpty);
+        expect(core.scans, [
+          'direct',
+          'cdn',
+          'fragment',
+          'bridge',
+          'warp',
+          'psiphon',
+          if (Platform.isWindows) 'tor',
+        ]);
+        expect(core.active, 'hop-2');
+      },
+    );
+  });
+
+  testWidgets('A repeated scan state does not cut Rescan short', (tester) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      active: 'hop-1',
+      (core, until) async {
+        final rescan = find.byKey(const ValueKey('full_scan_button'));
+        const before = ['direct', 'cdn', 'fragment', 'bridge', 'warp'];
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+
+        core.bridgesDuringCdn = {'phase': 'stopped', 'running': false};
+        await tester.tap(rescan);
+        await until(() => core.testWaiting);
+        expect(core.scans, before);
+
+        for (final type in ['progress', 'cdn_progress', 'fragment_progress']) {
+          core._emit(type, {'phase': 'done', 'running': false});
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.contains('psiphon') && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => rescan.evaluate().isNotEmpty);
+        expect(core.scans, [
+          ...before,
+          'psiphon',
+          if (Platform.isWindows) 'tor',
+        ]);
       },
     );
   });
