@@ -1257,10 +1257,9 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   };
 
   List<ProxyChainItem> _itemsFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto ||
-    RouteMode.warp ||
-    RouteMode.psiphon ||
-    RouteMode.tor => const [],
+    RouteMode.auto || RouteMode.psiphon || RouteMode.tor => const [],
+    RouteMode.warp => widget.warpTests.working
+      ..sort((a, b) => b.speedBytesPerSec.compareTo(a.speedBytesPerSec)),
     RouteMode.cdn => widget.effectiveCdns,
     RouteMode.fragment => widget.effectiveFragments,
     RouteMode.bridge => widget.effectiveChains,
@@ -1277,17 +1276,22 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   };
 
   int _scannedAtFor(RouteMode mode) => switch (mode) {
-    RouteMode.auto ||
-    RouteMode.warp ||
-    RouteMode.psiphon ||
-    RouteMode.tor => 0,
+    RouteMode.auto || RouteMode.psiphon || RouteMode.tor => 0,
+    RouteMode.warp => widget.warpTests.testedAt,
     RouteMode.cdn => widget.cdnScannedAt,
     RouteMode.fragment => widget.fragmentScannedAt,
     RouteMode.bridge => widget.bridgeScannedAt,
   };
 
+  /// The WARP variants share one hop.
+  static String _idOf(ProxyChainItem item) =>
+      item.isWarp ? '${item.hop.id}-${item.warpVariant}' : item.hop.id;
+
   String? _selectedIdFor(RouteMode mode) {
     if (_selectedRouteMode != mode) return null;
+    if (mode == RouteMode.warp) {
+      return _idOf(ProxyChainItem.warpRoute(widget.selectedWarpVariant));
+    }
     final items = _itemsFor(mode);
     final explicit = switch (mode) {
       RouteMode.auto ||
@@ -1535,64 +1539,20 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
               mainAxisSize: MainAxisSize.min,
               children: [
                 const SizedBox(width: 8),
-                // WARP can be used before anything was scanned.
-                if (count > 0 || mode != RouteMode.warp)
-                  Text(
-                    '$count',
-                    style: choriMono(textTheme.bodySmall)
-                        .copyWith(color: ink2),
-                  ),
+                Text(
+                  '$count',
+                  style: choriMono(textTheme.bodySmall).copyWith(color: ink2),
+                ),
                 const SizedBox(width: 6),
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: count > 0 || mode == RouteMode.warp
-                      ? ink2
-                      : ink2.withValues(alpha: 0.4),
+                  color: count > 0 ? ink2 : ink2.withValues(alpha: 0.4),
                 ),
               ],
             ),
       onTap: () => _onModeRowTap(mode),
     );
-  }
-
-  /// Automatic, then every way to run WARP with the fastest on top.
-  List<Widget> _buildWarpRows() {
-    final results = widget.warpTests.results;
-    final variants = warpVariantNames.keys.toList();
-    mergeSort(
-      variants,
-      compare: (a, b) => (results[b]?.speedBytesPerSec ?? 0).compareTo(
-        results[a]?.speedBytesPerSec ?? 0,
-      ),
-    );
-    return [
-      for (final variant in ['', ...variants]) ...[
-        if (variant.isNotEmpty) const SizedBox(height: 2),
-        GlassMenuRow(
-          key: ValueKey(
-            'route_submenu_warp_${variant.isEmpty ? 'auto' : variant}',
-          ),
-          label: warpVariantNames[variant] ?? 'Automatic',
-          subtitle: switch (results[variant]) {
-            _ when variant.isEmpty => null,
-            WarpResult(speedBytesPerSec: final speed) when speed > 0 =>
-              formatBandwidth(speed),
-            null || WarpResult(skipped: true) => 'Not tested',
-            _ => '—',
-          },
-          subtitleMono: (results[variant]?.speedBytesPerSec ?? 0) > 0,
-          icon: _routeModeIcon(RouteMode.warp),
-          selected: _selectedRouteMode == RouteMode.warp &&
-              variant == widget.selectedWarpVariant,
-          showCheck: false,
-          onTap: () => _selectSubmenuItem(
-            RouteMode.warp,
-            ProxyChainItem.warpRoute(variant),
-          ),
-        ),
-      ],
-    ];
   }
 
   Widget _buildSubmenuPage(
@@ -1617,19 +1577,21 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
 
     final List<Widget> rows = [];
     Widget buildItemRow(ProxyChainItem item, {required bool isSaved}) {
-      final bool isSelected = item.hop.id == selectedId;
-      final String titleText = isCdn ? item.hop.address : item.label;
+      final bool isSelected = _idOf(item) == selectedId;
+      final String titleText = isCdn
+          ? item.hop.address
+          : warpVariantNames[item.warpVariant] ?? item.label;
       final String speedText = item.speedBytesPerSec > 0
           ? formatBandwidth(item.speedBytesPerSec)
           : '—';
-      final IconData icon = isCdn
-          ? Icons.cloud_outlined
+      final IconData icon = isCdn || item.isWarp
+          ? _routeModeIcon(mode)
           : (item.label.toLowerCase().startsWith('bridge')
                 ? Icons.link_rounded
                 : Icons.call_split_rounded);
 
       return GlassMenuRow(
-        key: ValueKey('route_submenu_item_${item.hop.id}'),
+        key: ValueKey('route_submenu_item_${_idOf(item)}'),
         label: titleText,
         subtitle: speedText,
         subtitleMono: true,
@@ -1648,7 +1610,6 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
       );
     }
 
-    if (mode == RouteMode.warp) rows.addAll(_buildWarpRows());
     if (saved.isNotEmpty) {
       rows.add(
         const RouteSectionLabel(
@@ -1678,7 +1639,9 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
           child: Text(
-            'No ${_pluralHeaderLabel(mode).toLowerCase()} yet',
+            mode == RouteMode.warp
+                ? 'No WARP options yet'
+                : 'No ${_pluralHeaderLabel(mode).toLowerCase()} yet',
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: glassSecondaryInk(context)),
           ),

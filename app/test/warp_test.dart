@@ -223,7 +223,7 @@ void main() {
     ],
   ]) {
     final name = mode.label;
-    testWidgets('$name can be picked without a scan (${brightness.name})', (
+    testWidgets('$name can be picked and started (${brightness.name})', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(360, 640));
@@ -250,6 +250,9 @@ void main() {
                   onCancelStart: () => cancels++,
                   connectError: '',
                   onModeChanged: (_) {},
+                  warpTests: const WarpTests(
+                    results: {'wg': WarpResult(speedBytesPerSec: 2048)},
+                  ),
                   onRouteModeChanged: (v) => setState(() => route = v),
                   onSelectChain: (v) => setState(
                     () => route = v.isWarp ? RouteMode.warp : route,
@@ -269,7 +272,9 @@ void main() {
       await tester.pumpAndSettle();
       if (mode == RouteMode.warp) {
         await tester.tap(
-          find.byKey(const ValueKey('route_submenu_warp_auto')),
+          find.byKey(
+            const ValueKey('route_submenu_item_managed-warp-wg'),
+          ),
         );
         await tester.pumpAndSettle();
       }
@@ -452,7 +457,7 @@ void main() {
     );
   });
 
-  testWidgets('The home page route menu lists the ways to run WARP', (
+  testWidgets('The home page route menu lists the WARP options that work', (
     tester,
   ) async {
     await runApp(
@@ -473,7 +478,9 @@ void main() {
       active: 'hop-1',
       (core, until) async {
         Finder option(String variant) =>
-            find.byKey(ValueKey('route_submenu_warp_$variant'));
+            find.byKey(
+              ValueKey('route_submenu_item_managed-warp-$variant'),
+            );
         Finder inside(Finder row, String text) =>
             find.descendant(of: row, matching: find.text(text));
         Future<void> tap(Finder target) async {
@@ -490,14 +497,12 @@ void main() {
         await until(() => powerSays('Disconnect'));
         await openWarp();
         expect(core.connects, isEmpty);
-        expect(inside(option('auto'), 'Automatic'), findsOneWidget);
         expect(inside(option('wg'), '3.00 MB/s'), findsOneWidget);
         expect(inside(option('h2'), '1.00 MB/s'), findsOneWidget);
-        expect(inside(option('h3'), '—'), findsOneWidget);
+        expect(option('h3'), findsNothing);
+        expect(find.text('Automatic'), findsNothing);
         double top(String v) => tester.getTopLeft(option(v)).dy;
-        expect(top('auto'), lessThan(top('wg')));
         expect(top('wg'), lessThan(top('h2')));
-        expect(top('h2'), lessThan(top('h3')));
 
         await tap(option('wg'));
         await until(() => core.warpWaiting && powerSays('Cancel'));
@@ -514,7 +519,7 @@ void main() {
 
         await openWarp();
         expect(tester.widget<GlassMenuRow>(option('wg')).selected, isTrue);
-        expect(tester.widget<GlassMenuRow>(option('auto')).selected, isFalse);
+        expect(tester.widget<GlassMenuRow>(option('h2')).selected, isFalse);
         await tap(option('h2'));
         await until(() => core.connects.length == 2 && core.warpWaiting);
         expect(core.connects.last['warpVariant'], 'h2');

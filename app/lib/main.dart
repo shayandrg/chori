@@ -4212,7 +4212,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               fragmentScannedAt: _fragmentScannedAt,
               bridgeScannedAt: _bridgeScannedAt,
               warpTests: _warpTests,
-              selectedWarpVariant: _warpVariant,
+              selectedWarpVariant: _warpVariant.isEmpty
+                  ? _status.warpRoute?.variant ?? ''
+                  : _warpVariant,
               mainConfigUri: _settings.mainConfigUri,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
