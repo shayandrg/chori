@@ -978,15 +978,25 @@ func (c *countingSysProxyManager) SystemProxyForURL(targetURL *url.URL) *url.URL
 	return nil
 }
 
+// allocFreePort returns a port free for both TCP and UDP. The SOCKS inbound
+// listens on both, and Windows can reserve a port for just one of them.
 func allocFreePort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen ephemeral: %v", err)
+	for range 1000 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen ephemeral: %v", err)
+		}
+		pc, err := net.ListenPacket("udp", ln.Addr().String())
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		if err == nil {
+			_ = pc.Close()
+			return p
+		}
 	}
-	p := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return p
+	t.Fatal("no port is free for both TCP and UDP")
+	return 0
 }
 
 func TestModeLocalProxyNeverCallsSysProxyClearOrSet(t *testing.T) {

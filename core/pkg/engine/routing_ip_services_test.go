@@ -334,13 +334,7 @@ func TestEngineFiveIPServicesTwentyTimesDirectRuleAndToggle(t *testing.T) {
 	// Route IP-targeted proxy requests by mapping 127.0.0.1:<dPort> -> pPort via SNI/SOCKS target port.
 	socksPort := startMockSOCKS5Exit(t, proxyMap)
 
-	// Pick free proxy listener port for Engine
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen proxyPort: %v", err)
-	}
-	enginePort := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
+	enginePort := allocFreePort(t)
 
 	hop := model.ConfigNode{
 		ID:       "mock-socks-hop",
