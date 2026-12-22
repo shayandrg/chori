@@ -1167,26 +1167,6 @@ String formatBandwidth(int bytesPerSec) {
   return '${formatBytes(safe)}/s';
 }
 
-/// Best fragment speed when the ISP is throttling fragmented TLS, else null.
-///
-/// Some ISPs (MCI, for one) cut any connection whose ClientHello they cannot
-/// parse to ~10-20 KB/s, whatever the destination. A healthy line where every
-/// fragment route sits under 200 KB/s and below 1/20 of the direct speed is
-/// that case, not a bad scan; on ISPs without it fragments run at MB/s.
-int? throttledFragmentBestSpeed(
-  Iterable<ProxyChainItem> fragments,
-  int directBytesPerSec,
-) {
-  if (directBytesPerSec < 1024 * 1024) return null;
-  int best = 0;
-  for (final f in fragments) {
-    if (f.speedBytesPerSec > best) best = f.speedBytesPerSec;
-  }
-  if (best <= 0) return null;
-  if (best >= 200 * 1024 || best * 20 >= directBytesPerSec) return null;
-  return best;
-}
-
 String formatRelativeTime(int timestampMs, {DateTime? now}) {
   if (timestampMs <= 0) return '';
   final current = now ?? DateTime.now();

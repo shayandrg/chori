@@ -609,23 +609,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
       }
     }
 
-    final int? throttledBest =
-        _filter == _RouteFilter.fragment && !widget.fragmentProgress.running
-        ? throttledFragmentBestSpeed(
-            _fragList,
-            widget.directSpeed.speedBytesPerSec,
-          )
-        : null;
-    if (throttledBest != null) {
-      entries.add(
-        _FragmentThrottleNotice(
-          key: const ValueKey('fragment_throttle_notice'),
-          bestBytesPerSec: throttledBest,
-          directBytesPerSec: widget.directSpeed.speedBytesPerSec,
-        ),
-      );
-    }
-
     addSection(const RouteSectionLabel('Pinned'), pinned);
     final bool byOrderFound =
         _filter == _RouteFilter.bridge &&
@@ -1684,31 +1667,4 @@ class _MoreMenu extends StatelessWidget {
   }
 
   static void _noop() {}
-}
-
-class _FragmentThrottleNotice extends StatelessWidget {
-  const _FragmentThrottleNotice({
-    super.key,
-    required this.bestBytesPerSec,
-    required this.directBytesPerSec,
-  });
-
-  final int bestBytesPerSec;
-  final int directBytesPerSec;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = ChoriTheme.paletteOf(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
-      child: Text(
-        'Your internet provider is throttling Fragment routes: the best one '
-        'reaches ${formatBandwidth(bestBytesPerSec)} while your line does '
-        '${formatBandwidth(directBytesPerSec)}. No Fragment setting gets '
-        'around this on this network. Use a Bridge route instead.',
-        style: Theme.of(context).textTheme.bodySmall
-            ?.copyWith(fontSize: 13, color: p.mutedInk),
-      ),
-    );
-  }
 }
