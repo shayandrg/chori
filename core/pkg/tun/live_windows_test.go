@@ -311,8 +311,36 @@ func (r *liveRig) command(path, role string) *exec.Cmd {
 	return cmd
 }
 
-// check runs the programs at the same time and compares what they reach.
+// check runs the programs at the same time. What they reach must be right.
 func (r *liveRig) check(state string, want map[string]string) {
+	r.t.Helper()
+	for _, problem := range r.compare(state, want) {
+		r.t.Error(problem)
+	}
+}
+
+// checkSoon allows some time, because Windows avoids a DNS server for a while
+// after it could not reach it.
+func (r *liveRig) checkSoon(state string, within time.Duration, want map[string]string) {
+	r.t.Helper()
+	began := time.Now()
+	for {
+		problems := r.compare(state, want)
+		took := time.Since(began).Round(100 * time.Millisecond)
+		if len(problems) == 0 {
+			r.t.Logf("%s: all right after %v", state, took)
+			return
+		}
+		if took > within {
+			r.t.Errorf("%s: still wrong after %v: %s", state, took, strings.Join(problems, ", "))
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// compare returns what differs from want.
+func (r *liveRig) compare(state string, want map[string]string) (problems []string) {
 	r.t.Helper()
 	type result struct{ path, out string }
 	results := make(chan result, len(want))
@@ -333,9 +361,10 @@ func (r *liveRig) check(state string, want map[string]string) {
 		line = strings.TrimSpace(line)
 		r.t.Logf("%s %s: %s %s", time.Now().Format("15:04:05.0"), state, name, line)
 		if !strings.HasPrefix(line, want[got.path]) {
-			r.t.Errorf("%s: %s: want %s", state, name, want[got.path])
+			problems = append(problems, fmt.Sprintf("%s: %s: want %s", state, name, want[got.path]))
 		}
 	}
+	return problems
 }
 
 func (r *liveRig) start(path string) {
@@ -474,6 +503,6 @@ func TestWholePCLive(t *testing.T) {
 	r.start(holder)
 	r.tell("up for all")
 	r.tell("down")
-	r.check("disconnected", map[string]string{app: liveFree})
+	r.checkSoon("disconnected", 20*time.Second, map[string]string{app: liveFree})
 	r.clean()
 }
