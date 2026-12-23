@@ -10,7 +10,6 @@ import 'package:flutter/rendering.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'country_flag.dart';
-import 'fragment_icon.dart';
 import 'glass.dart';
 import 'route_icons.dart';
 
@@ -1609,14 +1608,13 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         mode == RouteMode.auto &&
         widget.autoPickedLabel != null &&
         widget.autoPickedLabel!.isNotEmpty;
-    final IconData icon = _routeModeIcon(mode);
 
     return GlassMenuRow(
       key: ValueKey('route_mode_option_${mode.name}'),
       label: mode.label,
       subtitle: showAutoSubtitle ? widget.autoPickedLabel : null,
       subtitleMono: showAutoSubtitle,
-      icon: icon,
+      icon: mode.icon,
       selected: selected,
       showCheck: false,
       labelWeight: mode == RouteMode.auto ? FontWeight.w700 : null,
@@ -1685,7 +1683,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         GlassMenuRow(
           key: const ValueKey('route_submenu_item_managed-vpngate'),
           label: 'Fastest server',
-          icon: _routeModeIcon(mode),
+          icon: mode.icon,
           selected: selectedId == _idOf(ProxyChainItem.vpnGate),
           showCheck: false,
           onTap: () => _selectSubmenuItem(mode, ProxyChainItem.vpnGate),
@@ -1700,18 +1698,13 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
           ? formatBandwidth(item.speedBytesPerSec)
           : '—';
       final String speedText = item.isVpnGate ? _relaySummary(item) : speed;
-      final IconData icon = isCdn || item.isWarp || item.isVpnGate
-          ? _routeModeIcon(mode)
-          : (item.label.toLowerCase().startsWith('bridge')
-                ? Icons.link_rounded
-                : Icons.call_split_rounded);
 
       return GlassMenuRow(
         key: ValueKey('route_submenu_item_${_idOf(item)}'),
         label: titleText,
         subtitle: speedText,
         subtitleMono: true,
-        icon: icon,
+        icon: mode.icon,
         country: item.server.country,
         mono: true,
         selected: isSelected,
@@ -2110,7 +2103,7 @@ String _relaySummary(ProxyChainItem item) => [
 List<GlassMenuItem<String>> _buildRouteMenuOptions({
   required List<ProxyChainItem> items,
   required Set<String> savedIds,
-  required bool isCdn,
+  required RouteMode mode,
   required String? selectedRouteId,
   required Color accentColor,
 }) {
@@ -2118,6 +2111,7 @@ List<GlassMenuItem<String>> _buildRouteMenuOptions({
     ProxyChainItem c, {
     required bool isSaved,
   }) {
+    final bool isCdn = mode == RouteMode.cdn;
     final String primaryTitle = isCdn ? c.hop.address : c.label;
     final String titleText = c.failed
         ? primaryTitle
@@ -2132,11 +2126,7 @@ List<GlassMenuItem<String>> _buildRouteMenuOptions({
       selected: c.hop.id == selectedRouteId,
       mono: true,
       country: c.server.country,
-      icon: isCdn
-          ? Icons.cloud_outlined
-          : (c.label.toLowerCase().startsWith('bridge')
-                ? Icons.link_rounded
-                : Icons.call_split_rounded),
+      icon: mode.icon,
       trailing: isSaved
           ? Icon(Icons.bookmark_rounded, size: 16, color: accentColor)
           : null,
@@ -2555,7 +2545,7 @@ class _SchemaRoutePath extends StatelessWidget {
                       subtitle: _relaySummary(server),
                       selected: _idOf(server) == selectedRouteId,
                       mono: true,
-                      icon: _routeModeIcon(RouteMode.vpnGate),
+                      icon: selectedRouteMode.icon,
                       country: server.server.country,
                     ),
                 ],
@@ -2563,7 +2553,7 @@ class _SchemaRoutePath extends StatelessWidget {
                   _buildRouteMenuOptions(
                     items: effectiveCdns,
                     savedIds: savedCdnIds,
-                    isCdn: true,
+                    mode: selectedRouteMode,
                     selectedRouteId: selectedRouteId,
                     accentColor: p.accent,
                   ),
@@ -2572,7 +2562,7 @@ class _SchemaRoutePath extends StatelessWidget {
                   _buildRouteMenuOptions(
                     items: effectiveFragments,
                     savedIds: savedFragmentIds,
-                    isCdn: false,
+                    mode: selectedRouteMode,
                     selectedRouteId: selectedRouteId,
                     accentColor: p.accent,
                   ),
@@ -2581,7 +2571,7 @@ class _SchemaRoutePath extends StatelessWidget {
                   _buildRouteMenuOptions(
                     items: effectiveChains,
                     savedIds: savedBridgeIds,
-                    isCdn: false,
+                    mode: selectedRouteMode,
                     selectedRouteId: selectedRouteId,
                     accentColor: p.accent,
                   ),
@@ -2645,12 +2635,16 @@ class _SchemaRoutePath extends StatelessWidget {
     final Color routeIconColor = hasItems || isVpnGate
         ? nodeIconColor
         : p.mutedInk;
-    final bool showCdnIcon =
-        (activeTarget != null && effectiveIsCdn) ||
-        (activeTarget == null && selectedRouteMode == RouteMode.cdn);
-    final bool showFragmentIcon =
-        (activeTarget != null && effectiveIsFragment) ||
-        (activeTarget == null && selectedRouteMode == RouteMode.fragment);
+    // Auto shows the method of the route it picked, or Bridge before that.
+    final RouteMode method = selectedRouteMode.isManaged
+        ? selectedRouteMode
+        : activeTarget == null && selectedRouteMode != RouteMode.auto
+        ? selectedRouteMode
+        : effectiveIsCdn
+        ? RouteMode.cdn
+        : effectiveIsFragment
+        ? RouteMode.fragment
+        : RouteMode.bridge;
     final String emptyLabel = switch (selectedRouteMode) {
       RouteMode.cdn => 'No CDN',
       RouteMode.fragment => 'No Fragment',
@@ -2735,31 +2729,12 @@ class _SchemaRoutePath extends StatelessWidget {
                   iconSize: iconSize,
                   iconColor: routeIconColor,
                   country: routeCountry,
-                  child: showCdnIcon
-                      ? Icon(
-                          Icons.cloud_outlined,
-                          key: const ValueKey('cdn_cloud_icon'),
-                          size: iconSize,
-                          color: routeIconColor,
-                        )
-                      : (showFragmentIcon
-                            ? FragmentSplitIcon(
-                                key: const ValueKey('fragment_split_icon'),
-                                size: iconSize,
-                                color: routeIconColor,
-                              )
-                            : selectedRouteMode.isManaged
-                            ? Icon(
-                                _routeModeIcon(selectedRouteMode),
-                                key: const ValueKey('managed_route_icon'),
-                                size: iconSize,
-                                color: routeIconColor,
-                              )
-                            : _BridgeRoadIcon(
-                                key: const ValueKey('bridge_road_icon'),
-                                size: iconSize + 2,
-                                color: routeIconColor,
-                              )),
+                  child: Icon(
+                    method.icon,
+                    key: const ValueKey('route_method_icon'),
+                    size: iconSize,
+                    color: routeIconColor,
+                  ),
                 );
 
                 if (isAutoLocked) {
@@ -2890,17 +2865,6 @@ class _SchemaRoutePath extends StatelessWidget {
   }
 }
 
-IconData _routeModeIcon(RouteMode mode) => switch (mode) {
-  RouteMode.warp => Icons.private_connectivity_rounded,
-  RouteMode.psiphon => Icons.alt_route_rounded,
-  RouteMode.vpnGate => Icons.vpn_lock_rounded,
-  RouteMode.tor => Icons.hub_outlined,
-  RouteMode.auto => Icons.speed_rounded,
-  RouteMode.cdn => Icons.cloud_outlined,
-  RouteMode.fragment => Icons.call_split_rounded,
-  RouteMode.bridge => Icons.link_rounded,
-};
-
 class _SchemaIconBox extends StatelessWidget {
   const _SchemaIconBox({
     this.icon,
@@ -3017,83 +2981,6 @@ class _DesktopPcPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DesktopPcPainter oldDelegate) {
-    return oldDelegate.color != color;
-  }
-}
-
-/// Vector icon matching Iconify `iconoven:bridge-road`.
-class _BridgeRoadIcon extends StatelessWidget {
-  const _BridgeRoadIcon({super.key, required this.size, required this.color});
-
-  final double size;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(painter: _BridgeRoadPainter(color: color)),
-    );
-  }
-}
-
-class _BridgeRoadPainter extends CustomPainter {
-  const _BridgeRoadPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 24.0, size.height / 24.0);
-    // Center the bridge artwork (y: 9.25..18.0 -> center 13.625) vertically in 24x24.
-    canvas.translate(0, -1.625);
-
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
-
-    // Road deck: <rect width="18.5" height="2.5" x="2.75" y="9.25" rx=".75"/>
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTWH(2.75, 9.25, 18.5, 2.5),
-        const Radius.circular(0.75),
-      ),
-      paint,
-    );
-
-    final path = Path()
-      // Arch: M5 18a9 9 0 0 1 14 0
-      ..moveTo(5, 18)
-      ..arcToPoint(
-        const Offset(19, 18),
-        radius: const Radius.circular(9),
-        largeArc: false,
-        clockwise: true,
-      )
-      // Pillars: M5 11.75V18 m14-6.25V18 M9 11.75v3.4 m3-3.4v2.9 m3-2.9v3.4
-      ..moveTo(5, 11.75)
-      ..lineTo(5, 18)
-      ..moveTo(19, 11.75)
-      ..lineTo(19, 18)
-      ..moveTo(9, 11.75)
-      ..lineTo(9, 15.15)
-      ..moveTo(12, 11.75)
-      ..lineTo(12, 14.65)
-      ..moveTo(15, 11.75)
-      ..lineTo(15, 15.15);
-
-    canvas.drawPath(path, paint);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _BridgeRoadPainter oldDelegate) {
     return oldDelegate.color != color;
   }
 }

@@ -9,6 +9,7 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'glass.dart';
+import 'route_icons.dart';
 import 'tor_circuit_dialog.dart';
 
 enum ChainSortMode { fastest, orderFound }
@@ -1037,19 +1038,19 @@ class _ChainListPanelState extends State<ChainListPanel> {
 }
 
 enum _RouteFilter {
-  all('All', Icons.refresh_rounded),
-  fragment('Fragment', Icons.call_split_rounded),
-  cdn('CDN', Icons.cloud_outlined),
-  bridge('Bridge', Icons.link_rounded),
-  warp('WARP', Icons.private_connectivity_rounded),
-  psiphon('Psiphon', Icons.alt_route_rounded),
-  vpnGate('VPN Gate', Icons.vpn_lock_rounded),
-  tor('Tor', Icons.hub_outlined);
+  all('All', RouteMode.auto),
+  fragment('Fragment', RouteMode.fragment),
+  cdn('CDN', RouteMode.cdn),
+  bridge('Bridge', RouteMode.bridge),
+  warp('WARP', RouteMode.warp),
+  psiphon('Psiphon', RouteMode.psiphon),
+  vpnGate('VPN Gate', RouteMode.vpnGate),
+  tor('Tor', RouteMode.tor);
 
-  const _RouteFilter(this.label, this.icon);
+  const _RouteFilter(this.label, this.mode);
 
   final String label;
-  final IconData icon;
+  final RouteMode mode;
 
   String get scanLabel => switch (this) {
     all => 'Scan all',
@@ -1623,7 +1624,7 @@ class _MoreMenu extends StatelessWidget {
         for (final f in _RouteFilter.values)
           if (f != _RouteFilter.all &&
               (f != _RouteFilter.tor || Platform.isWindows))
-            item(f.icon, f.scanLabel, scanOf(f)),
+            item(f.mode.icon, f.scanLabel, scanOf(f)),
         const GlassMenuGap<VoidCallback>(),
         if (onRetest != null)
           item(

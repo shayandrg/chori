@@ -3,6 +3,31 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../models/models.dart';
+
+/// Glyphs in `assets/RouteIcons.ttf`.
+abstract final class RouteIcons {
+  static const tor = IconData(0xE001, fontFamily: 'RouteIcons');
+  static const psiphon = IconData(0xE002, fontFamily: 'RouteIcons');
+  static const cloudflare = IconData(0xE003, fontFamily: 'RouteIcons');
+  static const fragment = IconData(0xE004, fontFamily: 'RouteIcons');
+  static const bridge = IconData(0xE005, fontFamily: 'RouteIcons');
+}
+
+extension RouteModeIcon on RouteMode {
+  /// Every place that shows a method uses this icon.
+  IconData get icon => switch (this) {
+    RouteMode.auto => Icons.speed_rounded,
+    RouteMode.cdn => Icons.cloud_outlined,
+    RouteMode.fragment => RouteIcons.fragment,
+    RouteMode.bridge => RouteIcons.bridge,
+    RouteMode.warp => RouteIcons.cloudflare,
+    RouteMode.psiphon => RouteIcons.psiphon,
+    RouteMode.vpnGate => Icons.vpn_lock_rounded,
+    RouteMode.tor => RouteIcons.tor,
+  };
+}
+
 /// Vector icon matching Iconify `uix-sharp:auto-route`.
 class AutoRouteIcon extends StatelessWidget {
   const AutoRouteIcon({super.key, required this.size, required this.color});

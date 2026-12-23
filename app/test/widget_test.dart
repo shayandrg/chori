@@ -27,6 +27,10 @@ import 'package:chori_connect/widgets/glass_bottom_nav.dart';
 import 'package:chori_connect/widgets/route_icons.dart';
 import 'package:chori_connect/widgets/routing_page.dart';
 
+IconData? _methodIcon(WidgetTester tester) => tester
+    .widget<Icon>(find.byKey(const ValueKey('route_method_icon')))
+    .icon;
+
 void main() {
   test('System proxy is desktop only, including saved selections', () {
     for (final os in ['android', 'ios']) {
@@ -148,7 +152,7 @@ void main() {
       expect(titleRect.bottom, lessThan(exitLabelRect.top));
       expect(exitLabelRect.bottom, lessThan(routeModeRect.top));
       expect(find.byKey(const ValueKey('desktop_pc_icon')), findsOneWidget);
-      expect(find.byKey(const ValueKey('bridge_road_icon')), findsOneWidget);
+      expect(_methodIcon(tester), RouteMode.bridge.icon);
       expect(
         find.byKey(const ValueKey('server_internet_icon')),
         findsOneWidget,
@@ -3500,7 +3504,7 @@ void main() {
       // Center path box displays the selected CDN address and right box displays CDN provider
       expect(find.text('192.0.2.38'), findsOneWidget);
       expect(find.text('Cloudflare'), findsOneWidget);
-      expect(find.byKey(const ValueKey('cdn_cloud_icon')), findsOneWidget);
+      expect(_methodIcon(tester), RouteMode.cdn.icon);
 
       // Tapping CDN opens CDNs Page 2 without switching routeMode; tapping www.gnome.org selects CDN + switches mode
       await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
@@ -4083,10 +4087,7 @@ void main() {
         }
         expect(connectPayload?['chainId'], 'frag-tls-sni-split');
         expect(connectPayload?['direct'], isTrue);
-        expect(
-          find.byKey(const ValueKey('fragment_split_icon')),
-          findsOneWidget,
-        );
+        expect(_methodIcon(tester), RouteMode.fragment.icon);
         expect(find.text('Fragment 101'), findsOneWidget);
 
         // Routes page: one list, fastest first, direct speed in the header,

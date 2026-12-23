@@ -20,9 +20,13 @@ flutter:
   assets:
     - assets/chori-logo.png
     - assets/TwemojiCountryFlags-LICENSE.md
+    - assets/RouteIcons-LICENSE.md
   fonts:
     - family: TorCountryFlags
       fonts:
         - asset: assets/TwemojiCountryFlags.ttf
+    - family: RouteIcons
+      fonts:
+        - asset: assets/RouteIcons.ttf
   shaders:
     - shaders/liquid_glass.frag

@@ -14,6 +14,7 @@ import 'package:chori_connect/widgets/chain_list_panel.dart';
 import 'package:chori_connect/widgets/connection_deck.dart';
 import 'package:chori_connect/widgets/country_flag.dart';
 import 'package:chori_connect/widgets/glass.dart';
+import 'package:chori_connect/widgets/route_icons.dart';
 
 const _bridge = ProxyChainItem(
   index: 1,
@@ -1278,8 +1279,10 @@ void main() {
         expect(deck().selectedRouteMode, RouteMode.psiphon);
         expect(shows('Psiphon'), isTrue);
         expect(
-          find.byKey(const ValueKey('managed_route_icon')),
-          findsOneWidget,
+          tester
+              .widget<Icon>(find.byKey(const ValueKey('route_method_icon')))
+              .icon,
+          RouteIcons.psiphon,
         );
 
         await tester.tap(power);
