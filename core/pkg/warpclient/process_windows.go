@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/choriconnect/chori-core/pkg/realcard"
 	"golang.org/x/sys/windows"
 )
 
@@ -70,4 +71,4 @@ func keepReadable(dir string) {
 	}
 }
 
-func markSocket(int) func(string, string, syscall.RawConn) error { return nil }
+func markSocket(int) func(string, string, syscall.RawConn) error { return realcard.Control }

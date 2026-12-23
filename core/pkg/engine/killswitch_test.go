@@ -350,3 +350,42 @@ func TestProxyRequestLiftsADroppedVPN(t *testing.T) {
 		}
 	}
 }
+
+// fakeSelector is a fake Windows tunnel that can be limited to some apps.
+type fakeSelector struct {
+	fakeCaptureTun
+	apps *[]string
+}
+
+func (f *fakeSelector) SelectApps(apps *[]string) { f.set(func() { f.apps = apps }) }
+func (f *fakeSelector) SelectedOnly() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.apps != nil
+}
+
+func TestDroppedVPNSaysWhichAppsAreBlocked(t *testing.T) {
+	fake := &fakeSelector{fakeCaptureTun: fakeCaptureTun{fakeTunManager: fakeTunManager{elevated: true}}}
+	eng, req := vpnSession(t, fake, &fake.fakeTunManager)
+	if fake.SelectedOnly() {
+		t.Fatal("a VPN for every app is limited")
+	}
+	req.SelectedApps = &[]string{"app.exe"}
+	if st, err := eng.Connect(req); err != nil || !st.Connected || st.SelectedAppsOnly {
+		t.Fatalf("connect: %v %+v", err, st)
+	}
+	if !fake.SelectedOnly() {
+		t.Fatal("the selection did not reach the tunnel")
+	}
+	gone := errors.New("card is gone")
+	fake.set(func() { fake.prepareErr, fake.attachErr, fake.healthErr = gone, gone, gone })
+	waitFor(t, "the lock", func() bool { return eng.Status().KillSwitchLocked })
+	if st := eng.Status(); !st.SelectedAppsOnly || !strings.Contains(st.Error, "your selected apps are blocked") {
+		t.Fatalf("status=%+v", st)
+	}
+	fake.set(func() { fake.prepareErr, fake.attachErr, fake.healthErr = nil, nil, nil })
+	waitFor(t, "the recovery", func() bool { return eng.Status().Connected })
+	if st := eng.Status(); st.SelectedAppsOnly {
+		t.Fatalf("still limited after the recovery: %+v", st)
+	}
+}

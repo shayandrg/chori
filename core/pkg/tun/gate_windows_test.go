@@ -17,7 +17,7 @@ import (
 )
 
 func TestBlockRulesCoverEveryLayer(t *testing.T) {
-	rules := blockRules()
+	rules := blockRules(false)
 	if len(rules) > maxGateRules {
 		t.Fatalf("%d rules, but only %d are ever deleted", len(rules), maxGateRules)
 	}
@@ -38,6 +38,40 @@ func TestBlockRulesCoverEveryLayer(t *testing.T) {
 	for _, layer := range gateLayers {
 		if !catchAll[layer.id] {
 			t.Errorf("nothing blocks layer %v", layer.id)
+		}
+	}
+}
+
+func TestSelectedAppsLeaveOthersAlone(t *testing.T) {
+	ids := map[wf.RuleID]bool{}
+	for _, r := range blockRules(true) {
+		if r.Action != wf.ActionPermit || len(r.Conditions) == 0 {
+			t.Errorf("a rule for every app: %+v", r)
+		}
+		ids[r.ID] = true
+	}
+	for n := range 3 {
+		rules := programRules(n, "app.exe", "app")
+		if len(rules) != rulesPerProgram {
+			t.Fatalf("%d rules, but %d are deleted", len(rules), rulesPerProgram)
+		}
+		blocked := map[wf.LayerID]bool{}
+		for _, r := range rules {
+			if ids[r.ID] || r.Persistent || r.Sublayer != gateSublayer || r.Action != wf.ActionBlock {
+				t.Errorf("bad rule %+v", r)
+			}
+			ids[r.ID] = true
+			if r.Conditions[0].Field != wf.FieldALEAppID {
+				t.Errorf("a block that is not limited to the app: %+v", r)
+			}
+			if len(r.Conditions) == 1 {
+				blocked[r.Layer] = r.Weight < weightNearby
+			}
+		}
+		for _, layer := range gateLayers {
+			if !blocked[layer.id] {
+				t.Errorf("nothing blocks the app in layer %v", layer.id)
+			}
 		}
 	}
 }
@@ -212,7 +246,7 @@ func TestGateLive(t *testing.T) {
 	}
 	left := func() bool {
 		t.Helper()
-		found, err := blockLeftBehind()
+		found, _, err := blockLeftBehind()
 		if err != nil {
 			t.Fatal(err)
 		}

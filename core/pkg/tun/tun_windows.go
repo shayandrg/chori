@@ -5,52 +5,35 @@ package tun
 import (
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 
-	"github.com/choriconnect/chori-core/pkg/ndisvpn"
+	"github.com/choriconnect/chori-core/pkg/geodata"
+	"github.com/choriconnect/chori-core/pkg/realcard"
+	"github.com/choriconnect/chori-core/pkg/winvpn"
 	"github.com/xtls/xray-core/core"
 	"golang.org/x/sys/windows"
 )
 
-var (
-	iphlpapi              = syscall.NewLazyDLL("iphlpapi.dll")
-	procGetBestRoute      = iphlpapi.NewProc("GetBestRoute")
-	procGetIpForwardTable = iphlpapi.NewProc("GetIpForwardTable")
-)
-
-type mibIPForwardRow struct {
-	ForwardDest      uint32
-	ForwardMask      uint32
-	ForwardPolicy    uint32
-	ForwardNextHop   uint32
-	ForwardIfIndex   uint32
-	ForwardType      uint32
-	ForwardProto     uint32
-	ForwardAge       uint32
-	ForwardNextHopAS uint32
-	ForwardMetric1   uint32
-	ForwardMetric2   uint32
-	ForwardMetric3   uint32
-	ForwardMetric4   uint32
-	ForwardMetric5   uint32
-}
-
 type windowsTunManager struct {
-	mu           sync.Mutex
 	elevatedOnce sync.Once
 	elevated     bool
-	origIfIndex  uint32
-	origGateway  string
-	origIface    string
-	ndisSess     *ndisvpn.Session
-	active       bool
 	gate         gate
+
+	ops sync.Mutex // one change to the VPN at a time
+
+	mu        sync.Mutex
+	sess      *winvpn.Session
+	selection *[]string // what SelectApps asked for, nil for every app
+	apps      *appSet   // what the gate enforces, nil for every app
+	locked    bool      // the gate is set up for apps
+	open      bool      // apps may use the card
+	stop      chan struct{}
 }
 
 func New() Manager {
@@ -69,136 +52,254 @@ func (m *windowsTunManager) IsElevated() bool {
 }
 
 func (m *windowsTunManager) PrepareBeforeStart(tunName string, tunFD int) (int32, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if !m.IsElevated() {
-		return 0, "", fmt.Errorf("administrator privileges are required for System VPN (NDIS) mode on Windows")
+		return 0, "", errors.New("administrator privileges are required for System VPN mode on Windows")
 	}
-
-	if err := ndisvpn.CheckAvailable(); err != nil {
-		return 0, "", err
-	}
-
-	// Clean up any legacy Wintun half-default routes if an older build left them behind.
-	if !m.active {
+	if m.session() == nil {
+		// Routes of a very old version, which outlived its card.
 		_ = runHidden("route", "delete", "0.0.0.0", "mask", "128.0.0.0", "172.19.0.2")
 		_ = runHidden("route", "delete", "128.0.0.0", "mask", "128.0.0.0", "172.19.0.2")
 	}
-
-	ifIdx, gw, ifaceName, err := findDefaultRouteWindows()
-	// Adapters drop briefly right after the driver is installed.
-	for i := 0; err != nil && i < 20; i++ {
+	// A network that just came up needs a moment.
+	for range 20 {
+		if m.PhysicalInterfaceIndex() != 0 {
+			return 0, "", nil
+		}
 		time.Sleep(500 * time.Millisecond)
-		ifIdx, gw, ifaceName, err = findDefaultRouteWindows()
 	}
+	return 0, "", errors.New("this PC has no internet connection")
+}
+
+func (m *windowsTunManager) session() *winvpn.Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sess
+}
+
+// SelectApps limits the next tunnel to these apps, or to none with nil.
+func (m *windowsTunManager) SelectApps(apps *[]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.selection = apps
+}
+
+// lock takes the network from every app that belongs in the tunnel, and
+// returns those apps for the session.
+func (m *windowsTunManager) lock() (winvpn.Apps, error) {
+	m.mu.Lock()
+	m.open = false
+	selection, apps := m.selection, m.apps
+	same := m.locked && apps.covers(selection)
+	m.mu.Unlock()
+	if same {
+		// Setting up the same rules again takes a second or two.
+		if err := m.gate.allow(nil); err != nil {
+			return nil, err
+		}
+		if apps == nil {
+			return nil, nil
+		}
+		return apps, nil
+	}
+	if selection == nil {
+		if err := m.gate.close(); err != nil {
+			return nil, err
+		}
+		m.setApps(nil)
+		return nil, nil
+	}
+	apps = newAppSet(*selection, selectionMemory(), m.gate.block)
+	blocked, err := m.gate.closeSelected(apps.find())
 	if err != nil {
-		return 0, "", fmt.Errorf("detect default route: %w", err)
+		return nil, err
 	}
-	m.origIfIndex = ifIdx
-	m.origGateway = gw
-	m.origIface = ifaceName
-	return 0, "", nil
+	apps.adopt(blocked)
+	m.setApps(apps)
+	return apps, nil
+}
+
+func (m *windowsTunManager) setApps(apps *appSet) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.apps, m.locked = apps, true
+}
+
+func selectionMemory() string {
+	return filepath.Join(filepath.Dir(geodata.DefaultDataDir()), "selected-apps.json")
+}
+
+// unlock lets apps use the card.
+func (m *windowsTunManager) unlock(sess *winvpn.Session) error {
+	m.mu.Lock()
+	apps := m.apps
+	m.mu.Unlock()
+	if apps != nil {
+		if err := m.gate.guideNames(sess.LUID()); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	m.open = true
+	m.mu.Unlock()
+	return m.allow(sess)
+}
+
+func (m *windowsTunManager) allow(sess *winvpn.Session) error {
+	luids, err := overlays(sess.LUID())
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.apps != nil {
+		luids = nil // the others are not blocked in the first place
+	}
+	if !m.open || m.sess != sess {
+		return nil
+	}
+	return m.gate.allow(append(luids, sess.LUID()))
 }
 
 func (m *windowsTunManager) AttachCore(instAny any) error {
 	inst, ok := instAny.(*core.Instance)
 	if !ok || inst == nil {
-		return fmt.Errorf("invalid xray core instance for NDIS VPN")
+		return errors.New("invalid xray core instance for the VPN")
 	}
+	m.ops.Lock()
+	defer m.ops.Unlock()
 
-	// Apps are blocked from here until capture covers their adapter.
-	if err := m.gate.close(); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	if m.ndisSess != nil {
-		_ = m.ndisSess.Close()
-		m.ndisSess = nil
-		m.active = false
-	}
-	m.mu.Unlock()
-
-	sess, err := ndisvpn.Start(inst, m.gate.allow)
+	// Apps are blocked from here until the card carries their traffic.
+	apps, err := m.lock()
 	if err != nil {
 		return err
 	}
+	if sess := m.session(); sess != nil {
+		if sess.SwapCore(inst, apps) == nil {
+			return m.unlock(sess)
+		}
+		m.closeSession()
+	}
 
+	sess, err := winvpn.Open(cardName, inst, apps, realcard.NameServers)
+	if err != nil {
+		return err
+	}
+	stop := make(chan struct{})
 	m.mu.Lock()
-	m.ndisSess = sess
-	m.active = true
+	m.sess, m.stop = sess, stop
 	m.mu.Unlock()
+	err = func() error {
+		if err := m.unlock(sess); err != nil {
+			return err
+		}
+		return sess.Route()
+	}()
+	if err != nil {
+		m.closeSession()
+		return err
+	}
+	go m.watch(sess, stop)
 	return nil
 }
 
-// SwapCore atomically switches the live NDIS capture session to a new Xray instance
-// without detaching adapters, preventing packet leaks and resetting stale sockets.
-func (m *windowsTunManager) SwapCore(instAny any) error {
-	inst, ok := instAny.(*core.Instance)
-	if !ok || inst == nil {
-		return fmt.Errorf("invalid xray core instance for NDIS VPN")
-	}
+const cardName = "chori0"
 
-	m.mu.Lock()
-	sess := m.ndisSess
-	active := m.active
-	m.mu.Unlock()
+// SwapCore moves the card to a new Xray instance. The card stays up, so no
+// connection can go around it.
+func (m *windowsTunManager) SwapCore(instAny any) error { return m.AttachCore(instAny) }
 
-	if !active || sess == nil {
-		return m.AttachCore(inst)
+// watch keeps the firewall in step with what starts and connects on this PC.
+func (m *windowsTunManager) watch(sess *winvpn.Session, stop <-chan struct{}) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var searched *appSet
+	for {
+		m.mu.Lock()
+		apps := m.apps
+		m.mu.Unlock()
+		if apps != nil {
+			apps.scan()
+			if searched != apps {
+				searched = apps
+				go apps.searchFolders(stop)
+			}
+		}
+		_ = m.allow(sess)
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
 	}
-	if err := sess.SwapCore(inst); err != nil {
-		return m.AttachCore(inst)
-	}
-	return nil
 }
 
+func (m *windowsTunManager) closeSession() error {
+	m.mu.Lock()
+	sess, stop := m.sess, m.stop
+	m.sess, m.stop, m.open = nil, nil, false
+	m.mu.Unlock()
+	if sess == nil {
+		return nil
+	}
+	close(stop)
+	return sess.Close()
+}
+
+// ResetActiveConnections ends the tunnel before the core behind it closes.
 func (m *windowsTunManager) ResetActiveConnections() {
 	m.mu.Lock()
-	sess := m.ndisSess
-	active := m.active
+	sess, apps := m.sess, m.apps
 	m.mu.Unlock()
-	if active && sess != nil {
-		sess.ResetActiveConnections()
+	if sess == nil {
+		return
+	}
+	if apps == nil {
+		sess.Block(nil)
+	} else {
+		sess.Block(apps)
 	}
 }
 
 func (m *windowsTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsServer string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.active || m.ndisSess == nil {
-		return fmt.Errorf("NDIS packet capture session not attached")
+	sess := m.session()
+	if sess == nil {
+		return errors.New("the VPN network card is not up")
 	}
-	return m.ndisSess.Health()
+	return sess.Health()
 }
 
 func (m *windowsTunManager) UpdateHopRoute(hopIP string) error {
 	return nil
 }
 
-// Block keeps capture attached, because traffic from WSL and virtual machines
-// does not pass the firewall engine.
+// Block keeps the card, because traffic from WSL and virtual machines does not
+// pass the firewall engine, and because apps that were not selected use it too.
 func (m *windowsTunManager) Block() error {
-	m.mu.Lock()
-	sess := m.ndisSess
-	m.mu.Unlock()
-	if sess != nil {
-		sess.Block()
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	apps, err := m.lock()
+	sess := m.session()
+	if sess == nil {
+		return err
 	}
-	return m.gate.close()
+	sess.Block(apps)
+	if sess.Health() != nil {
+		// Without the card, apps that were not selected are direct again.
+		return errors.Join(err, m.closeSession())
+	}
+	if apps != nil {
+		err = errors.Join(err, m.gate.guideNames(sess.LUID()))
+	}
+	return err
 }
 
 func (m *windowsTunManager) Teardown() error {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	err := m.closeSession()
 	m.mu.Lock()
-	sess := m.ndisSess
-	m.ndisSess = nil
-	m.active = false
+	m.apps, m.locked = nil, false
 	m.mu.Unlock()
-
-	var err error
-	if sess != nil {
-		err = sess.Close()
-	}
 	return errors.Join(err, m.gate.release())
 }
 
@@ -207,96 +308,27 @@ func (m *windowsTunManager) Blocked() bool {
 	if !m.IsElevated() {
 		return false
 	}
-	left, _ := blockLeftBehind()
+	left, _, _ := blockLeftBehind()
 	return left
 }
 
-func (m *windowsTunManager) VerifyTunnelHealth() error {
-	m.mu.Lock()
-	active := m.active
-	sess := m.ndisSess
-	m.mu.Unlock()
+// SelectedOnly reports whether a block covers the selected apps and no others.
+func (m *windowsTunManager) SelectedOnly() bool { return m.gate.selectedOnly() }
 
-	if !active || sess == nil {
-		return nil
+func (m *windowsTunManager) VerifyTunnelHealth() error {
+	if sess := m.session(); sess != nil {
+		return sess.Health()
 	}
-	return sess.Health()
+	return nil
 }
 
+// PhysicalInterfaceIndex is the card that leads to the internet without chori.
 func (m *windowsTunManager) PhysicalInterfaceIndex() uint32 {
-	m.mu.Lock()
-	origIdx := m.origIfIndex
-	m.mu.Unlock()
-	if liveIdx := findPhysicalDefaultIfIndexWindows(0); liveIdx > 0 {
-		return liveIdx
-	}
-	return origIdx
+	return realcard.Index(netip.AddrFrom4([4]byte{1, 1, 1, 1}))
 }
 
 func (m *windowsTunManager) DirectSocketMark() int32 {
 	return 0
-}
-
-func findDefaultRouteWindows() (uint32, string, string, error) {
-	// Target 1.1.1.1 (0x01010101 in network byte order)
-	var row mibIPForwardRow
-	destIP := uint32(0x01010101)
-	r1, _, _ := procGetBestRoute.Call(uintptr(destIP), 0, uintptr(unsafe.Pointer(&row)))
-	if r1 != 0 {
-		return 0, "", "", fmt.Errorf("GetBestRoute returned %d", r1)
-	}
-
-	b := (*[4]byte)(unsafe.Pointer(&row.ForwardNextHop))
-	gw := net.IPv4(b[0], b[1], b[2], b[3]).String()
-	ifaceName := ""
-	if ifaces, err := net.Interfaces(); err == nil {
-		for _, iface := range ifaces {
-			if uint32(iface.Index) == row.ForwardIfIndex {
-				ifaceName = iface.Name
-				break
-			}
-		}
-	}
-	return row.ForwardIfIndex, gw, ifaceName, nil
-}
-
-func findPhysicalDefaultIfIndexWindows(excludeIfIdx uint32) uint32 {
-	const errInsufficientBuffer = 122
-	var size uint32
-	r1, _, _ := procGetIpForwardTable.Call(0, uintptr(unsafe.Pointer(&size)), 0)
-	if r1 != errInsufficientBuffer || size < 4 {
-		return 0
-	}
-	buf := make([]byte, size)
-	r1, _, _ = procGetIpForwardTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0)
-	if r1 != 0 {
-		return 0
-	}
-	numEntries := *(*uint32)(unsafe.Pointer(&buf[0]))
-	rowSize := uint32(unsafe.Sizeof(mibIPForwardRow{}))
-	if uint64(4)+uint64(numEntries)*uint64(rowSize) > uint64(len(buf)) {
-		return 0
-	}
-	var bestIdx uint32
-	var bestMetric uint32
-	for i := uint32(0); i < numEntries; i++ {
-		row := (*mibIPForwardRow)(unsafe.Pointer(&buf[4+i*rowSize]))
-		if row.ForwardDest != 0 || row.ForwardMask != 0 {
-			continue
-		}
-		if row.ForwardIfIndex == 0 || row.ForwardIfIndex == excludeIfIdx {
-			continue
-		}
-		iface, err := net.InterfaceByIndex(int(row.ForwardIfIndex))
-		if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		if bestIdx == 0 || row.ForwardMetric1 < bestMetric {
-			bestIdx = row.ForwardIfIndex
-			bestMetric = row.ForwardMetric1
-		}
-	}
-	return bestIdx
 }
 
 func runHidden(name string, args ...string) error {

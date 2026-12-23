@@ -47,6 +47,7 @@ class _FakeCore extends CoreClient {
   int failures = 0;
   bool dead = false;
   int connects = 0;
+  List<String>? selectedApps;
   int disconnects = 0;
   void Function(EngineStatus)? _onStatus;
 
@@ -93,8 +94,10 @@ class _FakeCore extends CoreClient {
     bool allowLan = true,
     String dnsServer = '1.1.1.1',
     RoutingConfig? routing,
+    List<String>? selectedApps,
   }) async {
     connects++;
+    this.selectedApps = selectedApps;
     if (failures > 0) {
       failures--;
       throw const CoreApiException('no network');
@@ -160,6 +163,7 @@ void main() {
         selectedBridgeId: 'b1',
         selectedRouteMode: RouteMode.bridge,
         selectedMode: mode,
+        selectedApps: const ['browser.exe'],
         wasConnected: true,
       ),
     );
@@ -473,5 +477,55 @@ void main() {
       deck(busy: true, error: 'The VPN was interrupted — $blocked'),
     );
     expect(banner, findsOneWidget);
+  });
+
+  testWidgets('A dropped VPN for selected apps does not claim to block all', (
+    tester,
+  ) async {
+    final status = EngineStatus.fromJson(const {
+      'mode': 'tun',
+      'killSwitchActive': true,
+      'killSwitchLocked': true,
+      'selectedAppsOnly': true,
+      'error':
+          'VPN tunnel interrupted (card is gone) — your selected apps are '
+          'blocked to prevent direct leaks',
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ChoriTheme.build(Brightness.dark),
+        home: Scaffold(
+          body: ConnectionDeck(
+            status: status,
+            progress: const ScanProgress(),
+            selectedChain: null,
+            selectedMode: TunnelMode.selectedApps,
+            chains: const [],
+            busyConnecting: false,
+            connectError: status.error,
+            onModeChanged: (_) {},
+            onToggleConnect: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Selected apps blocked'), findsOneWidget);
+    expect(find.text('All traffic blocked'), findsNothing);
+    expect(find.textContaining('Reason: card is gone'), findsOneWidget);
+  });
+
+  testWidgets('Only the selected-apps mode limits the VPN', (tester) async {
+    final (all, _, _) = await open(tester, _off);
+    expect(all.connects, 1);
+    expect(all.selectedApps, isNull);
+    await tester.pumpWidget(const SizedBox());
+
+    final (some, _, _) = await open(
+      tester,
+      _off,
+      mode: TunnelMode.selectedApps,
+    );
+    expect(some.connects, 1);
+    expect(some.selectedApps, ['browser.exe']);
   });
 }

@@ -32,7 +32,7 @@ import (
 	"github.com/xtls/xray-core/transport"
 )
 
-// Engine coordinates config scanning, active Xray tunnel instances, system proxy, NDIS/TUN, and live stats.
+// Engine coordinates config scanning, active Xray tunnel instances, system proxy, VPN, and live stats.
 type Engine struct {
 	connectMu       sync.Mutex
 	tor             *torclient.Client
@@ -125,6 +125,15 @@ func (e *Engine) adoptBlock() {
 	e.status.KillSwitchActive = true
 	e.status.KillSwitchLocked = true
 	e.status.Error = "chori stopped while the VPN was on, so all traffic is blocked"
+	if e.blocksSelectedOnly() {
+		e.status.SelectedAppsOnly = true
+		e.status.Error = "chori stopped while the VPN was on, so your selected apps are blocked"
+	}
+}
+
+func (e *Engine) blocksSelectedOnly() bool {
+	s, ok := e.tunMgr.(tun.AppSelector)
+	return ok && s.SelectedOnly()
 }
 
 func (e *Engine) geodataDownloadHints() geodata.DownloadHints {
@@ -575,6 +584,9 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		req.Routing = &d
 	}
 	routingKey := xraywrap.RoutingConfigHash(req.Routing) + ":" + fmt.Sprintf("%v", req.Mode == model.ModeTun)
+	if req.SelectedApps != nil {
+		routingKey += fmt.Sprintf(":%q", *req.SelectedApps)
+	}
 
 	var mainNode model.ConfigNode
 	if !req.Direct {
@@ -665,10 +677,13 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.lastProxyPort = proxyPort
+	if s, ok := e.tunMgr.(tun.AppSelector); ok && req.Mode == model.ModeTun {
+		s.SelectApps(req.SelectedApps)
+	}
 
 	// Seamless bridge + mode hot-swap when proxy port, LAN binding, and DNS are unchanged
 	// and either mode is unchanged, switching between local/system proxy, or using
-	// userspace NDIS capture (Windows) where Xray's inbounds remain identical across all 3 modes.
+	// the Windows network card, where Xray's inbounds remain identical across all 3 modes.
 	if canHotSwapLocked() {
 		return e.hotSwapModeAndOutboundsLocked(req, mainNode, hopIP, proxyPort, allowLan)
 	}
@@ -694,13 +709,13 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	prevAllowLan := e.status.AllowLan
 
 	_, isUserspaceCapture := e.tunMgr.(tun.UserspaceCaptureManager)
-	preserveNdisCapture := e.xrayInst != nil &&
+	keepCard := e.xrayInst != nil &&
 		prevMode == model.ModeTun &&
 		req.Mode == model.ModeTun &&
 		isUserspaceCapture
 
 	if e.xrayInst != nil {
-		if preserveNdisCapture {
+		if keepCard {
 			if e.stopStat != nil {
 				close(e.stopStat)
 				e.stopStat = nil
@@ -763,7 +778,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 
 	var sockMark int32
 	var bindIface string
-	if req.Mode == model.ModeTun && !preserveNdisCapture {
+	if req.Mode == model.ModeTun && !keepCard {
 		var err error
 		sockMark, bindIface, err = e.tunMgr.PrepareBeforeStart(req.TunName, req.TunFD)
 		if err != nil {
@@ -814,7 +829,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		e.clearSystemProxyForPortLocked(proxyPort)
 		if na, ok := e.tunMgr.(tun.UserspaceCaptureManager); ok {
 			var attachErr error
-			if preserveNdisCapture {
+			if keepCard {
 				attachErr = na.SwapCore(inst)
 			} else {
 				attachErr = na.AttachCore(inst)
@@ -824,7 +839,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 				if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && ohm != nil {
 					xraywrap.UnbindTunnelSystemDialer(ohm)
 				}
-				return setFailureStatus(fmt.Errorf("start NDIS VPN: %w", attachErr))
+				return setFailureStatus(fmt.Errorf("start VPN: %w", attachErr))
 			}
 		}
 		err = e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer)
@@ -953,13 +968,13 @@ func (e *Engine) hotSwapModeAndOutboundsLocked(req model.ConnectRequest, mainNod
 			if na, ok := e.tunMgr.(tun.UserspaceCaptureManager); ok {
 				if err := na.AttachCore(e.xrayInst); err != nil {
 					_ = e.tunMgr.Teardown()
-					e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to start NDIS VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
-					return e.status, fmt.Errorf("start NDIS VPN: %w", err)
+					e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to start VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
+					return e.status, fmt.Errorf("start VPN: %w", err)
 				}
 			}
 			if err := e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer); err != nil {
 				_ = e.tunMgr.Teardown()
-				e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to configure NDIS VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
+				e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to configure VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
 				return e.status, fmt.Errorf("configure VPN routes: %w", err)
 			}
 		default:
@@ -1129,6 +1144,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 	e.status.DNSThroughProxy = true
 	e.status.KillSwitchActive = true
 	e.status.KillSwitchLocked = false
+	e.status.SelectedAppsOnly = false
 	e.status.Error = ""
 	if e.stopStat == nil {
 		e.startStatsLoopLocked()
@@ -1625,11 +1641,16 @@ func (e *Engine) enterAppKillSwitchLocked(prevMode model.TunnelMode, proxyPort i
 		}
 	}
 
+	selectedOnly := false
 	if prevMode == model.ModeTun {
-		reason = strings.Replace(reason, "app proxy traffic blocked", "all traffic blocked", 1)
 		if err := e.tunMgr.Block(); err != nil {
 			xraywrap.LogInfo(fmt.Sprintf("Blocking traffic: %v", err))
 		}
+		covered := "all traffic blocked"
+		if selectedOnly = e.blocksSelectedOnly(); selectedOnly {
+			covered = "your selected apps are blocked"
+		}
+		reason = strings.Replace(reason, "app proxy traffic blocked", covered, 1)
 	}
 	if e.xrayInst != nil {
 		ohm, _ := e.xrayInst.GetFeature(outbound.ManagerType()).(outbound.Manager)
@@ -1688,6 +1709,7 @@ func (e *Engine) enterAppKillSwitchLocked(prevMode model.TunnelMode, proxyPort i
 		AllowLan:         allowLan,
 		KillSwitchActive: true,
 		KillSwitchLocked: true,
+		SelectedAppsOnly: selectedOnly,
 		IsElevated:       e.tunMgr.IsElevated(),
 		Platform:         runtime.GOOS,
 		Error:            reason,

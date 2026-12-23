@@ -14,6 +14,7 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
+	"github.com/choriconnect/chori-core/pkg/realcard"
 )
 
 // ScanCallbacks receives streaming progress and discovered Proxy Chain items.
@@ -291,7 +292,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 							if ip != "" {
 								targetHost = ip
 							}
-							d := net.Dialer{Timeout: tcpTimeout}
+							d := net.Dialer{Timeout: tcpTimeout, Control: realcard.Control}
 							conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(targetHost, strconv.Itoa(n.Port)))
 							if err != nil {
 								alive = false

@@ -16,6 +16,7 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
+	"github.com/choriconnect/chori-core/pkg/realcard"
 )
 
 // FragmentSpec defines one TCP-layer or TLS-layer fragmentation strategy.
@@ -365,7 +366,7 @@ func resolveBestFragmentEndpoint(
 	}
 	resCh := make(chan dialResult, len(probeNodes))
 	var wg sync.WaitGroup
-	dialer := &net.Dialer{Timeout: 1800 * time.Millisecond}
+	dialer := &net.Dialer{Timeout: 1800 * time.Millisecond, Control: realcard.Control}
 
 	for _, n := range probeNodes {
 		ip := dnsCache[n.Address]

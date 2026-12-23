@@ -1,6 +1,6 @@
 //go:build windows
 
-package ndisvpn
+package winvpn
 
 import (
 	"context"
@@ -13,16 +13,14 @@ import (
 	"fmt"
 	"math/big"
 	"net"
-	"os"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/apernet/quic-go"
-	"github.com/wiresock/ndisapi-go"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
 	"github.com/xtls/xray-core/features/routing"
@@ -31,19 +29,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
-
-func TestMultiRequestSizeNeverExceedsStructSize(t *testing.T) {
-	maxStruct := uint32(unsafe.Sizeof(ndisapi.EtherMultiRequest{}))
-	if got := multiRequestSize(1); got != 24 {
-		t.Fatalf("multiRequestSize(1) = %d, want 24", got)
-	}
-	if got := multiRequestSize(ndisapi.MaximumPacketBlock); got != maxStruct {
-		t.Fatalf("multiRequestSize(%d) = %d, want %d (sizeof EtherMultiRequest)", ndisapi.MaximumPacketBlock, got, maxStruct)
-	}
-	if got := multiRequestSize(ndisapi.MaximumPacketBlock + 100); got != maxStruct {
-		t.Fatalf("multiRequestSize clamped = %d, want %d", got, maxStruct)
-	}
-}
 
 func TestGVisorBridgeHandlesAllProtocolsWithoutPanic(t *testing.T) {
 	cfgJSON := `{
@@ -78,19 +63,19 @@ func TestGVisorBridgeHandlesAllProtocolsWithoutPanic(t *testing.T) {
 	defer bridge.Close()
 
 	// Deliver TCP SYN, UDP DNS, ICMPv4, and GRE (proto 47) L3 packets
-	tcpFrame := buildTestIPv4Frame([4]byte{192, 168, 1, 50}, [4]byte{1, 1, 1, 1}, ProtoTCP, 40000, 443, 12)
-	tcpFrame[14+20+12] = 0x50 // Data offset = 5 (20 bytes)
-	tcpFrame[14+20+13] = 0x02 // SYN
-	binary.BigEndian.PutUint16(tcpFrame[14+20+14:14+20+16], 65535)
-	bridge.DeliverL3(tcpFrame[14:])
+	tcpFrame := buildTestIPv4([4]byte{192, 168, 1, 50}, [4]byte{1, 1, 1, 1}, ProtoTCP, 40000, 443, 12)
+	tcpFrame[20+12] = 0x50 // Data offset = 5 (20 bytes)
+	tcpFrame[20+13] = 0x02 // SYN
+	binary.BigEndian.PutUint16(tcpFrame[20+14:20+16], 65535)
+	bridge.DeliverL3(tcpFrame)
 
-	udpFrame := buildTestIPv4Frame([4]byte{192, 168, 1, 50}, [4]byte{192, 168, 1, 1}, ProtoUDP, 40001, 53, 16)
-	binary.BigEndian.PutUint16(udpFrame[14+20+4:14+20+6], uint16(8+16))
-	bridge.DeliverL3(udpFrame[14:])
+	udpFrame := buildTestIPv4([4]byte{192, 168, 1, 50}, [4]byte{192, 168, 1, 1}, ProtoUDP, 40001, 53, 16)
+	binary.BigEndian.PutUint16(udpFrame[20+4:20+6], uint16(8+16))
+	bridge.DeliverL3(udpFrame)
 
-	icmpFrame := buildTestIPv4Frame([4]byte{192, 168, 1, 50}, [4]byte{8, 8, 8, 8}, ProtoICMPv4, 0, 0, 8)
-	icmpFrame[14+20] = 8 // Echo request
-	bridge.DeliverL3(icmpFrame[14:])
+	icmpFrame := buildTestIPv4([4]byte{192, 168, 1, 50}, [4]byte{8, 8, 8, 8}, ProtoICMPv4, 0, 0, 8)
+	icmpFrame[20] = 8 // Echo request
+	bridge.DeliverL3(icmpFrame)
 
 	greFrame := make([]byte, 24)
 	greFrame[0] = 0x45
@@ -107,49 +92,6 @@ func TestGVisorBridgeHandlesAllProtocolsWithoutPanic(t *testing.T) {
 	}
 	if egressCount.Load() == 0 {
 		t.Fatal("expected gVisor SYN-ACK/RST response from TCP SYN packet")
-	}
-}
-
-func TestLiveNDISSessionSmoke(t *testing.T) {
-	if os.Getenv("CHORI_LIVE_NDIS_TEST") != "1" {
-		t.Skip("set CHORI_LIVE_NDIS_TEST=1 to run live NDIS driver test")
-	}
-	cfgJSON := `{
-		"log": {"loglevel": "warning"},
-		"inbounds": [{"tag": "tun-in", "listen": "127.0.0.1", "port": 0, "protocol": "socks", "settings": {"udp": true}}],
-		"outbounds": [{"tag": "direct", "protocol": "freedom"}]
-	}`
-	coreCfg, err := core.LoadConfig("json", strings.NewReader(cfgJSON))
-	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
-	}
-	inst, err := core.New(coreCfg)
-	if err != nil {
-		t.Fatalf("core.New: %v", err)
-	}
-	if err := inst.Start(); err != nil {
-		t.Fatalf("inst.Start: %v", err)
-	}
-	defer inst.Close()
-
-	sess, err := Start(inst, func([]uint64) error { return nil })
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer func() {
-		if err := sess.Close(); err != nil {
-			t.Errorf("Close: %v", err)
-		}
-	}()
-
-	t.Logf("attached adapters: %d", len(sess.adapters))
-	for _, a := range sess.adapters {
-		t.Logf("  adapter: %s (%s) mac=%x mtu=%d", a.friendlyName, a.internalName, a.mac, a.mtu)
-	}
-
-	time.Sleep(1500 * time.Millisecond)
-	if err := sess.Health(); err != nil {
-		t.Fatalf("Health: %v", err)
 	}
 }
 
@@ -289,7 +231,7 @@ func TestOrphanQUICShortHeaderDetectionAndReset(t *testing.T) {
 	if _, _, err := pc.ReadFrom(buf); err != nil {
 		t.Fatalf("expected active UDP flow to reach local sink: %v", err)
 	}
-	bridge.SwapCore(inst, disp, pm)
+	bridge.SwapCore(inst, disp, pm, nil)
 
 	deadline = time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -575,4 +517,69 @@ func TestGVisorBridgeOrphanNonSYNTCP(t *testing.T) {
 	if !rstSeen.Load() {
 		t.Fatal("expected gVisor to emit TCP RST for orphan non-SYN TCP packet")
 	}
+}
+
+// A reset can come while the owner of a new connection is still looked up.
+func TestResetDuringTheOwnerLookup(t *testing.T) {
+	cfg, err := core.LoadConfig("json", strings.NewReader(`{"log": {"loglevel": "none"}, "outbounds": [{"protocol": "blackhole"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := core.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close()
+	disp := inst.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
+
+	const port = 40000
+	answers := make(chan header.TCP, 16)
+	bridge, err := newGVisorBridge(context.Background(), inst, disp, nil, func(l3 []byte) {
+		if l3[9] == ProtoTCP {
+			answers <- header.TCP(append([]byte(nil), l3[20:]...))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	asked, answer, done := make(chan bool, 1), make(chan bool), make(chan bool, 1)
+	bridge.programs = fakePrograms(pidGame)
+	bridge.programs.owner = func(uint8, netip.AddrPort, netip.AddrPort) (uint32, bool) {
+		asked <- true
+		<-answer
+		time.AfterFunc(200*time.Millisecond, func() { done <- true })
+		return pidGame, true
+	}
+
+	src, dst := tcpip.AddrFrom4([4]byte{198, 18, 253, 1}), tcpip.AddrFrom4([4]byte{1, 1, 1, 1})
+	send := func(flags header.TCPFlags, seq, ack uint32) {
+		packet := buildTestIPv4(src.As4(), dst.As4(), ProtoTCP, port, 443, 12)
+		tcpHdr := header.TCP(packet[20:])
+		tcpHdr.Encode(&header.TCPFields{
+			SrcPort: port, DstPort: 443, SeqNum: seq, AckNum: ack,
+			DataOffset: 20, Flags: flags, WindowSize: 65535,
+		})
+		tcpHdr.SetChecksum(0)
+		tcpHdr.SetChecksum(^tcpHdr.CalculateChecksum(header.PseudoHeaderChecksum(header.TCPProtocolNumber, src, dst, 20)))
+		bridge.DeliverL3(packet)
+	}
+	send(header.TCPFlagSyn, 1000, 0)
+	select {
+	case synAck := <-answers:
+		send(header.TCPFlagAck, 1001, synAck.SequenceNumber()+1)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no answer to the SYN")
+	}
+	select {
+	case <-asked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the owner was not looked up")
+	}
+	bridge.ResetActiveConnections()
+	close(answer)
+	<-done
 }

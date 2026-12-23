@@ -386,11 +386,12 @@ class CoreClient {
     bool allowLan = true,
     String dnsServer = '1.1.1.1',
     RoutingConfig? routing,
+    List<String>? selectedApps,
   }) async {
     final json = await _request(
       'POST',
       '/api/connect',
-      // The first VPN connection also installs the driver.
+      // The first VPN connection also sets up the network card.
       timeout: chain.isTor
           ? _torTimeout(torScanLimit)
           // WARP needs up to 100 s to find a transport, Psiphon 130 s for a
@@ -423,6 +424,8 @@ class CoreClient {
         'tunName': 'chori0',
         'dnsServer': dnsServer,
         if (routing != null) 'routing': routing.toJson(),
+        // Only these apps use the VPN and are blocked without it.
+        'selectedApps': ?selectedApps,
       },
     );
     return EngineStatus.fromJson(json);

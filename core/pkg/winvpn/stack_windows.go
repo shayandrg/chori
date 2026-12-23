@@ -1,13 +1,15 @@
 //go:build windows
 
-package ndisvpn
+package winvpn
 
 import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common/buf"
@@ -36,13 +38,13 @@ import (
 )
 
 const (
-	defaultNIC   tcpip.NICID = 1
-	ndisStackMTU uint32      = 1496
-	tcpRXBufMax  int         = 8 << 20
-	tcpTXBufMax  int         = 6 << 20
+	defaultNIC  tcpip.NICID = 1
+	stackMTU    uint32      = 1496
+	tcpRXBufMax int         = 8 << 20
+	tcpTXBufMax int         = 6 << 20
 )
 
-// gvisorBridge adapts raw L3 IP packets from NDISAPI into gVisor's TCP/IP stack
+// gvisorBridge adapts raw L3 IP packets from the card into gVisor's TCP/IP stack
 // and dispatches every TCP and UDP (including DNS) stream through Xray's router.
 type gvisorBridge struct {
 	coreMu     sync.RWMutex
@@ -52,12 +54,21 @@ type gvisorBridge struct {
 	policyMgr  policy.Manager
 	onWriteL3  func(l3 []byte)
 
-	ep          *ndisLinkEndpoint
+	ep          *linkEndpoint
 	stack       *stack.Stack
 	udpHandler  *udpConnHandler
 	mu          sync.Mutex
 	closed      bool
 	activeConns map[net.Conn]tcpip.Endpoint
+	ownConns    map[net.Conn]tcpip.Endpoint // chori's own, kept when the tunnel changes
+
+	programs programs
+	apps     Apps
+	// nameServers answer for other programs while there is no tunnel.
+	nameServers func() []string
+	names       nameHedge
+	life        context.Context
+	end         context.CancelFunc
 }
 
 func newGVisorBridge(
@@ -71,7 +82,13 @@ func newGVisorBridge(
 		parentCtx = context.WithValue(parentCtx, xraycore.XrayKey(1), inst)
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
+	life, end := context.WithCancel(context.Background())
 	b := &gvisorBridge{
+		programs:    windowsPrograms,
+		nameServers: func() []string { return nil },
+		life:        life,
+		end:         end,
+		ownConns:    make(map[net.Conn]tcpip.Endpoint),
 		ctx:         ctx,
 		cancel:      cancel,
 		dispatcher:  dispatcher,
@@ -79,8 +96,8 @@ func newGVisorBridge(
 		onWriteL3:   onWriteL3,
 		activeConns: make(map[net.Conn]tcpip.Endpoint),
 	}
-	b.ep = &ndisLinkEndpoint{
-		mtu:       ndisStackMTU,
+	b.ep = &linkEndpoint{
+		mtu:       stackMTU,
 		onWriteL3: onWriteL3,
 	}
 
@@ -192,6 +209,12 @@ type tcpResetTarget struct {
 
 func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destination xnet.Destination) {
 	origConn := conn
+	// A connection that is reset forgets its address, so read it only once.
+	from := origConn.RemoteAddr()
+	if from == nil {
+		_ = origConn.Close()
+		return
+	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -204,6 +227,7 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 	defer func() {
 		b.mu.Lock()
 		delete(b.activeConns, origConn)
+		delete(b.ownConns, origConn)
 		b.mu.Unlock()
 		_ = origConn.Close()
 	}()
@@ -212,20 +236,34 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 	baseCtx := b.ctx
 	disp := b.dispatcher
 	pm := b.policyMgr
+	apps := b.apps
 	b.coreMu.RUnlock()
 
-	if baseCtx == nil || disp == nil {
+	flow := b.programs.judge(b.life, origConn, addrPort(from), destination, apps, disp != nil)
+	switch flow.verdict {
+	case drop:
+		if ep != nil {
+			ep.Abort()
+		}
+		if udp, ok := origConn.(*udpConn); ok {
+			udp.swallow(b.life)
+		}
+		return
+	case relay:
+		b.relay(origConn, ep, destination, flow.own)
 		return
 	}
-
 	ctx, cancel := context.WithCancel(baseCtx)
 	defer cancel()
+	if udp, ok := origConn.(*udpConn); ok && flow.names {
+		b.names.hedge(ctx, udp, b.nameServers)
+	}
 	ctx = c.ContextWithID(ctx, session.NewID())
 
-	source := xnet.DestinationFromAddr(origConn.RemoteAddr())
+	source := xnet.DestinationFromAddr(from)
 	inbound := session.Inbound{
 		Name:          "tun",
-		Tag:           "tun-in",
+		Tag:           flow.tag,
 		CanSpliceCopy: 3,
 		Source:        source,
 		User: &protocol.MemoryUser{
@@ -237,7 +275,9 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 		SniffingRequest: session.SniffingRequest{
 			Enabled:                        true,
 			OverrideDestinationForProtocol: []string{"http", "tls", "quic"},
-			RouteOnly:                      false,
+			// Finding the name's address again would need the tunnel, which must
+			// not matter to a program that does not use it.
+			RouteOnly: apps != nil && flow.tag == TagAny,
 		},
 	}
 	ctx = session.ContextWithContent(ctx, sessionContent)
@@ -280,13 +320,13 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 			}
 			if routeTag == "" || (routeTag != "direct" && routeTag != "block") {
 				destination = domainDst
-				if uConn, ok := origConn.(*ndisUDPConn); ok {
+				if uConn, ok := origConn.(*udpConn); ok {
 					uConn.pinSrcAddr = true
 				}
 			}
 			log.Record(&log.GeneralMessage{
 				Severity: log.Severity_Info,
-				Content:  "ndisvpn: pre-sniffed QUIC domain " + domain + " -> detour [" + routeTag + "]",
+				Content:  "winvpn: pre-sniffed QUIC domain " + domain + " -> detour [" + routeTag + "]",
 			})
 		}
 	}
@@ -309,9 +349,44 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 	_ = disp.DispatchLink(ctx, destination, link)
 }
 
+// relay carries a connection outside the tunnel.
+func (b *gvisorBridge) relay(conn net.Conn, ep tcpip.Endpoint, destination xnet.Destination, own bool) {
+	if own {
+		b.mu.Lock()
+		if _, active := b.activeConns[conn]; !active {
+			b.mu.Unlock()
+			return
+		}
+		delete(b.activeConns, conn)
+		b.ownConns[conn] = ep
+		b.mu.Unlock()
+		if udp, ok := conn.(*udpConn); ok {
+			udp.own.Store(true)
+		}
+	}
+	addr, ok := netip.AddrFromSlice(destination.Address.IP())
+	if !ok {
+		return
+	}
+	dst := netip.AddrPortFrom(addr.Unmap(), uint16(destination.Port))
+	if dst.Addr() == cardDNS {
+		// Only the tunnel answers there.
+		servers := b.nameServers()
+		if len(servers) == 0 {
+			return
+		}
+		server, err := netip.ParseAddr(servers[0])
+		if err != nil {
+			return
+		}
+		dst = netip.AddrPortFrom(server, dst.Port())
+	}
+	relayDirect(b.life, conn, dst, destination.Network)
+}
+
 // SwapCore atomically switches the active Xray instance/dispatcher and resets
 // existing TCP/UDP connections so updated routing rules take effect immediately.
-func (b *gvisorBridge) SwapCore(inst *xraycore.Instance, dispatcher routing.Dispatcher, policyMgr policy.Manager) {
+func (b *gvisorBridge) SwapCore(inst *xraycore.Instance, dispatcher routing.Dispatcher, policyMgr policy.Manager, apps Apps) {
 	parentCtx := context.Background()
 	if inst != nil {
 		parentCtx = context.WithValue(parentCtx, xraycore.XrayKey(1), inst)
@@ -324,6 +399,7 @@ func (b *gvisorBridge) SwapCore(inst *xraycore.Instance, dispatcher routing.Disp
 	b.cancel = nextCancel
 	b.dispatcher = dispatcher
 	b.policyMgr = policyMgr
+	b.apps = apps
 	b.coreMu.Unlock()
 
 	b.ResetActiveConnections()
@@ -332,8 +408,13 @@ func (b *gvisorBridge) SwapCore(inst *xraycore.Instance, dispatcher routing.Disp
 	}
 }
 
+// Block ends the tunnel. Programs that do not use it keep their network.
+func (b *gvisorBridge) Block(apps Apps) {
+	b.SwapCore(nil, nil, nil, apps)
+}
+
 // ResetActiveConnections aborts live TCP endpoints (emitting TCP RSTs) and resets
-// active UDP sockets (emitting ICMP Port Unreachable) while NDIS is still attached.
+// active UDP sockets (emitting ICMP Port Unreachable) while the card is still up.
 func (b *gvisorBridge) ResetActiveConnections() {
 	b.mu.Lock()
 	if b.closed {
@@ -347,9 +428,9 @@ func (b *gvisorBridge) ResetActiveConnections() {
 	b.mu.Unlock()
 
 	// Reset active UDP flows FIRST (sending ICMP Port Unreachable) before
-	// closing activeConns, because closing an *ndisUDPConn removes it from udpHandler.
+	// closing activeConns, because closing an *udpConn removes it from udpHandler.
 	if b.udpHandler != nil {
-		b.udpHandler.CloseAllAndReset(func(src, dst xnet.Destination) {
+		b.udpHandler.reset(func(src, dst xnet.Destination) {
 			if b.stack != nil {
 				_ = writeRawICMPPortUnreachable(b.stack, src, dst, nil)
 			}
@@ -370,11 +451,14 @@ func (b *gvisorBridge) Close() {
 		return
 	}
 	b.closed = true
-	conns := make([]tcpResetTarget, 0, len(b.activeConns))
-	for conn, ep := range b.activeConns {
-		conns = append(conns, tcpResetTarget{conn: conn, ep: ep})
+	conns := make([]tcpResetTarget, 0, len(b.activeConns)+len(b.ownConns))
+	for _, open := range []map[net.Conn]tcpip.Endpoint{b.activeConns, b.ownConns} {
+		for conn, ep := range open {
+			conns = append(conns, tcpResetTarget{conn: conn, ep: ep})
+		}
 	}
 	b.mu.Unlock()
+	b.end()
 
 	b.coreMu.Lock()
 	cancel := b.cancel
@@ -581,7 +665,7 @@ func writeRawICMPPortUnreachable(ipStack *stack.Stack, origSrc, origDst xnet.Des
 	return nil
 }
 
-type ndisLinkEndpoint struct {
+type linkEndpoint struct {
 	mtu       uint32
 	onWriteL3 func(l3 []byte)
 
@@ -589,41 +673,41 @@ type ndisLinkEndpoint struct {
 	dispatcher stack.NetworkDispatcher
 }
 
-var _ stack.LinkEndpoint = (*ndisLinkEndpoint)(nil)
+var _ stack.LinkEndpoint = (*linkEndpoint)(nil)
 
-func (e *ndisLinkEndpoint) MTU() uint32                             { return e.mtu }
-func (e *ndisLinkEndpoint) SetMTU(_ uint32)                         {}
-func (e *ndisLinkEndpoint) MaxHeaderLength() uint16                 { return 0 }
-func (e *ndisLinkEndpoint) LinkAddress() tcpip.LinkAddress          { return "" }
-func (e *ndisLinkEndpoint) SetLinkAddress(_ tcpip.LinkAddress)      {}
-func (e *ndisLinkEndpoint) Wait()                                   {}
-func (e *ndisLinkEndpoint) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareNone }
-func (e *ndisLinkEndpoint) AddHeader(_ *stack.PacketBuffer)         {}
-func (e *ndisLinkEndpoint) ParseHeader(_ *stack.PacketBuffer) bool  { return true }
-func (e *ndisLinkEndpoint) SetOnCloseAction(_ func())               {}
-func (e *ndisLinkEndpoint) Capabilities() stack.LinkEndpointCapabilities {
-	// Windows NIC Tx checksum offload leaves checksums partial on outbound NDIS frames.
+func (e *linkEndpoint) MTU() uint32                             { return e.mtu }
+func (e *linkEndpoint) SetMTU(_ uint32)                         {}
+func (e *linkEndpoint) MaxHeaderLength() uint16                 { return 0 }
+func (e *linkEndpoint) LinkAddress() tcpip.LinkAddress          { return "" }
+func (e *linkEndpoint) SetLinkAddress(_ tcpip.LinkAddress)      {}
+func (e *linkEndpoint) Wait()                                   {}
+func (e *linkEndpoint) ARPHardwareType() header.ARPHardwareType { return header.ARPHardwareNone }
+func (e *linkEndpoint) AddHeader(_ *stack.PacketBuffer)         {}
+func (e *linkEndpoint) ParseHeader(_ *stack.PacketBuffer) bool  { return true }
+func (e *linkEndpoint) SetOnCloseAction(_ func())               {}
+func (e *linkEndpoint) Capabilities() stack.LinkEndpointCapabilities {
+	// The packets never left this PC, so there is nothing to verify.
 	return stack.CapabilityRXChecksumOffload
 }
 
-func (e *ndisLinkEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
+func (e *linkEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 	e.mu.Lock()
 	e.dispatcher = dispatcher
 	e.mu.Unlock()
 }
 
-func (e *ndisLinkEndpoint) IsAttached() bool {
+func (e *linkEndpoint) IsAttached() bool {
 	e.mu.RLock()
 	ok := e.dispatcher != nil
 	e.mu.RUnlock()
 	return ok
 }
 
-func (e *ndisLinkEndpoint) Close() {
+func (e *linkEndpoint) Close() {
 	e.Attach(nil)
 }
 
-func (e *ndisLinkEndpoint) DeliverL3(l3 []byte) {
+func (e *linkEndpoint) DeliverL3(l3 []byte) {
 	if len(l3) == 0 {
 		return
 	}
@@ -652,7 +736,7 @@ func (e *ndisLinkEndpoint) DeliverL3(l3 []byte) {
 	pkt.DecRef()
 }
 
-func (e *ndisLinkEndpoint) WritePackets(list stack.PacketBufferList) (int, tcpip.Error) {
+func (e *linkEndpoint) WritePackets(list stack.PacketBufferList) (int, tcpip.Error) {
 	n := 0
 	for _, pkt := range list.AsSlice() {
 		if e.onWriteL3 != nil {
@@ -672,7 +756,7 @@ type udpFlowKey struct {
 
 type udpConnHandler struct {
 	mu               sync.Mutex
-	conns            map[udpFlowKey]*ndisUDPConn
+	conns            map[udpFlowKey]*udpConn
 	handleConnection func(conn net.Conn, dest xnet.Destination)
 	writePacket      func(data []byte, src, dst xnet.Destination) error
 	onOrphanReset    func(src, dst xnet.Destination, origPayload []byte)
@@ -684,7 +768,7 @@ func newUDPConnHandler(
 	onOrphanReset func(src, dst xnet.Destination, origPayload []byte),
 ) *udpConnHandler {
 	return &udpConnHandler{
-		conns:            make(map[udpFlowKey]*ndisUDPConn),
+		conns:            make(map[udpFlowKey]*udpConn),
 		handleConnection: handleConnection,
 		writePacket:      writePacket,
 		onOrphanReset:    onOrphanReset,
@@ -710,7 +794,7 @@ func (u *udpConnHandler) HandlePacket(src, dst xnet.Destination, data []byte) bo
 			}
 			return true
 		}
-		conn = &ndisUDPConn{
+		conn = &udpConn{
 			handler: u,
 			egress:  make(chan []byte, 64),
 			done:    make(chan struct{}),
@@ -746,13 +830,21 @@ func (u *udpConnHandler) remove(src, dst xnet.Destination) {
 }
 
 func (u *udpConnHandler) CloseAll() {
-	u.CloseAllAndReset(nil)
+	u.closeWhere(func(*udpConn) bool { return true }, nil)
 }
 
-func (u *udpConnHandler) CloseAllAndReset(resetFn func(src, dst xnet.Destination)) {
+// reset closes everything but chori's own connections.
+func (u *udpConnHandler) reset(resetFn func(src, dst xnet.Destination)) {
+	u.closeWhere(func(c *udpConn) bool { return !c.own.Load() }, resetFn)
+}
+
+func (u *udpConnHandler) closeWhere(pick func(*udpConn) bool, resetFn func(src, dst xnet.Destination)) {
 	u.mu.Lock()
-	all := make([]*ndisUDPConn, 0, len(u.conns))
+	all := make([]*udpConn, 0, len(u.conns))
 	for k, c := range u.conns {
+		if !pick(c) {
+			continue
+		}
 		all = append(all, c)
 		delete(u.conns, k)
 	}
@@ -765,7 +857,7 @@ func (u *udpConnHandler) CloseAllAndReset(resetFn func(src, dst xnet.Destination
 	}
 }
 
-type ndisUDPConn struct {
+type udpConn struct {
 	net.Conn
 	handler    *udpConnHandler
 	egress     chan []byte
@@ -774,9 +866,28 @@ type ndisUDPConn struct {
 	src        xnet.Destination
 	dst        xnet.Destination
 	pinSrcAddr bool
+	own        atomic.Bool
+	again      [][]byte // read once already, only used by the reader
+
+	// Called for each packet that a reader takes and that goes back, if set.
+	asked    func([]byte)
+	answered func([]byte)
 }
 
-func (c *ndisUDPConn) readDatagram(ctx context.Context, hasDeadline bool, deadline time.Time) ([]byte, error) {
+func (c *udpConn) readDatagram(ctx context.Context, hasDeadline bool, deadline time.Time) ([]byte, error) {
+	data, err := c.nextDatagram(ctx, hasDeadline, deadline)
+	if err == nil && c.asked != nil {
+		c.asked(data)
+	}
+	return data, err
+}
+
+func (c *udpConn) nextDatagram(ctx context.Context, hasDeadline bool, deadline time.Time) ([]byte, error) {
+	if len(c.again) > 0 {
+		data := c.again[0]
+		c.again = c.again[1:]
+		return data, nil
+	}
 	select {
 	case data := <-c.egress:
 		return data, nil
@@ -810,31 +921,54 @@ func (c *ndisUDPConn) readDatagram(ctx context.Context, hasDeadline bool, deadli
 	}
 }
 
-func (c *ndisUDPConn) closeSignal() {
+// swallow drops packets for a moment, so that a program that keeps sending is
+// not looked up for each one.
+func (c *udpConn) swallow(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for {
+		if _, err := c.readDatagram(ctx, false, time.Time{}); err != nil {
+			return
+		}
+	}
+}
+
+func (c *udpConn) closeSignal() {
 	c.closeOnce.Do(func() {
 		close(c.done)
 	})
 }
 
-func (c *ndisUDPConn) Read(p []byte) (int, error) {
+func (c *udpConn) Read(p []byte) (int, error) {
+	if len(c.again) > 0 {
+		n := copy(p, c.again[0])
+		c.again = c.again[1:]
+		return n, nil
+	}
 	select {
 	case <-c.done:
 		return 0, io.EOF
 	case data := <-c.egress:
+		if c.asked != nil {
+			c.asked(data)
+		}
 		n := copy(p, data)
 		return n, nil
 	}
 }
 
-func (c *ndisUDPConn) Write(p []byte) (int, error) {
+func (c *udpConn) Write(p []byte) (int, error) {
 	if err := c.handler.writePacket(p, c.dst, c.src); err != nil {
 		return 0, nil
 	}
 	return len(p), nil
 }
 
-func (c *ndisUDPConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
+func (c *udpConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	for _, b := range mb {
+		if c.answered != nil {
+			c.answered(b.Bytes())
+		}
 		dst := c.dst
 		if !c.pinSrcAddr && b.UDP != nil {
 			dst = *b.UDP
@@ -847,19 +981,19 @@ func (c *ndisUDPConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
 	return nil
 }
 
-func (c *ndisUDPConn) Close() error {
+func (c *udpConn) Close() error {
 	c.handler.remove(c.src, c.dst)
 	return nil
 }
 
-func (c *ndisUDPConn) LocalAddr() net.Addr {
+func (c *udpConn) LocalAddr() net.Addr {
 	return &net.UDPAddr{IP: c.dst.Address.IP(), Port: int(c.dst.Port.Value())}
 }
 
-func (c *ndisUDPConn) RemoteAddr() net.Addr {
+func (c *udpConn) RemoteAddr() net.Addr {
 	return &net.UDPAddr{IP: c.src.Address.IP(), Port: int(c.src.Port.Value())}
 }
 
-func (c *ndisUDPConn) SetDeadline(_ time.Time) error      { return nil }
-func (c *ndisUDPConn) SetReadDeadline(_ time.Time) error  { return nil }
-func (c *ndisUDPConn) SetWriteDeadline(_ time.Time) error { return nil }
+func (c *udpConn) SetDeadline(_ time.Time) error      { return nil }
+func (c *udpConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (c *udpConn) SetWriteDeadline(_ time.Time) error { return nil }

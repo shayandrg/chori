@@ -1,6 +1,6 @@
 //go:build windows
 
-package ndisvpn
+package winvpn
 
 import (
 	"bytes"

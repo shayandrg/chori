@@ -24,10 +24,20 @@ type SessionFDManager interface {
 	NeedsSessionFD() bool
 }
 
-// UserspaceCaptureManager is implemented on Windows (via NDISAPI) to attach
-// packet capture directly to the running Xray core.Instance without a TUN adapter.
+// UserspaceCaptureManager is implemented on Windows, where chori's own network
+// card stays up while the Xray core.Instance behind it changes.
 type UserspaceCaptureManager interface {
 	AttachCore(inst any) error
 	SwapCore(inst any) error
 	ResetActiveConnections()
+}
+
+// AppSelector is implemented where the tunnel can be limited to some apps
+// without taking the network from the others.
+type AppSelector interface {
+	// SelectApps applies from the next AttachCore, SwapCore or Block on. A nil
+	// list stands for every app.
+	SelectApps(apps *[]string)
+	// SelectedOnly reports whether a block covers the selected apps only.
+	SelectedOnly() bool
 }

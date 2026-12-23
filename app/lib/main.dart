@@ -2525,6 +2525,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final resume = _wasConnected;
     final wasVpn = _status.mode == TunnelMode.tun &&
         (_status.connected || _status.killSwitchLocked);
+    final selectedOnly = wasVpn &&
+        Platform.isWindows &&
+        _selectedMode == TunnelMode.selectedApps;
     final interrupted = _connectInFlight && !resume;
     final epoch = ++_connectEpoch;
     if (tunnel) {
@@ -2542,8 +2545,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           isElevated: _status.isElevated,
           killSwitchActive: wasVpn,
           killSwitchLocked: wasVpn,
+          selectedAppsOnly: selectedOnly,
           error: wasVpn
-              ? 'VPN interrupted (chori-core stopped) — all traffic blocked to prevent direct leaks'
+              ? 'VPN interrupted (chori-core stopped) — ${selectedOnly ? 'your selected apps are blocked' : 'all traffic blocked'} to prevent direct leaks'
               : '',
         ),
       );
@@ -2915,6 +2919,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             allowLan: _settings.allowLan,
             dnsServer: _settings.dnsServer,
             routing: routing,
+            selectedApps: nextMode == TunnelMode.selectedApps
+                ? _selectedApps
+                : null,
           );
         }
         if (!mounted || _disposed) return;

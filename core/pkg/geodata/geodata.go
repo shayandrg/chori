@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/model"
+	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/xtls/xray-core/app/router"
 	"google.golang.org/protobuf/proto"
 )
@@ -34,10 +35,10 @@ const (
 )
 
 type providerSpec struct {
-	Option       model.GeoSourceOption
-	GeoIPURLs    []string
-	GeoSiteURLs  []string
-	LiteVariant  bool
+	Option      model.GeoSourceOption
+	GeoIPURLs   []string
+	GeoSiteURLs []string
+	LiteVariant bool
 }
 
 var builtInProviders = []providerSpec{
@@ -656,6 +657,7 @@ func downloadOnce(ctx context.Context, rawURL, destPath string, proxyFunc func(*
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 15 * time.Second,
+			Control:   realcard.Control,
 		}).DialContext,
 		TLSHandshakeTimeout:   12 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,

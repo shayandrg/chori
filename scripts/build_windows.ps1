@@ -47,13 +47,14 @@ if (-not $SwapOnly) {
     if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
     Pop-Location
 
-    # Remove legacy single-process DLL, wintun.dll (replaced by NDISAPI), or renamed executables if present
+    # Remove what older versions left: the single-process DLL, a renamed executable and the packet filter driver
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $OutDir "chori_core.dll")
     Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $OutDir "chori_connect.exe")
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $OutDir "wintun.dll")
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $OutDir "driver")
 
     Copy-Item -Force (Join-Path $CoreDir "build\chori-core.exe") (Join-Path $OutDir "chori-core.exe")
-    Copy-Item -Recurse -Force (Join-Path $CoreDir "driver") $OutDir
+    Copy-Item -Force (Join-Path $CoreDir "wintun\wintun.dll") $OutDir
+    Copy-Item -Force (Join-Path $CoreDir "wintun\LICENSE.txt") (Join-Path $OutDir "wintun-LICENSE.txt")
     $TorDir = Join-Path $CoreDir "build\tor"
     if (Test-Path "$TorDir\tor.exe") {
         Copy-Item -Recurse -Force $TorDir $OutDir

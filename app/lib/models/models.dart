@@ -1390,6 +1390,7 @@ class EngineStatus {
     this.dnsThroughProxy = false,
     this.killSwitchActive = false,
     this.killSwitchLocked = false,
+    this.selectedAppsOnly = false,
     this.isElevated = false,
     this.platform = '',
     this.uplinkBytes = 0,
@@ -1412,6 +1413,9 @@ class EngineStatus {
   final bool dnsThroughProxy;
   final bool killSwitchActive;
   final bool killSwitchLocked;
+
+  /// The lock holds back the selected apps, and the others are still online.
+  final bool selectedAppsOnly;
   final bool isElevated;
   final String platform;
   final int uplinkBytes;
@@ -1453,6 +1457,7 @@ class EngineStatus {
       dnsThroughProxy: (json['dnsThroughProxy'] as bool?) ?? false,
       killSwitchActive: (json['killSwitchActive'] as bool?) ?? false,
       killSwitchLocked: (json['killSwitchLocked'] as bool?) ?? false,
+      selectedAppsOnly: (json['selectedAppsOnly'] as bool?) ?? false,
       isElevated: (json['isElevated'] as bool?) ?? false,
       platform: (json['platform'] as String?) ?? '',
       uplinkBytes: (json['uplinkBytes'] as num?)?.toInt() ?? 0,

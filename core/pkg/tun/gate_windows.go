@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -15,18 +16,23 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The gate blocks other apps in the Windows firewall engine while VPN mode is
-// on. The blocks stay when this process dies, but the permits for captured
-// adapters go with it, so a crash cuts apps off instead of exposing them.
+// The gate keeps all apps, or the selected ones, on chori's card. Its blocks
+// outlive this process but its permits do not, so a crash exposes nothing.
 type gate struct {
-	mu      sync.Mutex
-	live    *wf.Session // owns the permits, Windows removes them if we exit
-	adapter map[uint64][]wf.RuleID
+	mu       sync.Mutex
+	live     *wf.Session // owns the permits, Windows removes them if we exit
+	adapter  map[uint64][]wf.RuleID
+	names    []wf.RuleID
+	namesTo  uint64 // the card that names go to
+	selected bool
+	programs []string // blocked one by one, in the order of their rules
 }
 
 // Fixed IDs let the next run find and remove what a dead one left behind.
 var (
 	gateSublayer = wf.SublayerID{Data1: 0x7a1c5e00, Data2: 0x3d52, Data3: 0x4b8e, Data4: [8]byte{0x9f, 0x14, 0x63, 0x68, 0x6f, 0x72, 0x69, 0x01}}
+	// Only there while the block is limited to the selected apps.
+	gateSelected = wf.SublayerID{Data1: 0x7a1c5e02, Data2: 0x3d52, Data3: 0x4b8e, Data4: [8]byte{0x9f, 0x14, 0x63, 0x68, 0x6f, 0x72, 0x69, 0x01}}
 	gateOwner    = wf.SublayerID{Data1: 0x7a1c5e01, Data2: 0x3d52, Data3: 0x4b8e, Data4: [8]byte{0x9f, 0x14, 0x63, 0x68, 0x6f, 0x72, 0x69, 0x01}}
 )
 
@@ -35,7 +41,11 @@ func gateRuleID(n int) wf.RuleID {
 }
 
 const (
-	maxGateRules = 128 // more than any version has used
+	maxGateRules = 128 // more than any version has used, without programs
+
+	// The rules of each blocked program follow after maxGateRules.
+	rulesPerProgram = 8
+	maxPrograms     = 512
 
 	fwpFilterNotFound   = syscall.Errno(0x80320003)
 	fwpSublayerNotFound = syscall.Errno(0x80320007)
@@ -71,8 +81,9 @@ func equal(field wf.FieldID, value any) *wf.Match {
 	return &wf.Match{Field: field, Op: wf.MatchTypeEqual, Value: value}
 }
 
-// blockRules allow loopback, the local network and DHCP, and block the rest.
-func blockRules() []*wf.Rule {
+// blockRules allow loopback, the local network and DHCP. Unless only selected
+// apps are blocked, they block the rest.
+func blockRules(selected bool) []*wf.Rule {
 	var rules []*wf.Rule
 	add := func(name string, layer wf.LayerID, weight uint64, action wf.Action, conditions ...*wf.Match) {
 		rules = append(rules, &wf.Rule{
@@ -85,8 +96,10 @@ func blockRules() []*wf.Rule {
 		if layer.v6 {
 			nets, client, server = nearby6, 546, 547
 		}
-		add("block everything", layer.id, weightBlockAll, wf.ActionBlock)
-		add("block DNS", layer.id, weightBlockDNS, wf.ActionBlock, equal(wf.FieldIPRemotePort, uint16(53)))
+		if !selected {
+			add("block everything", layer.id, weightBlockAll, wf.ActionBlock)
+			add("block DNS", layer.id, weightBlockDNS, wf.ActionBlock, equal(wf.FieldIPRemotePort, uint16(53)))
+		}
 		add("allow loopback", layer.id, weightSelf, wf.ActionPermit,
 			&wf.Match{Field: wf.FieldFlags, Op: wf.MatchTypeFlagsAllSet, Value: wf.ConditionFlagIsLoopback})
 		add("allow DHCP", layer.id, weightNearby, wf.ActionPermit,
@@ -99,8 +112,26 @@ func blockRules() []*wf.Rule {
 	return rules
 }
 
-// permit adds rules that last until this process ends or removes them.
-func (g *gate) permit(name string, weight uint64, condition *wf.Match) ([]wf.RuleID, error) {
+// programRules block one program. n counts the blocked programs from 0.
+func programRules(n int, name, appID string) []*wf.Rule {
+	var rules []*wf.Rule
+	app := equal(wf.FieldALEAppID, appID)
+	add := func(layer wf.LayerID, weight uint64, conditions ...*wf.Match) {
+		rules = append(rules, &wf.Rule{
+			ID: gateRuleID(maxGateRules + n*rulesPerProgram + len(rules)), Name: "chori: block " + name,
+			Layer: layer, Sublayer: gateSublayer, Weight: weight, Action: wf.ActionBlock, Conditions: conditions,
+		})
+	}
+	for _, layer := range gateLayers {
+		add(layer.id, weightBlockAll, app)
+		add(layer.id, weightBlockDNS, app, equal(wf.FieldIPRemotePort, uint16(53)))
+	}
+	return rules
+}
+
+// addLive adds a rule to every layer that lasts until this process ends or
+// removes it.
+func (g *gate) addLive(name string, weight uint64, action wf.Action, conditions ...*wf.Match) ([]wf.RuleID, error) {
 	var ids []wf.RuleID
 	for _, layer := range gateLayers {
 		guid, err := windows.GenerateGUID()
@@ -109,7 +140,7 @@ func (g *gate) permit(name string, weight uint64, condition *wf.Match) ([]wf.Rul
 		}
 		rule := &wf.Rule{
 			ID: wf.RuleID(guid), Name: "chori: " + name, Layer: layer.id, Sublayer: gateSublayer,
-			Weight: weight, Action: wf.ActionPermit, Conditions: []*wf.Match{condition},
+			Weight: weight, Action: action, Conditions: conditions,
 		}
 		if err := g.live.AddRule(rule); err != nil {
 			return ids, err
@@ -117,6 +148,16 @@ func (g *gate) permit(name string, weight uint64, condition *wf.Match) ([]wf.Rul
 		ids = append(ids, rule.ID)
 	}
 	return ids, nil
+}
+
+func (g *gate) dropLive(ids []wf.RuleID) error {
+	var errs []error
+	for _, id := range ids {
+		if err := g.live.DeleteRule(id); err != nil && !errors.Is(err, fwpFilterNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // ownPrograms are the ones that carry the tunnel.
@@ -136,29 +177,54 @@ func ownPrograms() ([]string, error) {
 var errGateInUse = errors.New("another copy of chori is running in VPN mode")
 
 // close blocks every app but chori. It is safe to call again, and then ends
-// the access that open gave.
-func (g *gate) close() error {
+// the access that allow gave.
+func (g *gate) close() error { return g.arm(false, nil) }
+
+// closeSelected blocks only these programs, given by their paths. It returns
+// those it blocked, because a file can be gone.
+func (g *gate) closeSelected(paths []string) ([]string, error) {
+	if err := g.arm(true, paths); err != nil {
+		return nil, err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.live != nil {
-		return g.allowLocked(nil)
-	}
-	if err := g.armLocked(); err != nil {
-		if g.live != nil {
-			g.live.Close()
-			g.live = nil
-		}
-		return fmt.Errorf("set up the kill switch: %w", err)
-	}
-	return nil
+	return slices.Clone(g.programs), nil
 }
 
-func (g *gate) armLocked() error {
+func (g *gate) arm(selected bool, paths []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	fresh := g.live == nil
+	err := func() error {
+		if fresh {
+			if err := g.openLocked(); err != nil {
+				return err
+			}
+		} else if err := g.allowLocked(nil); err != nil {
+			return err
+		}
+		return g.blockLocked(selected, paths)
+	}()
+	if err == nil {
+		return nil
+	}
+	if fresh && g.live != nil {
+		g.live.Close()
+		g.live = nil
+	}
+	return fmt.Errorf("set up the kill switch: %w", err)
+}
+
+func openStatic() (*wf.Session, error) {
+	return wf.New(&wf.Options{Name: "chori kill switch"})
+}
+
+func (g *gate) openLocked() error {
 	live, err := wf.New(&wf.Options{Name: "chori VPN", Dynamic: true})
 	if err != nil {
 		return err
 	}
-	g.live, g.adapter = live, map[uint64][]wf.RuleID{}
+	g.live, g.adapter, g.names, g.programs = live, map[uint64][]wf.RuleID{}, nil, nil
 	if err := live.AddSublayer(&wf.Sublayer{ID: gateOwner, Name: "chori VPN owner"}); err != nil {
 		if errors.Is(err, fwpAlreadyExists) {
 			return errGateInUse
@@ -166,7 +232,7 @@ func (g *gate) armLocked() error {
 		return err
 	}
 
-	static, err := wf.New(&wf.Options{Name: "chori kill switch"})
+	static, err := openStatic()
 	if err != nil {
 		return err
 	}
@@ -185,11 +251,26 @@ func (g *gate) armLocked() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
-		if _, err := g.permit("allow "+filepath.Base(path), weightSelf, equal(wf.FieldALEAppID, id)); err != nil {
+		if _, err := g.addLive("allow "+filepath.Base(path), weightSelf, wf.ActionPermit, equal(wf.FieldALEAppID, id)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
+// blockLocked replaces the lasting rules in one step, so there is no gap.
+func (g *gate) blockLocked(selected bool, paths []string) error {
+	if !selected {
+		if err := g.dropLive(g.names); err != nil {
+			return err
+		}
+		g.names = nil
+	}
+	static, err := openStatic()
+	if err != nil {
+		return err
+	}
+	defer static.Close()
 	tx, err := static.BeginTransaction()
 	if err != nil {
 		return err
@@ -198,12 +279,112 @@ func (g *gate) armLocked() error {
 	if err := deleteGateRules(static); err != nil {
 		return err
 	}
-	for _, rule := range blockRules() {
+	rules := blockRules(selected)
+	var programs []string
+	if selected {
+		err := static.AddSublayer(&wf.Sublayer{ID: gateSelected, Name: "chori kill switch: selected apps"})
+		if err != nil && !errors.Is(err, fwpAlreadyExists) {
+			return err
+		}
+		for _, path := range paths {
+			id, err := wf.AppID(path)
+			if err != nil {
+				continue // block tries again if the program runs after all
+			}
+			if len(programs) == maxPrograms {
+				return errTooManyPrograms
+			}
+			rules = append(rules, programRules(len(programs), filepath.Base(path), id)...)
+			programs = append(programs, path)
+		}
+	} else if err := static.DeleteSublayer(gateSelected); err != nil && !errors.Is(err, fwpSublayerNotFound) {
+		return err
+	}
+	for _, rule := range rules {
 		if err := static.AddRule(rule); err != nil {
 			return fmt.Errorf("%s: %w", rule.Name, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	g.programs, g.selected = programs, selected
+	return nil
+}
+
+var errTooManyPrograms = fmt.Errorf("more than %d programs are selected", maxPrograms)
+
+// block adds a program to those that closeSelected blocked.
+func (g *gate) block(path string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live == nil {
+		return errGateClosed
+	}
+	if slices.ContainsFunc(g.programs, func(p string) bool { return strings.EqualFold(p, path) }) {
+		return nil
+	}
+	if len(g.programs) == maxPrograms {
+		return errTooManyPrograms
+	}
+	id, err := wf.AppID(path)
+	if err != nil {
+		return err
+	}
+	static, err := openStatic()
+	if err != nil {
+		return err
+	}
+	defer static.Close()
+	tx, err := static.BeginTransaction()
+	if err != nil {
+		return err
+	}
+	defer tx.Abort()
+	for _, rule := range programRules(len(g.programs), filepath.Base(path), id) {
+		if err := static.AddRule(rule); err != nil {
+			return fmt.Errorf("%s: %w", rule.Name, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	g.programs = append(g.programs, path)
+	return nil
+}
+
+// guideNames makes Windows' name service ask chori's card only. The names of
+// selected apps would leave over the real one otherwise.
+func (g *gate) guideNames(card uint64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live == nil {
+		return errGateClosed
+	}
+	if g.names != nil && g.namesTo == card {
+		return nil
+	}
+	if err := g.dropLive(g.names); err != nil {
+		return err
+	}
+	g.names, g.namesTo = nil, card
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	id, err := wf.AppID(filepath.Join(system, "svchost.exe"))
+	if err != nil {
+		return err
+	}
+	service, dns := equal(wf.FieldALEAppID, id), equal(wf.FieldIPRemotePort, uint16(53))
+	ids, err := g.addLive("names over chori's card", weightAdapter, wf.ActionPermit, service, dns, equal(wf.FieldIPLocalInterface, card))
+	g.names = append(g.names, ids...)
+	if err != nil {
+		return err
+	}
+	ids, err = g.addLive("no names over other cards", weightBlockDNS, wf.ActionBlock, service, dns)
+	g.names = append(g.names, ids...)
+	return err
 }
 
 func deleteGateRules(s *wf.Session) error {
@@ -212,11 +393,25 @@ func deleteGateRules(s *wf.Session) error {
 			return err
 		}
 	}
+	for n := range maxPrograms {
+		found := false
+		for i := range rulesPerProgram {
+			err := s.DeleteRule(gateRuleID(maxGateRules + n*rulesPerProgram + i))
+			if err != nil && !errors.Is(err, fwpFilterNotFound) {
+				return err
+			}
+			found = found || err == nil
+		}
+		if !found {
+			break // they are numbered without gaps
+		}
+	}
 	return nil
 }
 
-// allow lets apps use the given interfaces only. Capture must already cover
-// them, because this is what puts their traffic on the network.
+var errGateClosed = errors.New("the kill switch is not set up")
+
+// allow lets apps use the given interfaces only.
 func (g *gate) allow(luids []uint64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -225,7 +420,7 @@ func (g *gate) allow(luids []uint64) error {
 
 func (g *gate) allowLocked(luids []uint64) error {
 	if g.live == nil {
-		return errors.New("the kill switch is not set up")
+		return errGateClosed
 	}
 	var errs []error
 	keep := make(map[uint64]bool, len(luids))
@@ -236,10 +431,8 @@ func (g *gate) allowLocked(luids []uint64) error {
 		if keep[luid] {
 			continue
 		}
-		for _, id := range ids {
-			if err := g.live.DeleteRule(id); err != nil && !errors.Is(err, fwpFilterNotFound) {
-				errs = append(errs, err)
-			}
+		if err := g.dropLive(ids); err != nil {
+			errs = append(errs, err)
 		}
 		delete(g.adapter, luid)
 	}
@@ -247,13 +440,25 @@ func (g *gate) allowLocked(luids []uint64) error {
 		if _, ok := g.adapter[luid]; ok {
 			continue
 		}
-		ids, err := g.permit("allow a captured adapter", weightAdapter, equal(wf.FieldIPLocalInterface, luid))
+		ids, err := g.addLive("allow an adapter", weightAdapter, wf.ActionPermit, equal(wf.FieldIPLocalInterface, luid))
 		g.adapter[luid] = ids
 		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// selectedOnly reports whether the block covers the selected apps only, also
+// for a block that a dead chori left.
+func (g *gate) selectedOnly() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.live != nil {
+		return g.selected
+	}
+	left, selected, _ := blockLeftBehind()
+	return left && selected
 }
 
 // release gives every app its direct network back.
@@ -266,14 +471,14 @@ func (g *gate) release() error {
 func (g *gate) releaseLocked() error {
 	if g.live == nil {
 		// Another copy of chori may be using the block.
-		if left, err := blockLeftBehind(); err != nil || !left {
+		if left, _, err := blockLeftBehind(); err != nil || !left {
 			return err
 		}
 	} else {
 		g.live.Close()
 		g.live = nil
 	}
-	static, err := wf.New(&wf.Options{Name: "chori kill switch"})
+	static, err := openStatic()
 	if err != nil {
 		return err
 	}
@@ -284,6 +489,9 @@ func (g *gate) releaseLocked() error {
 	}
 	defer tx.Abort()
 	if err := deleteGateRules(static); err != nil {
+		return err
+	}
+	if err := static.DeleteSublayer(gateSelected); err != nil && !errors.Is(err, fwpSublayerNotFound) {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -301,26 +509,26 @@ func (g *gate) releaseLocked() error {
 
 // blockLeftBehind reports a block whose process is gone. It waits a moment for
 // one that is just going, because the app restarts a dead core at once.
-func blockLeftBehind() (bool, error) {
-	s, err := wf.New(&wf.Options{Name: "chori kill switch"})
+func blockLeftBehind() (left, selected bool, err error) {
+	s, err := openStatic()
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer s.Close()
 	for range 10 {
 		sublayers, err := s.Sublayers()
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		has := func(id wf.SublayerID) bool {
 			return slices.ContainsFunc(sublayers, func(sl *wf.Sublayer) bool { return sl.ID == id })
 		}
 		if !has(gateOwner) {
-			return has(gateSublayer), nil
+			return has(gateSublayer), has(gateSelected), nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return false, nil
+	return false, false, nil
 }
 
 // ReleaseLeftover lifts a block that a dead chori left, for the uninstaller.

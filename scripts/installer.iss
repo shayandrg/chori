@@ -33,7 +33,13 @@ SignedUninstaller=yes
 
 [Files]
 Source: "..\app\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
-Source: "..\core\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion
+Source: "..\core\wintun\wintun.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\core\wintun\LICENSE.txt"; DestDir: "{app}"; DestName: "wintun-LICENSE.txt"; Flags: ignoreversion
+
+[InstallDelete]
+; The installer of the driver that older versions used. The driver itself stays,
+; because other programs may use it.
+Type: filesandordirs; Name: "{app}\driver"
 
 [Icons]
 Name: "{userprograms}\chori"; Filename: "{app}\chori.exe"

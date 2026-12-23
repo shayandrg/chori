@@ -193,6 +193,10 @@ type ConnectRequest struct {
 	DNSServer     string         `json:"dnsServer,omitempty"`
 	Routing       *RoutingConfig `json:"routing,omitempty"`
 
+	// SelectedApps limits the VPN and its kill switch to these programs, nil
+	// stands for all. Routing has a rule for them, see xraywrap.SelectedAppsRule.
+	SelectedApps *[]string `json:"selectedApps,omitempty"`
+
 	// TorMethod starts Tor over a method an earlier scan picked. TorScanLimit
 	// above zero scans every method instead and uses the fastest.
 	TorMethod         string     `json:"torMethod,omitempty"`
@@ -304,6 +308,7 @@ type EngineStatus struct {
 	DNSThroughProxy     bool       `json:"dnsThroughProxy"`
 	KillSwitchActive    bool       `json:"killSwitchActive"`
 	KillSwitchLocked    bool       `json:"killSwitchLocked"`
+	SelectedAppsOnly    bool       `json:"selectedAppsOnly,omitempty"` // the lock spares other apps
 	IsElevated          bool       `json:"isElevated"`
 	Platform            string     `json:"platform"`
 	UplinkBytes         int64      `json:"uplinkBytes"`

@@ -1,6 +1,6 @@
 //go:build windows
 
-package ndisvpn
+package winvpn
 
 import (
 	"context"
@@ -162,7 +162,7 @@ func (c *replayPreReadConn) Read(p []byte) (int, error) {
 }
 
 func readUDPDatagram(ctx context.Context, conn net.Conn, hasDeadline bool, deadline time.Time) ([]byte, error) {
-	if uConn, ok := conn.(*ndisUDPConn); ok {
+	if uConn, ok := conn.(*udpConn); ok {
 		return uConn.readDatagram(ctx, hasDeadline, deadline)
 	}
 	if hasDeadline {

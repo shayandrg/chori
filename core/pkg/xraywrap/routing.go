@@ -178,6 +178,14 @@ func DirectRuleDNSDomains(cfg *model.RoutingConfig, checker GeoCodeChecker) []st
 	return out
 }
 
+// SelectedAppsRule is the ID of the rule that the app adds in "Selected apps"
+// mode.
+const SelectedAppsRule = "selected-apps"
+
+// tunSelectedTag marks connections of selected apps on Windows. Looking the
+// program up again here could fail and send the connection direct.
+const tunSelectedTag = "tun-selected"
+
 func sanitizeAction(a model.RoutingAction) string {
 	switch strings.ToLower(strings.TrimSpace(string(a))) {
 	case "direct":
@@ -301,7 +309,7 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 		// Hijack DNS queries entering TUN/local inbound into Xray DNS module
 		map[string]interface{}{
 			"type":        "field",
-			"inboundTag":  []string{"tun-in", "mixed-in"},
+			"inboundTag":  []string{"tun-in", tunSelectedTag, "mixed-in"},
 			"port":        "53",
 			"outboundTag": "dns-out",
 		},
@@ -389,11 +397,19 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 			}
 		}
 
-		// Process-based routing (Proxifier style) requires full-device System VPN (TUN/NDIS) mode.
+		// Process-based routing (Proxifier style) requires System VPN mode.
 		// Skip process rules in Local Proxy / System Proxy modes so non-proxy apps aren't inconsistently handled.
 		var processes []string
 		if len(r.Processes) > 0 {
 			if mode != model.ModeTun {
+				continue
+			}
+			if runtime.GOOS == "windows" && r.ID == SelectedAppsRule {
+				rules = append(rules, map[string]interface{}{
+					"type":        "field",
+					"inboundTag":  []string{tunSelectedTag},
+					"outboundTag": outboundTag,
+				})
 				continue
 			}
 			processes = NormalizeProcessPatterns(r.Processes)

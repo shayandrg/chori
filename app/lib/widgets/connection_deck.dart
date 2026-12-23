@@ -213,6 +213,7 @@ class ConnectionDeck extends StatelessWidget {
     final bool killSwitchLocked =
         !isConnected && status.killSwitchLocked && !switching;
     final bool allBlocked = killSwitchLocked && status.mode == TunnelMode.tun;
+    final bool selectedBlocked = allBlocked && status.selectedAppsOnly;
     final bool isScanningAny =
         !isConnected &&
         (progress.running ||
@@ -582,11 +583,13 @@ class ConnectionDeck extends StatelessWidget {
                             _Notice(
                               key: const ValueKey('kill_switch_locked_banner'),
                               color: p.danger,
-                              title: allBlocked
+                              title: selectedBlocked
+                                  ? 'Selected apps blocked'
+                                  : allBlocked
                                   ? 'All traffic blocked'
                                   : 'Proxy traffic blocked',
                               message:
-                                  '${allBlocked ? 'The VPN dropped. Apps stay offline until it is back, so nothing goes direct.' : 'The tunnel dropped, so traffic through chori is blocked instead of going direct.'}'
+                                  '${selectedBlocked ? 'The VPN dropped. Your selected apps stay offline until it is back, so nothing they send goes direct. Other apps still work.' : allBlocked ? 'The VPN dropped. Apps stay offline until it is back, so nothing goes direct.' : 'The tunnel dropped, so traffic through chori is blocked instead of going direct.'}'
                                   '${blockedReason(status.error)}',
                               action: allBlocked && onStopBlocking != null
                                   ? Padding(
@@ -2264,7 +2267,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
 @visibleForTesting
 String blockedReason(String error) {
   final cause = RegExp(
-    r'\((.+)\) — (?:app proxy|all) traffic',
+    r'\((.+)\) — (?:(?:app proxy|all) traffic|your selected apps)',
   ).firstMatch(error)?.group(1);
   if (cause == null) return '';
   return '\nReason: ${cause.length > 90 ? '${cause.substring(0, 89)}…' : cause}';
