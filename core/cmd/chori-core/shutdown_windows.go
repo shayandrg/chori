@@ -8,7 +8,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// sessionEnding reports a logoff or shutdown, which ends the VPN on purpose.
+func sessionEnding() bool {
+	const smShuttingDown = 0x2000
+	r, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("GetSystemMetrics").Call(smShuttingDown)
+	return r != 0
+}
+
 func registerShutdownHook(onShutdown func()) {
+	// Windows closes other apps first, so none is left to go direct.
+	_ = windows.SetProcessShutdownParameters(0x100, 0)
 	kernel32 := windows.NewLazySystemDLL("kernel32.dll")
 	setConsoleCtrlHandler := kernel32.NewProc("SetConsoleCtrlHandler")
 	cb := syscall.NewCallback(func(ctrlType uint32) uintptr {

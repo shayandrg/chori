@@ -19,6 +19,9 @@ class DaemonLauncher {
   StreamSubscription<String>? _stdoutSub;
   StreamSubscription<String>? _stderrSub;
 
+  /// Called when a running core exits without [stop].
+  void Function()? onDied;
+
   bool get isAndroid => Platform.isAndroid;
 
   Future<DaemonEndpoint> start({bool linuxTunnel = false}) async {
@@ -53,6 +56,7 @@ class DaemonLauncher {
     _process = proc;
 
     final ready = Completer<DaemonEndpoint>();
+    var started = false;
     final stderrLines = <String>[];
 
     _stdoutSub = proc.stdout
@@ -106,17 +110,20 @@ class DaemonLauncher {
         }
         if (identical(_process, proc)) {
           _process = null;
+          if (started) onDied?.call();
         }
       }),
     );
 
     try {
-      return await ready.future.timeout(
+      final endpoint = await ready.future.timeout(
         const Duration(seconds: 12),
         onTimeout: () {
           throw TimeoutException('Timed out waiting for chori-core startup');
         },
       );
+      started = true;
+      return endpoint;
     } catch (_) {
       await stop();
       rethrow;
@@ -148,6 +155,7 @@ class DaemonLauncher {
     }
     _tunnel = socket;
     final ready = Completer<DaemonEndpoint>();
+    var started = false;
     final closed = Completer<void>();
     _tunnelClosed = closed.future;
     socket
@@ -182,14 +190,75 @@ class DaemonLauncher {
               );
             }
             closed.complete();
+            if (identical(_tunnel, socket) && started) {
+              _tunnel = null;
+              _tunnelClosed = null;
+              socket.destroy();
+              onDied?.call();
+            }
           },
         );
     try {
-      return await ready.future.timeout(const Duration(seconds: 12));
+      final endpoint = await ready.future.timeout(const Duration(seconds: 12));
+      started = true;
+      return endpoint;
     } catch (_) {
       await stop();
       rethrow;
     }
+  }
+
+  static String _androidRequest({
+    required ProxyChainItem chain,
+    required TunnelMode mode,
+    required String mainConfigUri,
+    required bool direct,
+    required int proxyPort,
+    required bool allowLan,
+    required String dnsServer,
+    RoutingConfig? routing,
+  }) => jsonEncode({
+    'chainId': chain.hop.id,
+    if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
+    'hop': chain.hop.toJson(),
+    'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+    'mode': mode.wireValue,
+    'direct': direct,
+    'socksPort': proxyPort,
+    'httpPort': proxyPort,
+    'allowLan': allowLan,
+    'tunName': 'chori0',
+    'dnsServer': dnsServer,
+    if (routing != null) 'routing': routing.toJson(),
+  });
+
+  /// Tells the VPN service which route to restore after the core switched to it
+  /// without a new VPN interface.
+  Future<void> rememberAndroidVpn({
+    required ProxyChainItem chain,
+    required TunnelMode mode,
+    required String mainConfigUri,
+    required bool direct,
+    required int proxyPort,
+    required bool allowLan,
+    required String dnsServer,
+    RoutingConfig? routing,
+  }) async {
+    if (mode != TunnelMode.tun) return;
+    try {
+      await _androidChannel.invokeMethod<void>('rememberVpn', {
+        'requestJson': _androidRequest(
+          chain: chain,
+          mode: mode,
+          mainConfigUri: mainConfigUri,
+          direct: direct,
+          proxyPort: proxyPort,
+          allowLan: allowLan,
+          dnsServer: dnsServer,
+          routing: routing,
+        ),
+      });
+    } catch (_) {}
   }
 
   Future<EngineStatus> connectAndroidVpn({
@@ -202,20 +271,16 @@ class DaemonLauncher {
     String dnsServer = '1.1.1.1',
     RoutingConfig? routing,
   }) async {
-    final reqJson = jsonEncode({
-      'chainId': chain.hop.id,
-      if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
-      'hop': chain.hop.toJson(),
-      'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
-      'mode': mode.wireValue,
-      'direct': direct,
-      'socksPort': proxyPort,
-      'httpPort': proxyPort,
-      'allowLan': allowLan,
-      'tunName': 'chori0',
-      'dnsServer': dnsServer,
-      if (routing != null) 'routing': routing.toJson(),
-    });
+    final reqJson = _androidRequest(
+      chain: chain,
+      mode: mode,
+      mainConfigUri: mainConfigUri,
+      direct: direct,
+      proxyPort: proxyPort,
+      allowLan: allowLan,
+      dnsServer: dnsServer,
+      routing: routing,
+    );
     final raw = await _androidChannel.invokeMethod<String>('connectVpn', {
       'requestJson': reqJson,
     });
@@ -227,6 +292,31 @@ class DaemonLauncher {
 
   Future<void> disconnectAndroidVpn() async {
     await _androidChannel.invokeMethod('disconnectVpn');
+  }
+
+  /// Whether Android blocks apps without the VPN by itself, or null if it is
+  /// not running.
+  Future<bool?> isAndroidVpnBlockOn() async {
+    try {
+      return await _androidChannel.invokeMethod<bool>('vpnLockdown');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> openAndroidVpnSettings() async {
+    try {
+      await _androidChannel.invokeMethod<bool>('openVpnSettings');
+    } catch (_) {}
+  }
+
+  /// Drops the request that Android would restart the VPN with.
+  Future<void> forgetAndroidVpn() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _androidChannel.invokeMethod<void>('forgetVpn');
+    } on PlatformException catch (_) {
+    } on MissingPluginException catch (_) {}
   }
 
   Future<void> stop() async {

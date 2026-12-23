@@ -734,6 +734,8 @@ type fakeTunManager struct {
 	elevated      bool
 	healthErr     error
 	prepareErr    error
+	blocked       bool
+	blockCount    int
 	teardownCount int
 }
 
@@ -753,16 +755,34 @@ func (f *fakeTunManager) PrepareBeforeStart(tunName string, tunFD int) (int32, s
 }
 
 func (f *fakeTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsServer string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blocked = false
 	return nil
 }
 
 func (f *fakeTunManager) UpdateHopRoute(hopIP string) error { return nil }
 
+func (f *fakeTunManager) Block() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blocked = true
+	f.blockCount++
+	return nil
+}
+
 func (f *fakeTunManager) Teardown() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.blocked = false
 	f.teardownCount++
 	return nil
+}
+
+func (f *fakeTunManager) Blocked() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.blocked
 }
 
 func (f *fakeTunManager) VerifyTunnelHealth() error {
@@ -796,6 +816,7 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 	}
 	eng := New()
 	eng.tunMgr = fakeTun
+	eng.sysProxy = &fakeSysProxyManager{}
 	defer eng.Close()
 
 	// 1. Initial Connect failure when not previously connected must NOT lock kill switch
@@ -871,9 +892,10 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 		t.Fatalf("expected zero leaked hits to targetSrv, got %d", directHits.Load())
 	}
 
-	// 4. Watchdog drop in ModeTun tears down TUN routes (doesn't kill PC network) & locks blackhole
+	// 4. Watchdog drop in ModeTun blocks the whole PC, not only the proxy port
 	fakeTun.mu.Lock()
 	fakeTun.prepareErr = nil
+	fakeTun.teardownCount = 0
 	fakeTun.mu.Unlock()
 	_, evCh := eng.Subscribe()
 	eng.mu.Lock()
@@ -906,16 +928,19 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 		}
 	}
 	fakeTun.mu.Lock()
-	td := fakeTun.teardownCount
+	blocked, td := fakeTun.blocked, fakeTun.teardownCount
 	fakeTun.mu.Unlock()
-	if td == 0 {
-		t.Fatal("expected TUN routes to be torn down on interruption so rest of PC network stays usable")
+	if !blocked || td != 0 {
+		t.Fatalf("other apps went direct after the drop: blocked=%v teardowns=%d", blocked, td)
 	}
 
 	// 5. Explicit Disconnect disarms kill switch cleanly and closes blackhole listener
 	stOff := eng.Disconnect()
 	if stOff.KillSwitchActive || stOff.KillSwitchLocked || stOff.Connected {
 		t.Fatalf("expected clean disarm after Disconnect, got %+v", stOff)
+	}
+	if fakeTun.Blocked() {
+		t.Fatal("Disconnect left other apps blocked")
 	}
 }
 
@@ -924,11 +949,15 @@ type fakeSysProxyManager struct {
 	actions []string
 	enabled bool
 	port    int
+	setErr  error
 }
 
 func (f *fakeSysProxyManager) Set(httpPort, socksPort int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.setErr != nil {
+		return f.setErr
+	}
 	f.enabled = true
 	f.port = httpPort
 	f.actions = append(f.actions, fmt.Sprintf("set:%d", httpPort))
@@ -1756,4 +1785,130 @@ func TestConnectAndHotSwapKeepScanRunning(t *testing.T) {
 	}
 
 	eng.StopScan()
+}
+
+// fakeAndroidTun needs a descriptor for each session, like VpnService does.
+type fakeAndroidTun struct {
+	fakeTunManager
+	fd int
+}
+
+func (f *fakeAndroidTun) NeedsSessionFD() bool { return true }
+
+func (f *fakeAndroidTun) PrepareBeforeStart(tunName string, tunFD int) (int32, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prepareErr != nil {
+		return 0, "", f.prepareErr
+	}
+	if tunFD <= 0 {
+		return 0, "", fmt.Errorf("invalid tunFd: %d", tunFD)
+	}
+	f.fd = tunFD
+	return 0, "", nil
+}
+
+// newAndroidSession returns an engine with a connected VPN session. The Xray
+// config has no TUN inbound here, because only the engine is under test.
+func newAndroidSession(t *testing.T) (*Engine, *fakeAndroidTun, model.ConnectRequest) {
+	t.Helper()
+	hop, _, ok := parser.ParseURI("vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=tls&type=ws#Hop1")
+	if !ok {
+		t.Fatal("parse hop")
+	}
+	req := model.ConnectRequest{
+		MainConfigURI: model.TestCloudflareURI,
+		ChainID:       hop.ID,
+		Hop:           hop,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      allocFreePort(t),
+		AllowLan:      boolPtr(false),
+	}
+	fake := &fakeAndroidTun{}
+	eng := New()
+	eng.tunMgr = fake
+	eng.sysProxy = &fakeSysProxyManager{}
+	t.Cleanup(func() { eng.Close() })
+	if _, err := eng.Connect(req); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	eng.mu.Lock()
+	eng.status.Mode = model.ModeTun
+	eng.mu.Unlock()
+	return eng, fake, req
+}
+
+func TestRequestWithoutDescriptorKeepsVPNRunning(t *testing.T) {
+	eng, fake, req := newAndroidSession(t)
+	req.Mode = model.ModeTun
+	req.DNSServer = "9.9.9.9"
+
+	st, err := eng.Connect(req)
+	if err != errNeedsSessionFD {
+		t.Fatalf("err = %v, want errNeedsSessionFD", err)
+	}
+	if !st.Connected || st.KillSwitchLocked || eng.TunnelLost() {
+		t.Fatalf("the running session was disturbed: %+v", st)
+	}
+	fake.set(func() {
+		if fake.teardownCount != 0 {
+			t.Fatal("the VPN was torn down")
+		}
+	})
+}
+
+func TestDroppedVPNRecovers(t *testing.T) {
+	eng, fake, _ := newAndroidSession(t)
+	lost := make(chan struct{}, 4)
+	eng.SetTunnelLostHook(func() { lost <- struct{}{} })
+
+	if _, err := eng.RecoverTunnel(7); err == nil {
+		t.Fatal("recovered a session that never dropped")
+	}
+
+	fake.set(func() { fake.healthErr = fmt.Errorf("interface is gone") })
+	select {
+	case <-lost:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the drop was not reported")
+	}
+	if st := eng.Status(); !st.KillSwitchLocked || !strings.Contains(st.Error, "(interface is gone)") {
+		t.Fatalf("status after the drop = %+v", st)
+	}
+	if !eng.TunnelLost() {
+		t.Fatal("TunnelLost = false after a drop")
+	}
+
+	// The failed try must stay blocked and allow another one.
+	eng.lastReqMu.Lock()
+	eng.lastReq.Mode = model.ModeTun
+	eng.lastReqMu.Unlock()
+	fake.set(func() { fake.prepareErr = fmt.Errorf("not ready") })
+	if st, err := eng.RecoverTunnel(8); err == nil || st.Connected || !st.KillSwitchLocked || !eng.TunnelLost() {
+		t.Fatalf("after a failed try: err=%v status=%+v", err, st)
+	}
+
+	fake.set(func() { fake.prepareErr, fake.healthErr = nil, nil })
+	eng.lastReqMu.Lock()
+	eng.lastReq.Mode = model.ModeLocalProxy
+	eng.lastReqMu.Unlock()
+	st, err := eng.RecoverTunnel(9)
+	if err != nil || !st.Connected || st.KillSwitchLocked || st.Error != "" {
+		t.Fatalf("recovery: err=%v status=%+v", err, st)
+	}
+	if eng.TunnelLost() {
+		t.Fatal("TunnelLost = true after recovery")
+	}
+}
+
+func TestDisconnectEndsRecovery(t *testing.T) {
+	eng, fake, _ := newAndroidSession(t)
+	lost := make(chan struct{}, 1)
+	eng.SetTunnelLostHook(func() { lost <- struct{}{} })
+	fake.set(func() { fake.healthErr = fmt.Errorf("interface is gone") })
+	<-lost
+	eng.Disconnect()
+	if _, err := eng.RecoverTunnel(7); err == nil || eng.TunnelLost() {
+		t.Fatalf("recovery ran after Disconnect: err=%v", err)
+	}
 }

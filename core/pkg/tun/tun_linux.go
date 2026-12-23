@@ -7,17 +7,21 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
 )
 
+// bypassMark is on every socket that must reach the network outside the tunnel.
+const bypassMark = 255
+
 type linuxTunManager struct {
-	mu       sync.Mutex
-	tunName  string
-	active   bool
-	dnsGuard bool
+	mu      sync.Mutex
+	tunName string
+	active  bool
+	guarded bool
 }
 
 func New() Manager {
@@ -38,14 +42,11 @@ func (m *linuxTunManager) PrepareBeforeStart(tunName string, tunFD int) (int32, 
 		return 0, "", fmt.Errorf("root / CAP_NET_ADMIN privileges are required for Whole System Tunnel (TUN) mode on Linux")
 	}
 	m.mu.Lock()
-	active := m.active
-	m.mu.Unlock()
-	if !active {
-		_ = exec.Command("ip", "rule", "del", "not", "fwmark", "255", "lookup", "1001", "pref", "100").Run()
-		_ = exec.Command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
-		_ = exec.Command("ip", "route", "flush", "table", "1001").Run()
+	defer m.mu.Unlock()
+	if !m.active {
+		m.removeRoutesLocked()
 	}
-	return 255, "", nil
+	return bypassMark, "", nil
 }
 
 func (m *linuxTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsServer string) error {
@@ -58,61 +59,94 @@ func (m *linuxTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsS
 	if dnsServer == "" {
 		dnsServer = "1.1.1.1"
 	}
+	iface, err := net.InterfaceByName(tunName)
+	if err != nil {
+		return err
+	}
+	m.tunName = tunName
+	// The guard comes first, so no app goes direct while the routes change.
+	if err := m.setGuardLocked(iface.Index); err != nil {
+		return err
+	}
 
+	mark := strconv.Itoa(bypassMark)
 	cmds := [][]string{
 		{"ip", "addr", "replace", "172.19.0.1/30", "dev", tunName},
 		{"ip", "link", "set", "dev", tunName, "mtu", "1500", "up"},
 		{"ip", "route", "replace", "default", "dev", tunName, "table", "1001"},
 		{"ip", "rule", "add", "lookup", "main", "suppress_prefixlength", "0", "pref", "90"},
-		{"ip", "rule", "add", "not", "fwmark", "255", "lookup", "1001", "pref", "100"},
+		{"ip", "rule", "add", "not", "fwmark", mark, "lookup", "1001", "pref", "100"},
+		{"resolvectl", "dns", tunName, dnsServer, "8.8.8.8"},
+		{"resolvectl", "domain", tunName, "~."},
 	}
 	for _, c := range cmds {
 		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
-			m.teardownRoutesLocked()
+			m.removeRoutesLocked()
 			return fmt.Errorf("%v: %w (%s)", c, err, strings.TrimSpace(string(out)))
 		}
-	}
-
-	// The main-table LAN exception also covers DHCP resolvers. Block
-	// off-tunnel DNS, including IPv6 and DNS-over-TLS, before using resolved.
-	m.tunName = tunName
-	if err := m.configureDNS(tunName, dnsServer); err != nil {
-		m.teardownRoutesLocked()
-		return err
 	}
 	m.active = true
 	return nil
 }
 
-func dnsTable() string {
+func guardTable() string {
 	if os.Getenv("CHORI_DNS_TABLE") == "chori_dev_dns" {
 		return "chori_dev_dns"
 	}
 	return "chori_dns"
 }
 
-func (m *linuxTunManager) configureDNS(name, server string) error {
-	iface, err := net.InterfaceByName(name)
-	if err != nil {
-		return err
+// guardRules rejects everything that would leave outside the tunnel, except
+// chori's own sockets and the local network. tunIndex is 0 without a tunnel.
+// It takes the interface index, because a name comes from the client.
+func guardRules(table string, tunIndex int) string {
+	tunnel := ""
+	if tunIndex > 0 {
+		// Other VPNs send their own packets through chori's tunnel.
+		tunnel = fmt.Sprintf("meta oif %d accept\n\t\tmeta oifkind { \"tun\", \"wireguard\" } accept", tunIndex)
 	}
-	// Use the numeric interface index, never interpolate a client-provided name.
-	rules := fmt.Sprintf(`create table inet %[1]s
-add chain inet %[1]s output { type filter hook output priority filter; policy accept; }
-add rule inet %[1]s output oifname "lo" accept
-add rule inet %[1]s output meta oif %[2]d accept
-add rule inet %[1]s output meta l4proto { tcp, udp } th dport { 53, 853 } counter reject
-`, dnsTable(), iface.Index)
+	// The local network rule would let DNS reach the router, so DNS goes first.
+	return fmt.Sprintf(`table inet %[1]s {}
+delete table inet %[1]s
+table inet %[1]s {
+	chain nearby {
+		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } accept
+		ip6 daddr { fe80::/10, fc00::/7, ff00::/8 } accept
+	}
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+		meta mark %[2]d accept
+		%[3]s
+		udp sport 68 udp dport 67 accept
+		meta l4proto { tcp, udp } th dport { 53, 853 } counter reject
+		jump nearby
+		counter reject
+	}
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		%[3]s
+		jump nearby
+		counter reject
+	}
+}
+`, table, bypassMark, tunnel)
+}
+
+func (m *linuxTunManager) setGuardLocked(tunIndex int) error {
+	if err := runNft(guardRules(guardTable(), tunIndex)); err != nil {
+		return fmt.Errorf("install VPN guard: %w", err)
+	}
+	m.guarded = true
+	return nil
+}
+
+// runNft applies all the rules at once, or none of them.
+func runNft(rules string) error {
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("install VPN DNS guard: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	m.dnsGuard = true
-	for _, args := range [][]string{{"dns", name, server, "8.8.8.8"}, {"domain", name, "~."}} {
-		if out, err := exec.Command("resolvectl", args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("configure VPN DNS %s: %w (%s)", args[0], err, strings.TrimSpace(string(out)))
-		}
+		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -121,30 +155,53 @@ func (m *linuxTunManager) UpdateHopRoute(hopIP string) error {
 	return nil
 }
 
-func (m *linuxTunManager) teardownRoutesLocked() {
-	_ = exec.Command("ip", "rule", "del", "not", "fwmark", "255", "lookup", "1001", "pref", "100").Run()
+func (m *linuxTunManager) removeRoutesLocked() {
+	_ = exec.Command("ip", "rule", "del", "not", "fwmark", strconv.Itoa(bypassMark), "lookup", "1001", "pref", "100").Run()
 	_ = exec.Command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
 	_ = exec.Command("ip", "route", "flush", "table", "1001").Run()
 	if m.tunName != "" {
-		if _, err := exec.LookPath("resolvectl"); err == nil {
-			_ = exec.Command("resolvectl", "revert", m.tunName).Run()
-		}
-	}
-	if m.dnsGuard {
-		_ = exec.Command("nft", "delete", "table", "inet", dnsTable()).Run()
-		m.dnsGuard = false
+		_ = exec.Command("resolvectl", "revert", m.tunName).Run()
 	}
 	m.tunName = ""
 	m.active = false
+}
+
+func (m *linuxTunManager) Block() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// If this fails, the old guard stays, and it only allows the dead tunnel.
+	err := m.setGuardLocked(0)
+	m.removeRoutesLocked()
+	return err
 }
 
 func (m *linuxTunManager) Teardown() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active {
-		m.teardownRoutesLocked()
+		m.removeRoutesLocked()
 	}
+	if !m.guarded {
+		return nil
+	}
+	table := guardTable()
+	if err := runNft(fmt.Sprintf("table inet %[1]s {}\ndelete table inet %[1]s\n", table)); err != nil {
+		return fmt.Errorf("remove VPN guard: %w", err)
+	}
+	m.guarded = false
 	return nil
+}
+
+func (m *linuxTunManager) Blocked() bool {
+	if !m.IsElevated() {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.guarded {
+		m.guarded = exec.Command("nft", "list", "table", "inet", guardTable()).Run() == nil
+	}
+	return m.guarded && !m.active
 }
 
 func (m *linuxTunManager) VerifyTunnelHealth() error {
@@ -173,8 +230,8 @@ func (m *linuxTunManager) PhysicalInterfaceIndex() uint32 {
 func (m *linuxTunManager) DirectSocketMark() int32 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active {
-		return 255
+	if m.active || m.guarded {
+		return bypassMark
 	}
 	return 0
 }

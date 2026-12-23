@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -49,6 +50,7 @@ type windowsTunManager struct {
 	origIface    string
 	ndisSess     *ndisvpn.Session
 	active       bool
+	gate         gate
 }
 
 func New() Manager {
@@ -105,6 +107,10 @@ func (m *windowsTunManager) AttachCore(instAny any) error {
 		return fmt.Errorf("invalid xray core instance for NDIS VPN")
 	}
 
+	// Apps are blocked from here until capture covers their adapter.
+	if err := m.gate.close(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	if m.ndisSess != nil {
 		_ = m.ndisSess.Close()
@@ -113,7 +119,7 @@ func (m *windowsTunManager) AttachCore(instAny any) error {
 	}
 	m.mu.Unlock()
 
-	sess, err := ndisvpn.Start(inst)
+	sess, err := ndisvpn.Start(inst, m.gate.allow)
 	if err != nil {
 		return err
 	}
@@ -170,6 +176,18 @@ func (m *windowsTunManager) UpdateHopRoute(hopIP string) error {
 	return nil
 }
 
+// Block keeps capture attached, because traffic from WSL and virtual machines
+// does not pass the firewall engine.
+func (m *windowsTunManager) Block() error {
+	m.mu.Lock()
+	sess := m.ndisSess
+	m.mu.Unlock()
+	if sess != nil {
+		sess.Block()
+	}
+	return m.gate.close()
+}
+
 func (m *windowsTunManager) Teardown() error {
 	m.mu.Lock()
 	sess := m.ndisSess
@@ -177,10 +195,20 @@ func (m *windowsTunManager) Teardown() error {
 	m.active = false
 	m.mu.Unlock()
 
+	var err error
 	if sess != nil {
-		return sess.Close()
+		err = sess.Close()
 	}
-	return nil
+	return errors.Join(err, m.gate.release())
+}
+
+// Blocked is asked once, before the first connection.
+func (m *windowsTunManager) Blocked() bool {
+	if !m.IsElevated() {
+		return false
+	}
+	left, _ := blockLeftBehind()
+	return left
 }
 
 func (m *windowsTunManager) VerifyTunnelHealth() error {

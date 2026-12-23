@@ -1,5 +1,5 @@
-// Command prepare adds an Android connection-owner callback to the pinned
-// Xray process matcher. Only the Android build uses this local module copy.
+// Command prepare patches the pinned Xray for Android: a connection-owner
+// callback and a TUN inbound that stops. Only the Android build uses this copy.
 package main
 
 import (
@@ -36,6 +36,22 @@ func main() {
     }
     return false
  }`)
+	// Xray never stops the TUN inbound, so its reader outlives the session and
+	// touches whatever file later reuses the descriptor number.
+	patch("app/proxyman/inbound/always.go", "errs = append(errs, h.mux.Close())",
+		"errs = append(errs, h.mux.Close(), common.Close(h.proxy))")
+	patch("proxy/tun/handler.go", "// Network implements proxy.Inbound\n", `// Close stops reading from the TUN descriptor, which its owner then closes.
+func (t *Handler) Close() error {
+	if t.stack == nil {
+		return nil
+	}
+	return t.stack.Close()
+}
+
+// Network implements proxy.Inbound
+`)
+	patch("proxy/tun/stack_gvisor.go", "\t\tendpoint.Abort()\n\t}\n",
+		"\t\tendpoint.Abort()\n\t}\n\t// Late UDP replies would still be written to the descriptor.\n\t_ = t.stack.RemoveNIC(defaultNIC)\n")
 	if err := exec.Command("go", "mod", "edit", "-replace="+module+"=./"+dst).Run(); err != nil {
 		panic(err)
 	}

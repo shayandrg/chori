@@ -36,12 +36,14 @@ class ChoriConnectApp extends StatefulWidget {
   const ChoriConnectApp({
     super.key,
     this.clientOverride,
+    this.launcherOverride,
     this.storageOverride,
     this.isMobileOverride,
     this.startInTray = false,
   });
 
   final CoreClient? clientOverride;
+  final DaemonLauncher? launcherOverride;
   final AppStorage? storageOverride;
   final bool? isMobileOverride;
   final bool startInTray;
@@ -68,6 +70,7 @@ class _ChoriConnectAppState extends State<ChoriConnectApp> {
   Widget build(BuildContext context) {
     final home = HomeScreen(
       clientOverride: widget.clientOverride,
+      launcherOverride: widget.launcherOverride,
       storage: _storage,
       activationService: widget.clientOverride != null ? null : _activation,
       isMobileOverride: widget.isMobileOverride,
@@ -96,6 +99,7 @@ class HomeScreen extends StatefulWidget {
     super.key,
     required this.storage,
     this.clientOverride,
+    this.launcherOverride,
     this.activationService,
     this.isMobileOverride,
     this.startInTray = false,
@@ -103,6 +107,7 @@ class HomeScreen extends StatefulWidget {
 
   final AppStorage storage;
   final CoreClient? clientOverride;
+  final DaemonLauncher? launcherOverride;
   final ActivationService? activationService;
   final bool? isMobileOverride;
   final bool startInTray;
@@ -112,7 +117,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  final DaemonLauncher _launcher = DaemonLauncher();
+  late final DaemonLauncher _launcher =
+      widget.launcherOverride ?? DaemonLauncher();
   CoreClient? _client;
   late final UpdateService _updates = UpdateService(
     proxyPort: () => _status.connected ? _settings.proxyPort : null,
@@ -264,7 +270,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _installUpdate() async {
     try {
-      await _updates.install(quit: _handleQuitRequested);
+      await _updates.install(
+        quit: () => _handleQuitRequested(restarting: true),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -401,8 +409,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _cleanupCoreAndTray() async {
+  Future<void> _cleanupCoreAndTray({bool restarting = false}) async {
     if (_client != null) {
+      if (Platform.isLinux) {
+        try {
+          await _releaseLinuxTunnel(keepBlock: restarting);
+        } catch (_) {}
+      }
       if (Platform.isAndroid) {
         _connectedAndroidTunSignature = null;
         try {
@@ -412,7 +425,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } catch (_) {}
       }
       try {
-        await _client!.shutdown(proxyPort: _settings.proxyPort);
+        await _client!.shutdown(
+          proxyPort: _settings.proxyPort,
+          keepBlock: restarting,
+        );
       } catch (_) {
         try {
           await _client!
@@ -433,7 +449,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _handleQuitRequested() async {
+  /// With [restarting], a VPN session leaves apps blocked until the new copy
+  /// of the app has reconnected.
+  Future<void> _handleQuitRequested({bool restarting = false}) async {
     if (_shuttingDown || _disposed) return;
     _pendingConnectChain = null;
     _pendingConnectMode = null;
@@ -460,7 +478,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _shutdownStatus = 'Cleaning up network & proxy...';
       });
     }
-    await _cleanupCoreAndTray();
+    await _cleanupCoreAndTray(restarting: restarting);
 
     _disposed = true;
     await _stopLinuxTunnel();
@@ -990,6 +1008,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         _client = CoreClient(endpoint);
       }
+      _launcher.onDied = () => unawaited(_reviveCore());
+      _linuxTunLauncher.onDied = () => unawaited(_reviveCore(tunnel: true));
 
       final st = await _client!.getStatus();
       _client!.listenEvents(
@@ -1480,7 +1500,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
         },
         onStatus: (st) {
-          if (_linuxTunClient == null) _handleStatus(st);
+          if (_linuxTunClient == null && !_linuxTunLost) _handleStatus(st);
         },
         onGeoDataStatus: (geo) {
           if (!mounted) return;
@@ -1489,7 +1509,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _scheduleUiRefresh(coalesce: true);
         },
         onError: (err) {
-          if (!mounted) return;
+          if (!mounted || _reviving) return;
           _connectError = 'Event stream error: $err';
           _scheduleUiRefresh();
         },
@@ -1560,44 +1580,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (await _checkTile() || !mounted) return;
       }
 
+      await _liftBlockOutsideVpn();
+      if (!mounted) return;
       if (saved.wasConnected && !st.connected) {
-        final target = _effectiveTarget;
-        if (target != null) {
-          try {
-            await _client!.reconcileSystemProxy(
-              expectSystemProxy: saved.selectedMode == TunnelMode.systemProxy,
-              proxyPort: _settings.proxyPort,
-            );
-          } catch (_) {}
-          await _connectBridge(
-            target.item,
-            saved.selectedMode,
-            direct: target.isCdn || target.isFragment,
-          );
-          if (!_status.connected || _status.mode != TunnelMode.systemProxy) {
-            try {
-              await _client!.reconcileSystemProxy(
-                expectSystemProxy: false,
-                proxyPort: _settings.proxyPort,
-              );
-            } catch (_) {}
-          }
-        } else {
-          try {
-            await _client!.reconcileSystemProxy(
-              expectSystemProxy: false,
-              proxyPort: _settings.proxyPort,
-            );
-          } catch (_) {}
-        }
+        await _resumeConnection(saved.selectedMode);
       } else {
-        try {
-          await _client!.reconcileSystemProxy(
-            expectSystemProxy:
-                st.connected && st.mode == TunnelMode.systemProxy,
-            proxyPort: _settings.proxyPort,
-          );
-        } catch (_) {}
+        await _reconcileProxy(
+          st.connected && st.mode == TunnelMode.systemProxy,
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -2312,6 +2302,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             : null;
       }
       ActiveConfigs.disabled = true;
+      unawaited(_launcher.forgetAndroidVpn());
       return e.message;
     } catch (_) {
       return ActiveConfigs.disabled
@@ -2337,6 +2328,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _handleStatus(EngineStatus st) {
     if (!mounted) return;
     final bool droppedToLock = !st.connected && st.killSwitchLocked;
+    final bool recovered =
+        st.connected && !_status.connected && _status.killSwitchLocked;
     final bool structuralChange =
         _status.connected != st.connected ||
         _status.connectedAtMs != st.connectedAtMs ||
@@ -2353,12 +2346,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.isElevated != st.isElevated ||
         _status.error != st.error;
     _status = st;
-    if (!st.connected) {
+    // Android restores a dropped VPN with the same route and settings.
+    if (!st.connected && !droppedToLock) {
       _activeConnectedTarget = null;
       _connectedAndroidTunSignature = null;
     }
+    if (recovered) _wasConnected = true;
+    if (!droppedToLock && _connectError.contains('direct leaks')) {
+      _connectError = '';
+    }
     if (droppedToLock) {
-      _wasConnected = false;
+      // A lost VPN keeps apps blocked, so the next launch must reconnect too.
+      _wasConnected = st.mode == TunnelMode.tun;
       if (st.error.isNotEmpty) {
         _connectError = st.error;
       }
@@ -2369,14 +2368,160 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (structuralChange || droppedToLock) {
       _scheduleUiRefresh();
     }
-    if (droppedToLock) {
+    if (droppedToLock || recovered) {
       _persistState();
     }
     _syncTrayState();
   }
 
+  /// A VPN that is down and holds back every app on this device.
+  bool get _vpnBlocks =>
+      !_status.connected &&
+      _status.killSwitchLocked &&
+      _status.mode == TunnelMode.tun;
+
+  /// Only VPN mode may hold other apps back, so leaving it ends the block.
+  Future<void> _liftBlockOutsideVpn() async {
+    if (_vpnBlocks && _selectedMode.transport != TunnelMode.tun) {
+      await _disconnect();
+    }
+  }
+
+  bool _reviving = false;
+
+  /// Replaces a core that died. After a VPN session the block it left behind
+  /// holds other apps back until the new core has reconnected.
+  Future<void> _reviveCore({bool tunnel = false}) async {
+    if (!mounted || _disposed || _shuttingDown) return;
+    if (tunnel ? _linuxTunClient == null : _reviving) return;
+    final resume = _wasConnected;
+    final wasVpn = _status.mode == TunnelMode.tun &&
+        (_status.connected || _status.killSwitchLocked);
+    final interrupted = _connectInFlight && !resume;
+    final epoch = ++_connectEpoch;
+    if (tunnel) {
+      _linuxTunClient?.dispose();
+      _linuxTunClient = null;
+      _linuxTunLost = true;
+    } else {
+      _reviving = true;
+    }
+    if (tunnel || !Platform.isLinux || !wasVpn) {
+      _handleStatus(
+        EngineStatus(
+          mode: _status.mode,
+          platform: _status.platform,
+          isElevated: _status.isElevated,
+          killSwitchActive: wasVpn,
+          killSwitchLocked: wasVpn,
+          error: wasVpn
+              ? 'VPN interrupted (chori-core stopped) — all traffic blocked to prevent direct leaks'
+              : '',
+        ),
+      );
+    }
+    if (!tunnel) {
+      for (var wait = 1; ; wait = math.min(wait * 2, 30)) {
+        try {
+          _client!.moveTo(await _launcher.start());
+          break;
+        } catch (e) {
+          if (!mounted || _disposed || _shuttingDown) return;
+          setState(() => _connectError = 'chori-core did not start: $e');
+        }
+        await Future<void>.delayed(Duration(seconds: wait));
+        if (!mounted || _disposed || _shuttingDown) return;
+      }
+      _reviving = false;
+      if (_disposed || _shuttingDown) return _launcher.stop();
+      try {
+        await _client!.setGeoDataConfig(_settings.geoDataConfig);
+        if (_linuxTunClient == null && !_linuxTunLost) {
+          _handleStatus(await _client!.getStatus());
+        }
+      } catch (_) {}
+      if (!mounted || _status.connected) return;
+      setState(() {
+        _clearConnectErrorLocked();
+        if (interrupted) {
+          _connectError = 'chori-core stopped while connecting. Try again.';
+        }
+      });
+    }
+    await _liftBlockOutsideVpn();
+    if (resume && _connectEpoch == epoch) {
+      await _resumeConnection(_selectedMode);
+    }
+  }
+
+  /// Reconnects after a restart. While a lost VPN keeps apps blocked, it tries
+  /// again until it works or the user steps in.
+  Future<void> _resumeConnection(TunnelMode mode) async {
+    await _reconcileProxy(
+      mode == TunnelMode.systemProxy && _effectiveTarget != null,
+    );
+    await _retryWhileBlocked(mode);
+    if (!mounted || _disposed || _shuttingDown) return;
+    if (!_status.connected || _status.mode != TunnelMode.systemProxy) {
+      await _reconcileProxy(false);
+    }
+  }
+
+  Future<void> _reconcileProxy(bool expectSystemProxy) async {
+    try {
+      await _client!.reconcileSystemProxy(
+        expectSystemProxy: expectSystemProxy,
+        proxyPort: _settings.proxyPort,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _retryWhileBlocked(TunnelMode mode) async {
+    final epoch = _connectEpoch;
+    for (var wait = 2; ; wait = math.min(wait * 2, 30)) {
+      final target = _effectiveTarget;
+      if (target != null && !_connectInFlight && !_status.connected) {
+        await _connectBridge(
+          target.item,
+          mode,
+          direct: target.isCdn || target.isFragment,
+        );
+      }
+      if (!mounted || _disposed || _connectEpoch != epoch) return;
+      if (!_status.connected && _linuxTunClient != null) {
+        try {
+          _handleStatus(await _linuxTunClient!.getStatus());
+        } catch (_) {}
+      }
+      if (_status.connected || !_status.killSwitchLocked) return;
+      // Android's VPN service goes on trying by itself, even without the app.
+      if (Platform.isAndroid) return;
+      await Future<void>.delayed(Duration(seconds: wait));
+      if (!mounted || _disposed || _connectEpoch != epoch) return;
+      if (_status.connected || !_status.killSwitchLocked) return;
+    }
+  }
+
   final _linuxTunLauncher = DaemonLauncher();
   CoreClient? _linuxTunClient;
+
+  /// The VPN service died and left its block in place.
+  bool _linuxTunLost = false;
+
+  /// Ends the VPN session, after which the service may exit. Without this the
+  /// service keeps apps blocked, as it does when the app crashes.
+  Future<void> _releaseLinuxTunnel({bool keepBlock = false}) async {
+    if (_linuxTunLost && _linuxTunClient == null && !keepBlock) {
+      _linuxTunClient = CoreClient(
+        await _linuxTunLauncher.start(linuxTunnel: true),
+      );
+    }
+    final client = _linuxTunClient;
+    if (client == null) return;
+    await client.shutdown(keepBlock: keepBlock);
+    _linuxTunLost = false;
+    await _stopLinuxTunnel();
+  }
 
   Future<void> _stopLinuxTunnel() async {
     _linuxTunClient?.dispose();
@@ -2386,10 +2531,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _prepareLinuxConnection(TunnelMode mode, int epoch) async {
     if (mode != TunnelMode.tun) {
-      if (_linuxTunClient != null) {
-        await _linuxTunClient!.disconnect();
-        await _stopLinuxTunnel();
-      }
+      await _releaseLinuxTunnel();
       return;
     }
     if (_linuxTunClient != null || (await _client!.getStatus()).isElevated) {
@@ -2410,6 +2552,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         throw StateError('Tunnel connection cancelled');
       }
       _linuxTunClient = client;
+      _linuxTunLost = false;
       client.listenEvents(
         onProgress: (_) {},
         onChainFound: (_) {},
@@ -2568,16 +2711,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _status.connected &&
               _status.mode == nextMode.transport &&
               _connectedAndroidTunSignature == tunSig;
+          EngineStatus? swapped;
           if (canHotSwapAndroid) {
-            st = await _client!.connect(
-              chain: nextTarget,
-              mode: nextMode.transport,
-              mainConfigUri: _settings.mainConfigUri,
-              direct: nextDirect,
-              proxyPort: _settings.proxyPort,
-              allowLan: _settings.allowLan,
-              dnsServer: _settings.dnsServer,
-              routing: routing,
+            try {
+              swapped = await _client!.connect(
+                chain: nextTarget,
+                mode: nextMode.transport,
+                mainConfigUri: _settings.mainConfigUri,
+                direct: nextDirect,
+                proxyPort: _settings.proxyPort,
+                allowLan: _settings.allowLan,
+                dnsServer: _settings.dnsServer,
+                routing: routing,
+              );
+            } on CoreApiException catch (e) {
+              if (!e.needsNewVpn || _connectEpoch != startEpoch) rethrow;
+            }
+          }
+          if (swapped != null) {
+            st = swapped;
+            unawaited(
+              _launcher.rememberAndroidVpn(
+                chain: nextTarget,
+                mode: nextMode.transport,
+                mainConfigUri: _settings.mainConfigUri,
+                direct: nextDirect,
+                proxyPort: _settings.proxyPort,
+                allowLan: _settings.allowLan,
+                dnsServer: _settings.dnsServer,
+                routing: routing,
+              ),
             );
           } else {
             st = await _launcher.connectAndroidVpn(
@@ -2595,7 +2758,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } else {
           if (Platform.isAndroid &&
               nextMode == TunnelMode.localProxy &&
-              _status.connected &&
+              (_status.connected || _vpnBlocks) &&
               _status.mode != TunnelMode.localProxy) {
             _connectedAndroidTunSignature = null;
             await _launcher.disconnectAndroidVpn();
@@ -2712,7 +2875,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   rollbackMode: prevMode,
                 )
               : null;
-          _wasConnected = _status.connected;
+          _wasConnected = _status.connected ||
+              _status.killSwitchLocked && _status.mode == TunnelMode.tun;
           if (_status.connected) {
             if (_status.activeChainId == ProxyChainItem.tor.hop.id) {
               _routeMode = RouteMode.tor;
@@ -3038,10 +3202,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (Platform.isAndroid) {
         await _launcher.disconnectAndroidVpn();
       }
-      var st = await (_linuxTunClient ?? _client!).disconnect();
-      if (_linuxTunClient != null) {
-        await _stopLinuxTunnel();
+      final EngineStatus st;
+      if (_linuxTunClient != null || _linuxTunLost) {
+        await _releaseLinuxTunnel();
         st = await _client!.getStatus();
+      } else {
+        st = await _client!.disconnect();
       }
       if (!mounted) return;
       _statusNotifier.value = st;
@@ -3363,6 +3529,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _routingUiTick.value++;
     _persistState();
     _syncTrayState();
+    await _liftBlockOutsideVpn();
+    if (!mounted || _disposed) return;
 
     final target = _effectiveTarget;
     if (_status.connected && prevMode != mode && target != null) {
@@ -3561,6 +3729,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
 
     await _cleanupCoreAndTray();
+    await _launcher.forgetAndroidVpn();
 
     try {
       await (widget.activationService ?? ActivationService()).clear();
@@ -4226,6 +4395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onModeChanged: _onModeChanged,
               onRouteModeChanged: _onRouteModeChanged,
               onToggleConnect: _toggleConnect,
+              onStopBlocking: _disconnect,
               torProgress: _torScanPending ? _torProgress : null,
               onStopTor: !_torScanPending
                 ? null
@@ -4315,6 +4485,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     modeEnabled: !_busyConnecting,
                     showTunnelMode: _isMobile,
                     onOpenRouting: _openRoutingPage,
+                    vpnBlock: Platform.isAndroid
+                        ? VpnBlockSetting(
+                            vpnRunning: _status.connected,
+                            isOn: _launcher.isAndroidVpnBlockOn,
+                            onOpenVpnSettings: _launcher.openAndroidVpnSettings,
+                          )
+                        : null,
                     onSave: _applySettings,
                     onResetDefaults: _resetSettingsToDefaults,
                     onChangeCode:

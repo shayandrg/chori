@@ -54,6 +54,7 @@ class ConnectionDeck extends StatelessWidget {
     required this.onModeChanged,
     this.onRouteModeChanged,
     required this.onToggleConnect,
+    this.onStopBlocking,
     this.torProgress,
     this.onStopTor,
     this.connectStage,
@@ -109,6 +110,9 @@ class ConnectionDeck extends StatelessWidget {
   final ValueChanged<TunnelMode> onModeChanged;
   final ValueChanged<RouteMode>? onRouteModeChanged;
   final VoidCallback onToggleConnect;
+
+  /// Ends a dropped VPN session, which gives other apps their network back.
+  final VoidCallback? onStopBlocking;
   final TorScanProgress? torProgress;
   final VoidCallback? onStopTor;
 
@@ -197,7 +201,12 @@ class ConnectionDeck extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final bool isConnected = status.connected;
     final bool startingHelper = busyConnecting && connectStage != null;
-    final bool killSwitchLocked = !isConnected && status.killSwitchLocked;
+    // A switch to another route blocks for a moment, which needs no warning.
+    final bool switching =
+        busyConnecting && status.error.startsWith('Reconnecting the VPN');
+    final bool killSwitchLocked =
+        !isConnected && status.killSwitchLocked && !switching;
+    final bool allBlocked = killSwitchLocked && status.mode == TunnelMode.tun;
     final bool isScanningAny =
         !isConnected &&
         (progress.running ||
@@ -350,6 +359,7 @@ class ConnectionDeck extends StatelessWidget {
 
     final bool showError =
         connectError.isNotEmpty &&
+        !switching &&
         (!killSwitchLocked ||
             (!connectError.contains('Kill Switch') &&
                 !connectError.contains('direct leaks')));
@@ -555,8 +565,30 @@ class ConnectionDeck extends StatelessWidget {
                             _Notice(
                               key: const ValueKey('kill_switch_locked_banner'),
                               color: p.danger,
-                              title: 'Proxy traffic blocked',
-                              message: 'The tunnel dropped, so traffic through chori is blocked instead of going direct.',
+                              title: allBlocked
+                                  ? 'All traffic blocked'
+                                  : 'Proxy traffic blocked',
+                              message:
+                                  '${allBlocked ? 'The VPN dropped. Apps stay offline until it is back, so nothing goes direct.' : 'The tunnel dropped, so traffic through chori is blocked instead of going direct.'}'
+                                  '${blockedReason(status.error)}',
+                              action: allBlocked && onStopBlocking != null
+                                  ? Padding(
+                                      padding: const EdgeInsets.only(top: 8),
+                                      child: OutlinedButton(
+                                        key: const ValueKey(
+                                          'stop_blocking_button',
+                                        ),
+                                        onPressed: busyConnecting
+                                            ? null
+                                            : onStopBlocking,
+                                        style: glassButtonStyle(
+                                          context,
+                                          radius: 10,
+                                        ),
+                                        child: const Text('Stop blocking'),
+                                      ),
+                                    )
+                                  : null,
                             ),
                           ],
                           if (showError) ...[
@@ -2159,6 +2191,17 @@ class _ModePicker<T extends Object> extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The bracketed cause from the core's blocked message, on its own line.
+/// Shortened because the deck does not scroll.
+@visibleForTesting
+String blockedReason(String error) {
+  final cause = RegExp(
+    r'\((.+)\) — (?:app proxy|all) traffic',
+  ).firstMatch(error)?.group(1);
+  if (cause == null) return '';
+  return '\nReason: ${cause.length > 90 ? '${cause.substring(0, 89)}…' : cause}';
 }
 
 class _Notice extends StatelessWidget {

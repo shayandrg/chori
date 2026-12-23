@@ -66,7 +66,6 @@ PartOf=$name.socket
 [Service]
 ExecStart=$core --addr 127.0.0.1:0 --watch-stdin
 Environment=CHORI_DNS_TABLE=$table
-ExecStopPost=-/usr/sbin/nft delete table inet $table
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

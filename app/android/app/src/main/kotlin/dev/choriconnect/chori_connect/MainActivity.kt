@@ -12,6 +12,7 @@ import android.graphics.Canvas
 import java.net.InetSocketAddress
 import java.io.ByteArrayOutputStream
 import android.os.Build
+import android.provider.Settings
 import android.system.Os
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -163,6 +164,24 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "rememberVpn" -> {
+                        call.argument<String>("requestJson")?.let {
+                            ChoriVpnService.remember(applicationContext, it)
+                        }
+                        result.success(null)
+                    }
+
+                    "forgetVpn" -> {
+                        ChoriVpnService.forget(applicationContext)
+                        result.success(null)
+                    }
+
+                    "vpnLockdown" -> result.success(ChoriVpnService.isLockdown())
+
+                    "openVpnSettings" -> result.success(
+                        runCatching { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }.isSuccess
+                    )
+
                     "installApk" -> {
                         try {
                             val apk = File(call.argument<String>("path")!!)
@@ -259,6 +278,17 @@ object MobileBridge {
         m.invoke(null)
     }
 
+    /** Stops the tunnel but keeps showing apps as blocked, while the interface stays up. */
+    fun holdVpn(reason: String) {
+        mobileClass.getMethod("holdVPN", String::class.java).invoke(null, reason)
+    }
+
+    fun tunnelLost(): Boolean = mobileClass.getMethod("tunnelLost").invoke(null) as Boolean
+
+    fun recoverTunnel(tunFd: Int): String =
+        mobileClass.getMethod("recoverTunnel", Long::class.javaPrimitiveType)
+            .invoke(null, tunFd.toLong()) as String
+
     // Before Android 10, socket ownership is available in the kernel tables.
     private fun legacyOwner(protocol: Int, port: Int): Int {
         val table = if (protocol == 6) "tcp" else "udp"
@@ -276,7 +306,7 @@ object MobileBridge {
         return owners.singleOrNull() ?: -1
     }
 
-    fun registerProtector(vpnService: VpnService) {
+    fun registerProtector(vpnService: ChoriVpnService) {
         val protectorIface = Class.forName("mobile.SocketProtector")
         val proxy = java.lang.reflect.Proxy.newProxyInstance(
             protectorIface.classLoader,
@@ -300,6 +330,9 @@ object MobileBridge {
             } else if (method.name == "protect" && args != null && args.isNotEmpty()) {
                 val fd = (args[0] as Number).toInt()
                 vpnService.protect(fd)
+            } else if (method.name == "tunnelLost") {
+                vpnService.onTunnelLost()
+                null
             } else {
                 false
             }

@@ -67,7 +67,10 @@ jobs:
         shell: bash
         env:
           CHORI_DRIVER_TEST: 1
-        run: cd core && go test ./pkg/ndisvpn -run TestDriverInstallsOnCleanWindows -v -count=1
+        run: |
+          cd core
+          go test ./pkg/ndisvpn -run TestDriverInstallsOnCleanWindows -v -count=1
+          go test ./pkg/tun -run TestGateLive -v -count=1
       - name: Package
         shell: pwsh
         env:
@@ -170,6 +173,13 @@ jobs:
           mkdir -p private && printf '%s' "$BUILD_JSON" > private/build.json
           bash scripts/build_linux.sh --build-name "$VERSION" --build-number "$GITHUB_RUN_NUMBER" --dart-define=CHORI_VERSION="$VERSION"
           bash scripts/package_linux.sh "$VERSION"
+      - name: Leak test
+        run: |
+          for pkg in tun xraywrap; do
+            (cd core && CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/$pkg.test" "./pkg/$pkg")
+          done
+          sudo unshare -n env CHORI_NET_TEST=1 "$RUNNER_TEMP/tun.test" -test.v
+          sudo unshare -n env CHORI_NET_TEST=1 "$RUNNER_TEMP/xraywrap.test" -test.v -test.run TestTunnelCanBeReopened
       - name: Smoke test
         run: |
           sudo apt-get install -y "./dist/chori-linux-$VERSION.deb"
