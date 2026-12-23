@@ -578,7 +578,11 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final showingWarp = _filter == _RouteFilter.warp;
     final showingPsiphon = _filter == _RouteFilter.psiphon;
     final List<Widget> entries = [];
-    void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
+    void addSection(
+      RouteSectionLabel label,
+      List<ProxyChainItem> items, {
+      String torDetail = '',
+    }) {
       if (items.isEmpty) return;
       entries.add(label);
       for (final item in items) {
@@ -589,8 +593,9 @@ class _ChainListPanelState extends State<ChainListPanel> {
             active: _isActiveItem(item),
             selected: _isSelectedItem(item),
             saved: isSaved(item),
+            detail: item.isTor ? torDetail : '',
             onTap: () => _selectAnyItem(item),
-            onCircuit: item.isTor
+            onCircuit: item.isTor && item.speedBytesPerSec > 0
                 ? () => showDialog<void>(
                     context: context,
                     builder: (_) => TorCircuitDialog(
@@ -635,12 +640,36 @@ class _ChainListPanelState extends State<ChainListPanel> {
         (_isActiveItem(item)
             ? !working.any(_isActiveItem)
             : working.isEmpty && (hasRoutes || _isSelectedItem(item)));
+    final Set<_RouteFilter> tested = {
+      if (widget.warpTests.testedAt > 0) _RouteFilter.warp,
+      if (widget.psiphonTest.testedAt > 0) _RouteFilter.psiphon,
+      if (widget.torError.isNotEmpty) _RouteFilter.tor,
+    };
     if (_filter == _RouteFilter.all) {
-      addSection(const RouteSectionLabel('Not tested yet'), [
-        if (rowMissing(ProxyChainItem.warp, warpWorking)) ProxyChainItem.warp,
+      final bool torWorks = tor != null && tor.speedBytesPerSec > 0;
+      final missing = [
+        if (rowMissing(ProxyChainItem.warp, warpWorking))
+          (_RouteFilter.warp, ProxyChainItem.warp),
         if (rowMissing(ProxyChainItem.psiphon, [?psiphonWorking]))
-          ProxyChainItem.psiphon,
-      ]);
+          (_RouteFilter.psiphon, ProxyChainItem.psiphon),
+        if (Platform.isWindows &&
+            widget.activeTorMethod.isEmpty &&
+            rowMissing(ProxyChainItem.tor, [if (torWorks) tor]))
+          (_RouteFilter.tor, ProxyChainItem.tor),
+      ];
+      List<ProxyChainItem> missingRows({required bool failed}) => [
+        for (final (filter, item) in missing)
+          if ((tested.contains(filter) && !_isActiveItem(item)) == failed) item,
+      ];
+      addSection(
+        const RouteSectionLabel('Not working'),
+        missingRows(failed: true),
+        torDetail: widget.torError,
+      );
+      addSection(
+        const RouteSectionLabel('Not tested yet'),
+        missingRows(failed: false),
+      );
     }
     if (showingWarp) entries.addAll(_warpEntries(q));
     if (showingPsiphon && _matchesQuery(ProxyChainItem.psiphon, q)) {
@@ -847,12 +876,9 @@ class _ChainListPanelState extends State<ChainListPanel> {
                           testing: {
                             if (widget.warpTests.running) _RouteFilter.warp,
                             if (widget.psiphonTest.running) _RouteFilter.psiphon,
+                            if (widget.onStopTor != null) _RouteFilter.tor,
                           },
-                          tested: {
-                            if (widget.warpTests.testedAt > 0) _RouteFilter.warp,
-                            if (widget.psiphonTest.testedAt > 0)
-                              _RouteFilter.psiphon,
-                          },
+                          tested: tested,
                           counts: {
                             _RouteFilter.all: workingCount,
                             _RouteFilter.fragment: _fragList.length,
@@ -1052,7 +1078,7 @@ class _MethodGrid extends StatelessWidget {
   final _RouteFilter? active;
   final Set<_RouteFilter> testing;
 
-  /// WARP and Psiphon, once a test has finished.
+  /// WARP and Psiphon, once a test has finished, and Tor when its scan failed.
   final Set<_RouteFilter> tested;
   final Map<_RouteFilter, int> counts;
   final ValueChanged<_RouteFilter> onChanged;
@@ -1078,10 +1104,10 @@ class _MethodGrid extends StatelessWidget {
     if (testing.contains(f)) return 'Testing';
     final int count = counts[f] ?? 0;
     if (count > 0) return count == 1 ? '1 route' : '$count routes';
-    if (f != _RouteFilter.warp && f != _RouteFilter.psiphon) {
-      return 'Not scanned';
-    }
-    return tested.contains(f) ? 'Not working' : 'Not tested';
+    if (tested.contains(f)) return 'Not working';
+    return f == _RouteFilter.warp || f == _RouteFilter.psiphon
+        ? 'Not tested'
+        : 'Not scanned';
   }
 
   @override
@@ -1436,7 +1462,7 @@ class _RouteRow extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.qr_code_2_rounded),
                   ),
-                if (item.isTor)
+                if (onCircuit != null)
                   IconButton(
                     key: const ValueKey('tor_circuit_button'),
                     tooltip: 'Show Tor circuit',
@@ -1446,7 +1472,7 @@ class _RouteRow extends StatelessWidget {
                     color: p.subtleInk,
                     icon: const Icon(Icons.account_tree_outlined),
                   )
-                else if (!item.hasHelper)
+                else if (!item.isTor && !item.hasHelper)
                   IconButton(
                   key: ValueKey('pin_${item.hop.id}'),
                   tooltip: saved ? 'Unpin' : 'Pin',

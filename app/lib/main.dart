@@ -1043,7 +1043,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               (_chains.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
-          if (!p.running && _isFullScan && !_scanningExtras) {
+          // A reconnected event stream repeats the state of every scan. Only
+          // the end of the running stage moves a full scan on.
+          if (wasRunning && !p.running && _isFullScan && !_scanningExtras) {
             _onFullScanBridgesDone(p.phase);
           } else if (!p.running && _isRetestingAll && _retestAllStage == 2) {
             if (p.phase == 'stopped') {
@@ -1156,7 +1158,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               (_cdnItems.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
-          if (!p.running && _isFullScan) {
+          if (wasRunning && !p.running && _isFullScan) {
             if (p.phase == 'stopped') {
               _isFullScan = false;
               _autoConnectAfterFullScan = false;
@@ -1280,7 +1282,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               (_fragmentItems.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
-          if (!p.running && _isFullScan) {
+          if (wasRunning && !p.running && _isFullScan) {
             if (p.phase == 'stopped') {
               _isFullScan = false;
               _autoConnectAfterFullScan = false;
