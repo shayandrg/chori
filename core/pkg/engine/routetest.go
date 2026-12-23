@@ -11,7 +11,8 @@ import (
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
 )
 
-// routeTest is a running speed test over WARP or Psiphon. startMu guards it.
+// routeTest is a running speed test over WARP, Psiphon or VPN Gate. startMu
+// guards it.
 type routeTest struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -91,10 +92,11 @@ func (e *Engine) endRouteTest() {
 	}
 }
 
-// CancelStart ends a WARP or Psiphon connection attempt or test that is still
-// running. An established connection is left alone.
+// CancelStart ends a WARP, Psiphon or VPN Gate connection attempt or test that
+// is still running. An established connection is left alone.
 func (e *Engine) CancelStart() {
 	e.psiphon.cancel()
+	e.vpnGate.cancel()
 	e.startMu.Lock()
 	defer e.startMu.Unlock()
 	if e.warpCancel != nil {

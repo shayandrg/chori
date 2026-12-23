@@ -274,6 +274,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 		var chainDelay int
 		var speedBps int64
 		var testErr error
+		country := ""
 
 		if isFrag {
 			var fragCfg model.FragmentConfig
@@ -347,7 +348,9 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 					pingHealthy.Add(1)
 					chainDelay, testErr = pingProber.MeasureChainDelay(ctx, hopOb, mainOb, pingTimeout)
 					if testErr == nil && chainDelay > 0 {
-						speedBps, testErr = speedProber.MeasureChainSpeed(ctx, hopOb, mainOb, speedTimeout)
+						speedBps, country, testErr = speedProber.speedAndCountry(ctx, it.Hop, resolvedIP, func() (int64, error) {
+							return speedProber.MeasureChainSpeed(ctx, hopOb, mainOb, speedTimeout)
+						})
 						speedChecked.Add(1)
 					} else {
 						speedChecked.Add(1)
@@ -365,6 +368,9 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 		alive := testErr == nil && speedBps > 0
 		updated := it
 		updated.TestedAt = time.Now().UnixMilli()
+		if !isFrag && !isCdn {
+			setCountry(&updated, country, resolvedIP)
+		}
 		if alive {
 			speedHealthy.Add(1)
 			updated.HopDelayMs = hopDelay

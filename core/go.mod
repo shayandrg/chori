@@ -7,6 +7,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/wiresock/ndisapi-go v1.0.1
 	github.com/xtls/xray-core v1.260327.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.79.3
@@ -33,7 +34,6 @@ require (
 	github.com/vishvananda/netns v0.0.5 // indirect
 	github.com/xtls/reality v0.0.0-20260322125925-9234c772ba8f // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
-	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20240506185415-9bf2ced13842 // indirect
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca // indirect
 	golang.org/x/mod v0.44.0 // indirect

@@ -65,6 +65,10 @@ type ProxyChainItem struct {
 	ChainDelayMs     int        `json:"chainDelayMs"`
 	SpeedBytesPerSec int64      `json:"speedBytesPerSec"`
 	TestedAt         int64      `json:"testedAt"`
+	// Two letters, for a bridge.
+	Country string `json:"country,omitempty"`
+	// Asked through the bridge, and not guessed from its address or name.
+	CountryMeasured bool `json:"countryMeasured,omitempty"`
 }
 
 // ScanProgress tracks real-time progress across baseline speedtest, fetch, TCP pre-filter, real delay, chain ping, and bridge speedtest.
@@ -199,6 +203,13 @@ type ConnectRequest struct {
 	// WarpVariant is the one way to run WARP. Empty uses the first that works.
 	WarpVariant string     `json:"warpVariant,omitempty"`
 	WarpRoute   *WarpRoute `json:"-"`
+
+	// Relays are the VPN Gate relays to use, best first. When it is empty, or
+	// none of them works, the whole list is tried.
+	Relays []Relay `json:"relays,omitempty"`
+	// RelayPicked says that the user chose the first of Relays. The others are
+	// for when it does not work.
+	RelayPicked bool `json:"relayPicked,omitempty"`
 }
 
 // RoutingAction defines what happens when a routing rule matches.
@@ -305,6 +316,35 @@ type EngineStatus struct {
 	WarpRoute *WarpRoute `json:"warpRoute,omitempty"`
 
 	PsiphonRoute *PsiphonRoute `json:"psiphonRoute,omitempty"`
+	VPNGateRelay *Relay        `json:"vpnGateRelay,omitempty"`
+}
+
+// Relay is one way into one VPN Gate server. Method is a vpngate.Method.
+type Relay struct {
+	Host    string `json:"host"`
+	IP      string `json:"ip"`
+	Country string `json:"country,omitempty"` // two letters
+	Method  string `json:"method"`
+	Port    int    `json:"port,omitempty"`
+}
+
+// VPNGateResult is a relay that carried traffic to the exit server and back.
+type VPNGateResult struct {
+	Relay
+	DelayMs  int   `json:"delayMs"`
+	Speed    int64 `json:"speedBytesPerSec"`
+	TestedAt int64 `json:"testedAt"`
+}
+
+// VPNGateTest is the state of a test of all relays. Total and Checked count
+// the ways into them, and Results holds those that work, fastest first.
+type VPNGateTest struct {
+	// Error says why the test ended early. Results found before are kept.
+	Error   string          `json:"error,omitempty"`
+	Stage   string          `json:"stage,omitempty"`
+	Total   int             `json:"total"`
+	Checked int             `json:"checked"`
+	Results []VPNGateResult `json:"results"`
 }
 
 // PsiphonRoute is the Psiphon server a connection runs over. IP stays empty
@@ -338,6 +378,11 @@ type RouteTestRequest struct {
 	MainConfigURI  string `json:"mainConfigUri"`
 	SpeedTestURL   string `json:"speedTestUrl,omitempty"`
 	SpeedTimeoutMs int    `json:"speedTimeoutMs,omitempty"`
+	// Relay is the only VPN Gate relay to test, instead of the whole list.
+	Relay *Relay `json:"relay,omitempty"`
+	// Warp is the only WARP variant to test. With an Endpoint, no other gateway
+	// is tried.
+	Warp *WarpRoute `json:"warp,omitempty"`
 }
 
 type RouteTestResult struct {

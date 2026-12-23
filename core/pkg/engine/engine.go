@@ -45,6 +45,7 @@ type Engine struct {
 	startMu         sync.Mutex
 	warpCancel      context.CancelFunc
 	psiphon         *psiphonRoute
+	vpnGate         *vpnGateRoute
 	routeTest       *routeTest
 	lastReqMu       sync.Mutex
 	lastReq         *model.ConnectRequest
@@ -98,6 +99,7 @@ func New() *Engine {
 		},
 	}
 	eng.psiphon = newPsiphonRoute(tm, eng.connectStage, eng.publishPsiphonRoute)
+	eng.vpnGate = eng.newVPNGateRoute()
 	eng.geoMgr = geodata.NewManager("", func(st model.GeoDataStatus) {
 		eng.broadcast(model.EventEnvelope{Type: "geodata_status", Payload: st})
 	})
@@ -300,9 +302,23 @@ func (e *Engine) StartSavedRetest(ctx context.Context, req model.SavedRetestRequ
 			e.broadcast(model.EventEnvelope{Type: "saved_progress", Payload: p})
 		},
 		OnItem: func(res model.SavedRetestResult) {
+			e.replaceRoute(res.Item.Hop.ID, &res.Item)
 			e.broadcast(model.EventEnvelope{Type: "saved_item_tested", Payload: res})
 		},
 	})
+}
+
+// ForgetRoute drops a route from the scan results.
+func (e *Engine) ForgetRoute(id string) {
+	e.replaceRoute(id, nil)
+}
+
+// replaceRoute keeps the scan results current, because an app that reconnects
+// gets them again.
+func (e *Engine) replaceRoute(id string, newer *model.ProxyChainItem) {
+	e.scanner.Replace(id, newer)
+	e.cdnScanner.Replace(id, newer)
+	e.fragmentScanner.Replace(id, newer)
 }
 
 func (e *Engine) StopSavedRetest() {
@@ -384,6 +400,14 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result 
 			result.PsiphonRoute = e.Status().PsiphonRoute
 		}
 	}()
+	var nextVPNGate *vpnGateClient
+	defer func() {
+		e.vpnGate.settle(nextVPNGate, result, connectErr)
+		e.publishVPNGateRoute()
+		if connectErr == nil {
+			result.VPNGateRelay = e.Status().VPNGateRelay
+		}
+	}()
 	defer func() {
 		// Preserve the active client until Xray successfully swaps to the winner.
 		if next := e.pendingTor; next != nil {
@@ -449,6 +473,13 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest) (result 
 		e.endRouteTest()
 		var err error
 		if nextPsiphon, err = e.psiphon.prepare(ctx, &req, mainNode); err != nil {
+			return e.Status(), err
+		}
+	}
+	if req.ChainID == vpnGateID {
+		e.endRouteTest()
+		var err error
+		if nextVPNGate, err = e.vpnGate.prepare(ctx, e.directDial, &req, mainNode); err != nil {
 			return e.Status(), err
 		}
 	}
@@ -1279,6 +1310,7 @@ func (e *Engine) disconnect() model.EngineStatus {
 	e.stopTor()
 	e.stopWarp()
 	e.psiphon.stop()
+	e.vpnGate.stop()
 	e.clearSystemProxyForPortLocked(port)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
@@ -1644,6 +1676,7 @@ func (e *Engine) Shutdown(proxyPort int) {
 	e.stopTor()
 	e.stopWarp()
 	e.psiphon.stop()
+	e.vpnGate.stop()
 	e.clearSystemProxyForPortLocked(proxyPort)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})

@@ -22,6 +22,8 @@ const (
 	gatewayTimeout = 3 * time.Second
 	gatewaySearch  = 12 * time.Second
 	http2Attempt   = 25 * time.Second
+	// A known gateway answers in a few seconds or that attempt is lost.
+	http2AttemptOne = 8 * time.Second
 )
 
 var peerLine = regexp.MustCompile(`(?m)^peer = "([^"]+)"`)

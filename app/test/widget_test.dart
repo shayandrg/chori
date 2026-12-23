@@ -21,6 +21,7 @@ import 'package:chori_connect/theme/app_theme.dart';
 import 'package:chori_connect/widgets/chain_list_panel.dart';
 import 'package:chori_connect/widgets/config_sheet.dart';
 import 'package:chori_connect/widgets/connection_deck.dart';
+import 'package:chori_connect/widgets/country_flag.dart';
 import 'package:chori_connect/widgets/glass.dart';
 import 'package:chori_connect/widgets/glass_bottom_nav.dart';
 import 'package:chori_connect/widgets/route_icons.dart';
@@ -412,7 +413,7 @@ void main() {
         expect(find.text('Fastest'), findsOneWidget);
         expect(find.text('Scanned just now'), findsOneWidget);
         expect(find.text('192.0.2.1'), findsNothing);
-        expect(tester.getSize(find.byKey(const ValueKey('route_row_managed-tor'))).height, 52);
+        expect(tester.getSize(find.byKey(const ValueKey('route_row_managed-tor'))).height, greaterThanOrEqualTo(56));
         await tester.tap(find.byTooltip('Show Tor circuit'));
         await tester.pumpAndSettle();
         expect(find.text('192.0.2.1'), findsOneWidget);
@@ -432,7 +433,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(find.byKey(const ValueKey('pin_managed-tor')), findsNothing);
+        expect(find.byKey(const ValueKey('route_menu_managed-tor')), findsNothing);
         await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Scan Tor'));
@@ -454,11 +455,11 @@ void main() {
       // Bridge filter: the section label switches the sort order
       await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('bridge_sort_toggle')));
+      await tester.tap(find.byKey(const ValueKey('route_sort_toggle')));
       await tester.pumpAndSettle();
       expect(sortMode, ChainSortMode.orderFound);
       expect(find.text('In order found'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('bridge_sort_toggle')));
+      await tester.tap(find.byKey(const ValueKey('route_sort_toggle')));
       await tester.pumpAndSettle();
       expect(sortMode, ChainSortMode.fastest);
     },
@@ -2221,7 +2222,7 @@ void main() {
   );
 
   testWidgets(
-    'ChainListPanel pin icon sits right of speed, toggles without selecting, and puts pinned routes first',
+    'ChainListPanel saves and unsaves from the row menu without selecting, and puts saved routes first',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2301,45 +2302,59 @@ void main() {
         ),
       );
 
-      // Initially fastest (Bridge 1) is above Bridge 2; both show outlined pins
-      expect(find.byIcon(Icons.bookmark_border_rounded), findsNWidgets(2));
-      expect(find.byIcon(Icons.bookmark_rounded), findsNothing);
-      expect(find.text('Pinned'), findsNothing);
+      // The fastest (Bridge 1) is above Bridge 2
+      expect(find.text('Saved'), findsNothing);
       expect(
         tester.getTopLeft(find.text('Bridge 1')).dy,
         lessThan(tester.getTopLeft(find.text('Bridge 2')).dy),
       );
 
-      // Pin sits to the right of the speed text in the row
-      final pin2 = find.byKey(const ValueKey('pin_hop-2'));
+      // The menu ends the row, after the speed
+      final menu2 = find.byKey(const ValueKey('route_menu_hop-2'));
       expect(
-        tester.getTopLeft(pin2).dx,
-        greaterThan(tester.getTopRight(find.text('512.0 KB/s')).dx),
+        tester.getTopLeft(menu2).dx,
+        greaterThanOrEqualTo(tester.getTopRight(find.text('512.0 KB/s')).dx),
       );
+      await tester.tap(menu2);
+      await tester.pumpAndSettle();
+      final p = ChoriTheme.paletteOf(tester.element(menu2));
+      expect(tester.widget<Text>(find.text('Save')).style?.color, p.ink);
+      expect(find.text('Unsave'), findsNothing);
+      // Nothing to share with here
+      expect(find.text('Share'), findsNothing);
 
-      // Tap pin on Bridge 2 -> becomes filled, does NOT select it, moves to Pinned
-      await tester.tap(pin2);
+      // Saving Bridge 2 does not select it and moves it to Saved
+      await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(selected, isNull);
-      expect(find.byIcon(Icons.bookmark_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.bookmark_border_rounded), findsOneWidget);
-      expect(find.text('Pinned'), findsOneWidget);
+      expect(saved.single.label, 'Bridge 2');
+      expect(find.text('Saved'), findsOneWidget);
       expect(
         tester.getTopLeft(find.text('Bridge 2')).dy,
         lessThan(tester.getTopLeft(find.text('Bridge 1')).dy),
       );
       expect(
-        tester.getTopLeft(find.text('Pinned')).dy,
+        tester.getTopLeft(find.text('Saved')).dy,
         lessThan(tester.getTopLeft(find.text('Bridge 2')).dy),
       );
 
-      // Clearing scanned bridges still keeps Bridge 2 pinned
+      // Clearing scanned bridges still keeps Bridge 2 saved
       rebuild(() => scanned = []);
       await tester.pumpAndSettle();
-      expect(find.text('Pinned'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
       expect(find.text('Bridge 2'), findsOneWidget);
       expect(find.text('Bridge 1'), findsNothing);
       expect(find.text('0 working'), findsNothing);
+
+      // Its menu now offers a red Unsave
+      await tester.tap(menu2);
+      await tester.pumpAndSettle();
+      expect(find.text('Save'), findsNothing);
+      expect(tester.widget<Text>(find.text('Unsave')).style?.color, p.danger);
+      await tester.tap(find.text('Unsave'));
+      await tester.pumpAndSettle();
+      expect(saved, isEmpty);
+      expect(selected, isNull);
     },
   );
 
@@ -2486,6 +2501,26 @@ void main() {
               ..close();
             return;
           }
+          if (req.uri.path == '/api/bridges/countries') {
+            final body =
+                jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
+            final items = [
+              for (final Map<String, dynamic> item in body['items'] as List)
+                {
+                  ...item,
+                  if (item['label'] == 'Bridge 1') ...{
+                    'country': 'KZ',
+                    'countryMeasured': true,
+                  } else
+                    'country': 'NL',
+                },
+            ];
+            req.response
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'items': items}))
+              ..close();
+            return;
+          }
           if (req.uri.path == '/api/scan/start') {
             req.response
               ..statusCode = HttpStatus.ok
@@ -2562,16 +2597,39 @@ void main() {
           if (find.text('Not connected').evaluate().isNotEmpty) break;
         }
 
-        // Go to Routes and pin Bridge 2
+        // Go to Routes and save Bridge 2
         await tester.tap(find.byKey(const ValueKey('nav_scan')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('pin_b2')));
+        await tester.tap(find.byKey(const ValueKey('route_menu_b2')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save'));
         await tester.pumpAndSettle();
 
-        // Saved in storage and listed first under Pinned
+        // The countries came from the core, without a scan
+        for (
+          int i = 0;
+          i < 50 && (await storage.load()).bridges.first.country.isEmpty;
+          i++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        final countries = {
+          for (final line in tester.widgetList<FlagText>(find.byType(FlagText)))
+            line.text: line.country,
+        };
+        expect(countries['198.51.100.9 · VLESS TCP'], 'KZ');
+        expect(countries['198.51.100.10 · VLESS TCP'], 'NL');
+
+        // In storage and listed first under Saved
         final persisted = await storage.load();
         expect(persisted.savedBridges.map((c) => c.hop.id).toList(), ['b2']);
-        expect(find.text('Pinned'), findsOneWidget);
+        expect(persisted.savedBridges.single.country, 'NL');
+        expect(persisted.savedBridges.single.countryMeasured, isFalse);
+        expect(persisted.bridges.first.countryMeasured, isTrue);
+        expect(find.text('Saved'), findsOneWidget);
         expect(
           tester.getTopLeft(find.text('Bridge 2')).dy,
           lessThan(tester.getTopLeft(find.text('Bridge 1')).dy),
@@ -2589,7 +2647,7 @@ void main() {
         await tester.tap(find.text('Bridge 2 (210 ms)').last);
         await tester.pumpAndSettle();
 
-        // Scan Bridges clears scanned bridges, but pinned Bridge 2 stays on both pages
+        // Scan Bridges clears scanned bridges, but saved Bridge 2 stays on both pages
         await tester.tap(find.byKey(const ValueKey('nav_scan')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
@@ -2601,7 +2659,7 @@ void main() {
         );
         await tester.pump();
         expect(find.text('0 working'), findsNothing);
-        expect(find.text('Pinned'), findsOneWidget);
+        expect(find.text('Saved'), findsOneWidget);
         expect(find.text('Bridge 2'), findsOneWidget);
         expect(find.text('Bridge 1'), findsNothing);
 
@@ -3084,7 +3142,7 @@ void main() {
   });
 
   testWidgets(
-    'ChainListPanel row keeps name, In use, speed and pin on one line',
+    'ChainListPanel row has the name over the server, then pin and speed',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(360, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -3126,7 +3184,7 @@ void main() {
         ),
       );
 
-      // One 52px line: active dot, name + In use, speed, pin. No ping, no chips.
+      // Active dot, name + In use over the server, speed, menu. No ping, no chips.
       final titleFinder = find.text('Bridge 13  In use');
       expect(titleFinder, findsOneWidget);
       final titleRect = tester.getRect(titleFinder);
@@ -3137,16 +3195,23 @@ void main() {
         ),
       );
       expect(find.text('110 ms'), findsNothing);
-      final pinRect = tester.getRect(find.byKey(const ValueKey('pin_hop-13')));
+      final menuRect = tester.getRect(
+        find.byKey(const ValueKey('route_menu_hop-13')),
+      );
       final rowRect = tester.getRect(
         find.byKey(const ValueKey('route_row_hop-13')),
       );
-      expect(rowRect.height, 52);
-      for (final r in [speedRect, pinRect]) {
-        expect((r.center.dy - titleRect.center.dy).abs(), lessThan(4.0));
+      expect(rowRect.height, 56);
+      for (final r in [speedRect, menuRect]) {
+        expect((r.center.dy - rowRect.center.dy).abs(), lessThan(4.0));
       }
+      final serverRect = tester.getRect(
+        find.textContaining('198.51.100.81 · '),
+      );
+      expect(serverRect.left, titleRect.left);
+      expect(serverRect.top, greaterThanOrEqualTo(titleRect.bottom));
       expect(titleRect.right, lessThanOrEqualTo(speedRect.left));
-      expect(speedRect.right, lessThanOrEqualTo(pinRect.left));
+      expect(speedRect.right, lessThanOrEqualTo(menuRect.left));
       expect(find.text('198.51.100.81:19999'), findsNothing);
       expect(find.text('SHADOWSOCKS'), findsNothing);
       expect(find.text('ACTIVE'), findsNothing);
@@ -4217,8 +4282,6 @@ void main() {
               onStartCdnScan: () => calls.add('scan_cdn'),
               onStartFragmentScan: () => calls.add('scan_fragment'),
               onStartFullScan: () => calls.add('full_scan'),
-              onRetestCdn: () => calls.add('retest_cdn'),
-              onClearCdn: () => calls.add('clear_cdn'),
               onRetestSaved: () => calls.add('retest_saved'),
               onClearSaved: () => calls.add('clear_saved'),
               onRetestAll: () => calls.add('retest_all'),
@@ -4241,7 +4304,7 @@ void main() {
       expect(find.text('Scan Fragment'), findsOneWidget);
       expect(find.text('Scan Bridges'), findsOneWidget);
       expect(find.text('Re-test all'), findsOneWidget);
-      expect(find.text('Re-test pinned'), findsOneWidget);
+      expect(find.text('Re-test saved'), findsOneWidget);
       expect(find.text('Clear all'), findsOneWidget);
       await tester.tap(find.text('Re-test all'));
       await tester.pumpAndSettle();
@@ -4249,26 +4312,24 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Re-test pinned'));
+      await tester.tap(find.text('Re-test saved'));
       await tester.pumpAndSettle();
       expect(calls.last, 'retest_saved');
 
-      // On the CDN filter the menu acts on CDN only
+      // The menu is the same on every page
       await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
-      expect(find.text('Re-test CDN'), findsOneWidget);
-      expect(find.text('Clear CDN'), findsOneWidget);
-      await tester.tap(find.text('Re-test CDN'));
+      await tester.tap(find.text('Re-test all'));
       await tester.pumpAndSettle();
-      expect(calls.last, 'retest_cdn');
+      expect(calls.last, 'retest_all');
 
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Clear CDN'));
+      await tester.tap(find.text('Clear all'));
       await tester.pumpAndSettle();
-      expect(calls.last, 'clear_cdn');
+      expect(calls.last, 'clear_all');
 
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
@@ -4706,10 +4767,10 @@ void main() {
       expect(find.textContaining('Fetch the config list'), findsNothing);
       expect(find.text('Open Settings'), findsNothing);
       const cases = {
-        'all': ('No routes yet', 'Scan'),
+        'all': ('No routes yet', 'Scan all'),
         'fragment': ('No Fragment routes yet', 'Scan Fragment'),
         'cdn': ('No CDN routes yet', 'Scan CDN'),
-        'bridge': ('No bridges yet', 'Scan Bridges'),
+        'bridge': ('No Bridge routes yet', 'Scan Bridges'),
       };
       for (final entry in cases.entries) {
         await tester.tap(find.byKey(ValueKey('route_filter_${entry.key}')));
@@ -6033,8 +6094,8 @@ void main() {
         'Filter tab InkWell should show pointer cursor',
       );
       await expectClickCursor(
-        find.byKey(const ValueKey('pin_b1')),
-        'Pin IconButton should show pointer cursor',
+        find.byKey(const ValueKey('route_menu_b1')),
+        'Route menu button should show pointer cursor',
       );
       await expectClickCursor(
         find.text('Bridge 1'),
@@ -7941,7 +8002,7 @@ void main() {
 
       // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
       final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
-      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 7 : 6));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 8 : 7));
       final autoLabelText = tester.widget<Text>(
         find.descendant(of: autoRow, matching: find.text('Auto')),
       );
@@ -7987,7 +8048,7 @@ void main() {
       expect(find.descendant(of: menuPanel, matching: find.text('1')), findsNWidgets(2));
       expect(
         find.descendant(of: menuPanel, matching: find.byIcon(Icons.chevron_right_rounded)),
-        findsNWidgets(4),
+        findsNWidgets(5),
       );
       final cdnRow = find.byKey(const ValueKey('route_mode_option_cdn'));
       final cdnLabelRect = tester.getRect(
@@ -8110,11 +8171,11 @@ void main() {
       expect(rowBg(const ValueKey('route_submenu_item_cdn-cf-1'))?.color, isNull);
       expect(rowBg(const ValueKey('route_submenu_item_cdn-fastly-1'))?.color, isNull);
       expect(find.descendant(of: menuPanel, matching: find.text('192.0.2.38')), findsOneWidget);
-      expect(find.descendant(of: menuPanel, matching: find.text('3.00 MB/s')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.textContaining('3.00 MB/s')), findsOneWidget);
       expect(find.descendant(of: menuPanel, matching: find.text('cdn.example.net')), findsOneWidget);
-      expect(find.descendant(of: menuPanel, matching: find.text('2.00 MB/s')), findsOneWidget);
+      expect(find.descendant(of: menuPanel, matching: find.textContaining('2.00 MB/s')), findsOneWidget);
       expect(
-        tester.getTopLeft(find.descendant(of: menuPanel, matching: find.text('3.00 MB/s'))).dy,
+        tester.getTopLeft(find.descendant(of: menuPanel, matching: find.textContaining('3.00 MB/s'))).dy,
         greaterThan(
           tester.getTopLeft(find.descendant(of: menuPanel, matching: find.text('192.0.2.38'))).dy,
         ),
@@ -8173,7 +8234,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: menuPanel, matching: find.text('4.00 MB/s')),
+        find.descendant(of: menuPanel, matching: find.textContaining('4.00 MB/s')),
         findsOneWidget,
       );
       expect(

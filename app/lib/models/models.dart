@@ -12,6 +12,10 @@ const String kFastlyMainConfigUri = 'preset:fastly';
 
 const String kDefaultMainConfigUri = kCloudflareMainConfigUri;
 
+/// Where the server behind both presets is. Every Fragment and CDN route ends
+/// there, whatever the address of its CDN edge says.
+const String kExitCountry = 'PL';
+
 enum MainConfigPreset {
   cloudflare(
     'PL4 - Cloudflare',
@@ -174,6 +178,11 @@ enum RouteMode {
   bridge('bridge', 'Bridge', 'Chain through a Bridge hop to exit server'),
   warp('warp', 'WARP', 'Use Cloudflare WARP to reach the exit server'),
   psiphon('psiphon', 'Psiphon', 'Use Psiphon to reach the exit server'),
+  vpnGate(
+    'vpngate',
+    'VPN Gate',
+    'Use a public VPN Gate server to reach the exit server',
+  ),
   tor('tor', 'Tor', 'Use Tor to reach the exit server');
 
   const RouteMode(this.wireValue, this.label, this.subtitle);
@@ -183,7 +192,10 @@ enum RouteMode {
 
   /// Runs its own tunnel to the exit server, so there is no route to pick.
   bool get isManaged => switch (this) {
-    RouteMode.warp || RouteMode.psiphon || RouteMode.tor => true,
+    RouteMode.warp ||
+    RouteMode.psiphon ||
+    RouteMode.vpnGate ||
+    RouteMode.tor => true,
     _ => false,
   };
 
@@ -194,6 +206,7 @@ enum RouteMode {
       'bridge' => RouteMode.bridge,
       'warp' => RouteMode.warp,
       'psiphon' => RouteMode.psiphon,
+      'vpngate' => RouteMode.vpnGate,
       'tor' when Platform.isWindows => RouteMode.tor,
       _ => RouteMode.auto,
     };
@@ -369,22 +382,25 @@ String torMethodLabel(String method) => switch (method) {
   _ => 'Tor',
 };
 
+/// The flag for a two-letter country code, in the font `TorCountryFlags`.
+String countryFlag(String country) => RegExp(r'^[A-Z]{2}$').hasMatch(country)
+    ? String.fromCharCodes(country.codeUnits.map((c) => c + 0x1f1e6 - 65))
+    : '';
+
 class TorRelay {
   const TorRelay(this.ip, this.country);
 
   final String ip;
   final String country;
 
-  String get flag => RegExp(r'^[A-Z]{2}$').hasMatch(country)
-      ? String.fromCharCodes(country.codeUnits.map((c) => c + 0x1f1e6 - 65))
-      : '';
+  String get flag => countryFlag(country);
 }
 
 /// The ways to run WARP, by the name the core gives each.
 const Map<String, String> warpVariantNames = {
-  'h2': 'MASQUE HTTP/2',
-  'h3': 'MASQUE HTTP/3',
-  'wg': 'WireGuard',
+  'h2': 'WARP HTTP/2',
+  'h3': 'WARP HTTP/3',
+  'wg': 'WARP WireGuard',
 };
 
 /// How the connected WARP runs.
@@ -395,6 +411,21 @@ class WarpRoute {
 
   /// The Cloudflare gateway, as `ip:port`.
   final String endpoint;
+
+  RouteServer get server {
+    final colon = endpoint.lastIndexOf(':');
+    if (colon < 0) return RouteServer(address: endpoint);
+    return RouteServer(
+      address: endpoint.substring(0, colon).replaceAll(RegExp(r'[\[\]]'), ''),
+      details: [
+        switch (variant) {
+          'h2' => 'MASQUE TCP',
+          'h3' => 'MASQUE UDP',
+          _ => 'UDP ${endpoint.substring(colon + 1)}',
+        },
+      ],
+    );
+  }
 }
 
 /// The last test of one WARP variant.
@@ -472,6 +503,7 @@ class WarpTests {
       if (e.value.speedBytesPerSec > 0)
         ProxyChainItem.warpRoute(
           e.key,
+          server: WarpRoute(e.key, e.value.endpoint).server,
           speedBytesPerSec: e.value.speedBytesPerSec,
           testedAt: e.value.testedAt,
         ),
@@ -537,6 +569,7 @@ class PsiphonTest {
           hop: ProxyChainItem.psiphon.hop,
           hopDelayMs: 0,
           chainDelayMs: 0,
+          server: PsiphonRoute(protocol, '').server,
           speedBytesPerSec: speedBytesPerSec,
           testedAt: testedAt,
         );
@@ -547,6 +580,254 @@ class PsiphonTest {
     'error': error,
     'testedAt': testedAt,
   };
+}
+
+/// The protocols of a VPN Gate server, by the name the core gives each.
+const Map<String, String> vpnGateMethodNames = {
+  'ssl': 'SSL-VPN',
+  'sstp': 'SSTP',
+  'openvpn-tcp': 'OpenVPN TCP',
+  'openvpn-udp': 'OpenVPN UDP',
+  'l2tp': 'L2TP/IPsec',
+};
+
+/// One protocol of one VPN Gate server.
+class VpnGateRelay {
+  const VpnGateRelay({
+    required this.host,
+    required this.ip,
+    required this.method,
+    this.country = '',
+    this.port = 0,
+  });
+
+  final String host;
+  final String ip;
+  final String method;
+
+  /// Two letters.
+  final String country;
+
+  /// Zero for L2TP, which has fixed ports.
+  final int port;
+
+  static VpnGateRelay? parse(dynamic json) =>
+      json is Map<String, dynamic> &&
+          json['host'] is String &&
+          json['ip'] is String &&
+          vpnGateMethodNames.containsKey(json['method'])
+      ? VpnGateRelay(
+          host: json['host'] as String,
+          ip: json['ip'] as String,
+          method: json['method'] as String,
+          country: json['country'] as String? ?? '',
+          port: (json['port'] as num?)?.toInt() ?? 0,
+        )
+      : null;
+
+  String get name => host.replaceFirst('.opengw.net', '');
+  String get methodName => vpnGateMethodNames[method] ?? method;
+
+  /// Tells apart the protocols of one server.
+  String get id => '$host/$method';
+
+  Map<String, dynamic> toJson() => {
+    'host': host,
+    'ip': ip,
+    'country': country,
+    'method': method,
+    'port': port,
+  };
+}
+
+/// The VPN Gate servers that worked in the last test, and the test that runs
+/// now.
+class VpnGateTests {
+  /// Bytes per second. A slower server does not count as working.
+  static const minSpeed = 10 * 1024;
+
+  const VpnGateTests({
+    this.working = const [],
+    this.failed = const [],
+    this.checked = 0,
+    this.total = 0,
+    this.stage = '',
+    this.running = false,
+    this.error = '',
+    this.testedAt = 0,
+  });
+
+  /// Fastest first. Each item has one relay.
+  final List<ProxyChainItem> working;
+
+  /// Servers that worked in the scan and failed when tested again.
+  final List<ProxyChainItem> failed;
+
+  /// Protocols tried so far, over all servers.
+  final int checked;
+  final int total;
+  final String stage;
+  final bool running;
+  final String error;
+  final int testedAt;
+
+  static VpnGateTests parse(dynamic json) => json is Map<String, dynamic>
+      ? VpnGateTests(
+          working: [
+            for (final r in json['results'] is List ? json['results'] : const [])
+              if (VpnGateRelay.parse(r) case final VpnGateRelay relay
+                  when (r['speedBytesPerSec'] as num? ?? 0) > minSpeed)
+                ProxyChainItem.vpnGateRoute(
+                  [relay],
+                  chainDelayMs: (r['delayMs'] as num?)?.toInt() ?? 0,
+                  speedBytesPerSec:
+                      (r['speedBytesPerSec'] as num?)?.toInt() ?? 0,
+                  testedAt: (r['testedAt'] as num?)?.toInt() ?? 0,
+                ),
+          ],
+          failed: [
+            for (final r in json['failed'] is List ? json['failed'] : const [])
+              if (VpnGateRelay.parse(r) case final VpnGateRelay relay)
+                failedRoute(relay),
+          ],
+          checked: (json['checked'] as num?)?.toInt() ?? 0,
+          total: (json['total'] as num?)?.toInt() ?? 0,
+          stage: json['stage'] as String? ?? '',
+          error: json['error'] as String? ?? '',
+          testedAt: (json['testedAt'] as num?)?.toInt() ?? 0,
+        )
+      : const VpnGateTests();
+
+  /// The servers of the last test stay until the new one has found some.
+  VpnGateTests start() => VpnGateTests(
+    working: working,
+    failed: failed,
+    running: true,
+    testedAt: testedAt,
+  );
+
+  VpnGateTests update(VpnGateTests next) => VpnGateTests(
+    working: next.working.isEmpty ? working : next.working,
+    failed: next.working.isEmpty ? failed : const [],
+    checked: next.checked,
+    total: next.total,
+    stage: next.stage,
+    running: running,
+    testedAt: testedAt,
+  );
+
+  /// A scan that ended early and found nothing keeps the earlier servers.
+  VpnGateTests finish(VpnGateTests next, int testedAt) =>
+      next.error.isNotEmpty && next.working.isEmpty
+      ? stop(next.error)
+      : VpnGateTests(
+          working: next.working,
+          error: next.error,
+          testedAt: testedAt,
+        );
+
+  VpnGateTests stop([String error = '']) => VpnGateTests(
+    working: working,
+    failed: failed,
+    error: error,
+    testedAt: testedAt,
+  );
+
+  static ProxyChainItem failedRoute(VpnGateRelay relay) =>
+      ProxyChainItem.vpnGateRoute([relay], chainDelayMs: -1);
+
+  /// The servers without the one that has [id], or with [newer] in its place.
+  VpnGateTests replace(String id, [ProxyChainItem? newer]) {
+    List<ProxyChainItem> others(List<ProxyChainItem> items, bool here) => [
+      for (final item in items)
+        if (item.variant != id) item,
+      if (here) ?newer,
+    ];
+    final good = others(working, newer != null && !newer.failed)
+      ..sort(compareBridgesFastest);
+    final bad = others(failed, newer != null && newer.failed);
+    return VpnGateTests(
+      working: good,
+      failed: bad,
+      // An emptied page offers a scan. It does not say that nothing worked.
+      testedAt: good.isEmpty && bad.isEmpty
+          ? 0
+          : testedAt > 0
+          ? testedAt
+          : newer?.testedAt ?? 0,
+    );
+  }
+
+  /// The servers to choose from. [current] is one of them even when the last
+  /// test did not find it.
+  List<ProxyChainItem> servers(VpnGateRelay? current) => [
+    if (current != null && !working.any((i) => i.variant == current.id))
+      ProxyChainItem.vpnGateRoute([current]),
+    ...working,
+  ];
+
+  /// The route that uses [first] and falls back to the other servers that
+  /// worked. Without [first] it uses the fastest.
+  ProxyChainItem route(VpnGateRelay? first) => ProxyChainItem.vpnGateRoute([
+    ?first,
+    for (final item in working.take(24))
+      if (item.relays.first.id != first?.id) item.relays.first,
+  ], relayPicked: first != null);
+
+  Map<String, dynamic> toJson() => {
+    'results': [
+      for (final item in working)
+        {
+          ...item.relays.first.toJson(),
+          'delayMs': item.chainDelayMs,
+          'speedBytesPerSec': item.speedBytesPerSec,
+          'testedAt': item.testedAt,
+        },
+    ],
+    'failed': [for (final item in failed) item.relays.first.toJson()],
+    'testedAt': testedAt,
+  };
+}
+
+/// The server a route goes through, shown under the route's name.
+class RouteServer {
+  const RouteServer({
+    this.country = '',
+    this.address = '',
+    this.details = const [],
+  });
+
+  /// Two letters.
+  final String country;
+
+  /// An IP or a host name, without a port.
+  final String address;
+  final List<String> details;
+
+  /// Everything but the flag.
+  String get text => [if (address.isNotEmpty) address, ...details].join(' · ');
+}
+
+const Map<String, String> _protocolNames = {
+  'vless': 'VLESS',
+  'vmess': 'VMess',
+  'trojan': 'Trojan',
+  'ss': 'Shadowsocks',
+  'shadowsocks': 'Shadowsocks',
+  'hy2': 'Hysteria',
+  'hysteria': 'Hysteria',
+  'hysteria2': 'Hysteria',
+};
+
+/// The country of the first flag emoji in [text].
+String _countryOfFlag(String text) {
+  final match = RegExp(
+    '[\u{1F1E6}-\u{1F1FF}]{2}',
+    unicode: true,
+  ).firstMatch(text)?.group(0);
+  return match == null
+      ? ''
+      : String.fromCharCodes(match.runes.map((r) => r - 0x1f1e6 + 65));
 }
 
 class ProxyChainItem {
@@ -592,6 +873,9 @@ class ProxyChainItem {
 
   bool get isTor => hop.id == tor.hop.id;
 
+  /// It did not work when it was tested again.
+  bool get failed => chainDelayMs < 0 && speedBytesPerSec <= 0;
+
   static const warp = ProxyChainItem(
     index: 0,
     label: 'WARP',
@@ -613,19 +897,16 @@ class ProxyChainItem {
   factory ProxyChainItem.warpRoute(
     String variant, {
     String label = '',
+    RouteServer? server,
     int speedBytesPerSec = 0,
     int testedAt = 0,
   }) => ProxyChainItem(
     index: 0,
     label: label.isNotEmpty
         ? label
-        : switch (variant) {
-            'h3' => 'WARP HTTP/3',
-            'h2' => 'WARP HTTP/2',
-            'wg' => 'WARP WireGuard',
-            _ => warp.label,
-          },
+        : warpVariantNames[variant] ?? warp.label,
     hop: warp.hop,
+    server: server,
     warpVariant: variant,
     hopDelayMs: 0,
     chainDelayMs: 0,
@@ -656,8 +937,56 @@ class ProxyChainItem {
 
   bool get isPsiphon => hop.id == psiphon.hop.id;
 
-  /// The core starts a program for this route when it connects.
-  bool get hasHelper => isWarp || isPsiphon;
+  static const vpnGate = ProxyChainItem(
+    index: 0,
+    label: 'VPN Gate',
+    hop: ConfigNode(
+      id: 'managed-vpngate',
+      protocol: 'vpngate',
+      remark: 'VPN Gate',
+      address: '127.0.0.1',
+      port: 0,
+      rawUri: '',
+    ),
+    hopDelayMs: 0,
+    chainDelayMs: 0,
+    testedAt: 0,
+  );
+
+  /// VPN Gate through [relays], best first. An empty list lets the core try
+  /// every server.
+  factory ProxyChainItem.vpnGateRoute(
+    List<VpnGateRelay> relays, {
+    bool relayPicked = false,
+    int chainDelayMs = 0,
+    int speedBytesPerSec = 0,
+    int testedAt = 0,
+  }) => ProxyChainItem(
+    index: 0,
+    label: relays.isEmpty ? vpnGate.label : relays.first.name,
+    hop: vpnGate.hop,
+    relays: relays,
+    relayPicked: relayPicked,
+    hopDelayMs: 0,
+    chainDelayMs: chainDelayMs,
+    speedBytesPerSec: speedBytesPerSec,
+    testedAt: testedAt,
+  );
+
+  final List<VpnGateRelay> relays;
+
+  /// The user chose the first of [relays]. The others are for when it fails.
+  final bool relayPicked;
+
+  bool get isVpnGate => hop.id == vpnGate.hop.id;
+
+  /// The core starts a tunnel of its own for this route when it connects.
+  bool get hasHelper => isWarp || isPsiphon || isVpnGate;
+
+  /// Routes with the same hop differ in this.
+  String get variant => isVpnGate
+      ? (relays.isEmpty ? '' : relays.first.id)
+      : warpVariant;
 
   const ProxyChainItem({
     required this.index,
@@ -666,15 +995,99 @@ class ProxyChainItem {
     this.torCircuits = const [],
     this.torMethod = '',
     this.warpVariant = '',
+    this.relays = const [],
+    this.relayPicked = false,
+    this.country = '',
+    this.countryMeasured = false,
+    RouteServer? server,
     required this.hopDelayMs,
     required this.chainDelayMs,
     this.speedBytesPerSec = 0,
     required this.testedAt,
-  });
+  }) : _server = server;
 
   final int index;
   final String label;
   final ConfigNode hop;
+
+  /// Set for WARP and Psiphon, whose hop does not say where they go.
+  final RouteServer? _server;
+
+  RouteServer get server {
+    if (isVpnGate) {
+      final relay = relays.firstOrNull;
+      return relay == null
+          ? const RouteServer()
+          : RouteServer(
+              country: relay.country,
+              address: relay.ip,
+              details: [relay.methodName],
+            );
+    }
+    if (isTor) {
+      final circuit =
+          torCircuits.where((c) => c.attached).firstOrNull ??
+          torCircuits.firstOrNull;
+      final entry = circuit?.relays.firstOrNull;
+      return entry == null
+          ? const RouteServer()
+          : RouteServer(
+              country: entry.country,
+              address: entry.ip,
+              details: ['${circuit!.relays.length} relays'],
+            );
+    }
+    if (hasHelper) return _server ?? const RouteServer();
+    if (isFragment) {
+      return RouteServer(
+        country: kExitCountry,
+        address: hop.address,
+        details: [
+          [
+            if (isTlsFragment) 'TLS' else if (isTcpFragment) 'TCP',
+            fragmentSpecSummary.replaceFirst(' Records', ''),
+          ].join(' ').trim(),
+        ],
+      );
+    }
+    final protocol = _protocolNames[hop.protocol.toLowerCase()] ?? hop.protocol;
+    final transport = hop.transportLabel;
+    return RouteServer(
+      country: isCdn
+          ? kExitCountry
+          : country.isNotEmpty
+          ? country
+          : _countryOfFlag(hop.remark),
+      address: hop.address,
+      details: [
+        [
+          protocol,
+          if (transport.isNotEmpty && transport != protocol) transport,
+        ].join(' '),
+      ],
+    );
+  }
+
+  /// Two letters, for a bridge: where its traffic comes out.
+  final String country;
+
+  /// The core asked through the bridge. Otherwise [country] is a guess from
+  /// its address or name.
+  final bool countryMeasured;
+
+  /// This bridge with the country the core found for it.
+  ProxyChainItem withCountryOf(ProxyChainItem found) => ProxyChainItem(
+    index: index,
+    label: label,
+    hop: hop,
+    country: found.country,
+    countryMeasured: found.countryMeasured,
+    hopDelayMs: hopDelayMs,
+    chainDelayMs: chainDelayMs,
+    speedBytesPerSec: speedBytesPerSec,
+    testedAt: testedAt,
+  );
+
   final int hopDelayMs;
   final int chainDelayMs;
   final int speedBytesPerSec;
@@ -744,10 +1157,14 @@ class ProxyChainItem {
       chainDelayMs: (json['chainDelayMs'] as num?)?.toInt() ?? -1,
       speedBytesPerSec: (json['speedBytesPerSec'] as num?)?.toInt() ?? 0,
       testedAt: (json['testedAt'] as num?)?.toInt() ?? 0,
+      country: (json['country'] as String?) ?? '',
+      countryMeasured: json['countryMeasured'] == true,
     );
   }
 
   Map<String, dynamic> toJson() => {
+    if (country.isNotEmpty) 'country': country,
+    if (countryMeasured) 'countryMeasured': true,
     'index': index,
     'label': label,
     'hop': hop.toJson(),
@@ -937,6 +1354,14 @@ class PsiphonRoute {
 
   final String transport;
   final String ip;
+
+  RouteServer get server => RouteServer(
+    address: ip,
+    details: [
+      if (transport.isNotEmpty)
+        transport.startsWith('FRONTED') ? 'Through a CDN' : 'Direct',
+    ],
+  );
 }
 
 class EngineStatus {
@@ -944,10 +1369,14 @@ class EngineStatus {
   final WarpRoute? warpRoute;
   final PsiphonRoute? psiphonRoute;
 
+  /// The VPN Gate server in use.
+  final VpnGateRelay? vpnGateRelay;
+
   const EngineStatus({
     this.torResult,
     this.warpRoute,
     this.psiphonRoute,
+    this.vpnGateRelay,
     this.connected = false,
     this.connectedAtMs = 0,
     this.connecting = false,
@@ -1010,6 +1439,7 @@ class EngineStatus {
         ),
         _ => null,
       },
+      vpnGateRelay: VpnGateRelay.parse(json['vpnGateRelay']),
       connected: (json['connected'] as bool?) ?? false,
       connectedAtMs: (json['connectedAtMs'] as num?)?.toInt() ?? 0,
       connecting: (json['connecting'] as bool?) ?? false,
@@ -1147,6 +1577,7 @@ int? extractPortConflict(String error) {
 }
 
 int compareBridgesFastest(ProxyChainItem a, ProxyChainItem b) {
+  if (a.failed != b.failed) return a.failed ? 1 : -1;
   if (a.speedBytesPerSec != b.speedBytesPerSec) {
     return b.speedBytesPerSec.compareTo(a.speedBytesPerSec);
   }

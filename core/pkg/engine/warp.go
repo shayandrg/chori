@@ -124,7 +124,8 @@ var warpTimeouts = map[string]time.Duration{
 
 // TestWarp tries every way to run WARP and measures the ones that connect,
 // through the exit server. Each result is broadcast as soon as it is known. A
-// connected WARP is measured as it is and left running.
+// connected WARP is measured as it is and left running. With req.Warp it tests
+// only that variant.
 func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]model.WarpResult, error) {
 	exit, err := parseExit(req.MainConfigURI)
 	if err != nil {
@@ -161,6 +162,9 @@ func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]mo
 		if live == nil || live.Variant != variant {
 			opts := opts
 			opts.Variant, opts.Timeout = variant, warpTimeouts[variant]
+			if req.Warp != nil {
+				opts.Gateway = req.Warp.Endpoint
+			}
 			started, err := e.startWarp(ctx, opts)
 			if err != nil {
 				result.Error = err.Error()
@@ -191,6 +195,9 @@ func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]mo
 			for _, variant := range lane {
 				if ctx.Err() != nil {
 					return
+				}
+				if req.Warp != nil && req.Warp.Variant != variant {
+					continue
 				}
 				var result model.WarpResult
 				switch {

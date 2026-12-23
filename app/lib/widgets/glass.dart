@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../theme/app_theme.dart';
+import 'country_flag.dart';
 import 'liquid_lens.dart';
 
 /// What the window's status light shows.
@@ -493,6 +494,8 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
     this.trailing,
     this.mono = false,
     this.icon,
+    this.country = '',
+    this.danger = false,
   });
 
   final T value;
@@ -510,6 +513,12 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
 
   /// Leading icon, drawn in the row's text color.
   final IconData? icon;
+
+  /// Puts this country's flag before [subtitle].
+  final String country;
+
+  /// Draws the row in the danger color, for an action that removes something.
+  final bool danger;
 }
 
 class GlassMenuHeading<T> extends GlassMenuItem<T> {
@@ -609,6 +618,7 @@ class GlassMenuRow extends StatelessWidget {
     required this.label,
     this.subtitle,
     this.icon,
+    this.country = '',
     this.hint,
     this.trailing,
     this.labelTrailing,
@@ -617,6 +627,7 @@ class GlassMenuRow extends StatelessWidget {
     this.mono = false,
     this.subtitleMono = false,
     this.showCheck = true,
+    this.danger = false,
     this.labelWeight,
     this.onTap,
   });
@@ -624,6 +635,9 @@ class GlassMenuRow extends StatelessWidget {
   final String label;
   final String? subtitle;
   final IconData? icon;
+
+  /// Puts this country's flag before [subtitle].
+  final String country;
   final String? hint;
   final Widget? trailing;
   final Widget? labelTrailing;
@@ -632,6 +646,7 @@ class GlassMenuRow extends StatelessWidget {
   final bool mono;
   final bool subtitleMono;
   final bool showCheck;
+  final bool danger;
   final FontWeight? labelWeight;
   final VoidCallback? onTap;
 
@@ -640,7 +655,8 @@ class GlassMenuRow extends StatelessWidget {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
     final ink2 = glassSecondaryInk(context);
-    final Color labelColor = enabled ? p.ink : p.ink.withValues(alpha: 0.38);
+    final Color ink = danger ? p.danger : p.ink;
+    final Color labelColor = enabled ? ink : ink.withValues(alpha: 0.38);
     final base = textTheme.bodyMedium?.copyWith(
       color: labelColor,
       fontWeight: labelWeight ?? (selected ? FontWeight.w600 : FontWeight.w400),
@@ -679,7 +695,9 @@ class GlassMenuRow extends StatelessWidget {
                   Icon(
                     leadingIcon,
                     size: 18,
-                    color: !enabled ? labelColor : (selected ? p.ink : ink2),
+                    color: !enabled || danger
+                        ? labelColor
+                        : (selected ? p.ink : ink2),
                   ),
                   const SizedBox(width: 12),
                 ],
@@ -713,12 +731,7 @@ class GlassMenuRow extends StatelessWidget {
                         ),
                       if (subtitle case final String sub) ...[
                         const SizedBox(height: 2),
-                        Text(
-                          sub,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: subtitleStyle,
-                        ),
+                        FlagText(sub, country: country, style: subtitleStyle),
                       ],
                     ],
                   ),
@@ -758,6 +771,8 @@ class _GlassMenuRow<T> extends StatelessWidget {
       label: option.label,
       subtitle: option.subtitle,
       icon: option.icon,
+      country: option.country,
+      danger: option.danger,
       hint: option.hint,
       trailing: option.trailing,
       selected: option.selected,

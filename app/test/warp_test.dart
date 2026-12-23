@@ -12,6 +12,7 @@ import 'package:chori_connect/services/core_client.dart';
 import 'package:chori_connect/theme/app_theme.dart';
 import 'package:chori_connect/widgets/chain_list_panel.dart';
 import 'package:chori_connect/widgets/connection_deck.dart';
+import 'package:chori_connect/widgets/country_flag.dart';
 import 'package:chori_connect/widgets/glass.dart';
 
 const _bridge = ProxyChainItem(
@@ -32,8 +33,24 @@ const _bridge = ProxyChainItem(
 
 class _RealHttp extends HttpOverrides {}
 
-/// Stands in for the core. A WARP or Psiphon connect waits until [finishWarp] or
-/// a cancel.
+Map<String, dynamic> _relay(
+  String name,
+  String method,
+  int speed, {
+  String ip = '203.0.113.9',
+}) => {
+  'host': '$name.opengw.net',
+  'ip': ip,
+  'country': 'JP',
+  'method': method,
+  'port': 1377,
+  'delayMs': 400,
+  'speedBytesPerSec': speed,
+  'testedAt': 1,
+};
+
+/// Stands in for the core. A connect to a route with its own tunnel waits until
+/// [finishWarp] or a cancel.
 class _FakeCore {
   _FakeCore(this.server) {
     server.idleTimeout = null;
@@ -84,6 +101,19 @@ class _FakeCore {
   void testing(List<String> variants, List<Object> results) =>
       _emit('warp_test', {'testing': variants, 'results': results});
 
+  void testingRelays(int checked, List<Object> results) => _emit(
+    'vpngate_test',
+    {'total': 340, 'checked': checked, 'results': results},
+  );
+
+  final retested = <String>[];
+  final forgotten = <String>[];
+
+  void finishRetest(ProxyChainItem result, {required bool alive}) {
+    _emit('saved_item_tested', {'item': result.toJson(), 'alive': alive});
+    _emit('saved_progress', {'phase': 'done', 'running': false});
+  }
+
   void _directSpeed() {
     _emit('direct_speed', {'running': true});
     _emit('direct_speed', {
@@ -118,7 +148,21 @@ class _FakeCore {
     },
     if (active == 'managed-psiphon')
       'psiphonRoute': {'transport': 'FRONTED-MEEK-OSSH', 'ip': '203.0.113.7'},
+    if (active == 'managed-vpngate')
+      'vpnGateRelay':
+          vpnGateRelay ??
+          (connects.last['relays'] as List?)?.first ??
+          _relay('found', 'sstp', 0),
   };
+
+  /// The server in use, when it is not the first one asked for.
+  Map<String, dynamic>? vpnGateRelay;
+
+  /// The connection moves to another VPN Gate server by itself.
+  void moveTo(Map<String, dynamic> relay) {
+    vpnGateRelay = relay;
+    _emit('status', _status());
+  }
 
   Future<void> _serve(HttpRequest req) async {
     final res = req.response;
@@ -171,8 +215,8 @@ class _FakeCore {
         _directSpeed();
         await Future<void>.delayed(const Duration(milliseconds: 100));
         reply = {'method': 'direct', 'speedBytesPerSec': 500000, 'testedAt': 1};
-      case '/api/warp/test' || '/api/psiphon/test':
-        scans.add(req.uri.path.contains('warp') ? 'warp' : 'psiphon');
+      case '/api/warp/test' || '/api/psiphon/test' || '/api/vpngate/test':
+        scans.add(req.uri.pathSegments[1]);
         tests.add(jsonDecode(body) as Map<String, dynamic>);
         _test = Completer<Object>();
         reply = await _test!.future;
@@ -180,6 +224,14 @@ class _FakeCore {
           res.statusCode = 400;
           reply = {'error': reply};
         }
+      case '/api/saved-retest/start':
+        final payload = jsonDecode(body) as Map<String, dynamic>;
+        for (final item in payload['items'] as List) {
+          retested.add('${(item as Map)['label']}');
+        }
+        _emit('saved_progress', {'phase': 'real_ping', 'running': true});
+      case '/api/routes/forget':
+        forgotten.add('${(jsonDecode(body) as Map)['id']}');
       case '/api/disconnect':
         disconnects++;
         active = '';
@@ -230,6 +282,7 @@ void main() {
     for (final b in Brightness.values) ...[
       (b, RouteMode.warp, ProxyChainItem.warp),
       (b, RouteMode.psiphon, ProxyChainItem.psiphon),
+      (b, RouteMode.vpnGate, ProxyChainItem.vpnGate),
     ],
   ]) {
     final name = mode.label;
@@ -265,7 +318,11 @@ void main() {
                   ),
                   onRouteModeChanged: (v) => setState(() => route = v),
                   onSelectChain: (v) => setState(
-                    () => route = v.isWarp ? RouteMode.warp : route,
+                    () => route = v.isWarp
+                        ? RouteMode.warp
+                        : v.isVpnGate
+                        ? RouteMode.vpnGate
+                        : route,
                   ),
                   onToggleConnect: () {},
                 );
@@ -288,13 +345,20 @@ void main() {
         );
         await tester.pumpAndSettle();
       }
+      if (mode == RouteMode.vpnGate) {
+        await tester.tap(find.text('Fastest server'));
+        await tester.pumpAndSettle();
+      }
       expect(route, mode);
       expect(find.text('Ready to start $name'), findsOneWidget);
       expect(find.text('Connect'), findsOneWidget);
       expect(
         find.byTooltip('$name connects to the selected exit server'),
-        findsOneWidget,
+        mode == RouteMode.vpnGate ? findsNothing : findsOneWidget,
       );
+      if (mode == RouteMode.vpnGate) {
+        expect(find.text('Any server'), findsOneWidget);
+      }
 
       rebuild(() => stage = '');
       await tester.pump();
@@ -343,13 +407,21 @@ void main() {
 
     await show();
     final tiles = [
-      for (final f in ['all', 'fragment', 'cdn', 'bridge', 'warp', 'psiphon'])
+      for (final f in [
+        'all',
+        'fragment',
+        'cdn',
+        'bridge',
+        'warp',
+        'psiphon',
+        'vpnGate',
+      ])
         tester.getSize(find.byKey(ValueKey('route_filter_$f'))),
     ];
     expect(tiles.every((s) => s.width >= 70 && s.height == 32), isTrue);
     // The status is only read out. On screen the tile is just the name.
-    expect(find.text('Not tested'), findsNothing);
-    expect(find.bySemanticsLabel('WARP, Not tested'), findsOneWidget);
+    expect(find.text('Not scanned'), findsNothing);
+    expect(find.bySemanticsLabel('WARP, Not scanned'), findsOneWidget);
     expect(row, findsNothing);
     expect(find.text('No routes yet'), findsOneWidget);
     await show(mode: RouteMode.warp);
@@ -363,16 +435,16 @@ void main() {
     expect(find.text('WARP  In use'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('route_filter_warp')));
     await tester.pumpAndSettle();
-    expect(row, findsNothing);
+    expect(find.text('Current route'), findsOneWidget);
+    expect(row, findsOneWidget);
     for (final name in warpVariantNames.values) {
       expect(find.text(name), findsOneWidget);
     }
     expect(find.text('Scan WARP'), findsNothing);
     expect(find.bySemanticsLabel('WARP, In use'), findsOneWidget);
     expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
-    expect(find.byKey(const ValueKey('pin_managed-warp')), findsNothing);
-    expect(find.byKey(const ValueKey('share_managed-warp')), findsNothing);
-    await tester.tap(find.text('MASQUE HTTP/2'));
+    expect(find.byKey(const ValueKey('route_menu_managed-warp')), findsNothing);
+    await tester.tap(find.text('WARP HTTP/2'));
     expect(picked?.isWarp, isTrue);
     expect(picked?.warpVariant, 'h2');
     expect(tester.takeException(), isNull);
@@ -539,6 +611,87 @@ void main() {
     );
   });
 
+  testWidgets('A route is re-tested and removed from its own menu', (
+    tester,
+  ) async {
+    ProxyChainItem bridge(int n, int speed) => ProxyChainItem(
+      index: n,
+      label: 'Bridge $n',
+      hop: ConfigNode(
+        id: 'hop-$n',
+        protocol: 'vless',
+        remark: 'Hop $n',
+        address: '198.51.100.$n',
+        port: 443,
+        rawUri: 'vless://x@198.51.100.$n:443',
+      ),
+      hopDelayMs: speed > 0 ? 95 : -1,
+      chainDelayMs: speed > 0 ? 185 : -1,
+      speedBytesPerSec: speed,
+      testedAt: 1,
+    );
+    await runApp(
+      tester,
+      AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        bridges: [bridge(1, 3145728), bridge(2, 2097152)],
+        savedBridges: [bridge(1, 3145728)],
+        selectedBridgeId: 'hop-1',
+        bridgeScannedAt: 1,
+      ),
+      active: 'hop-1',
+      (core, until) async {
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.byKey(const ValueKey('nav_scan')));
+        await until(() => shows('Bridge 2'));
+        await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
+        await tester.pumpAndSettle();
+
+        Future<void> choose(int n, String action) async {
+          await tester.tap(find.byKey(ValueKey('route_menu_hop-$n')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(action));
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+
+        await choose(2, 'Re-test');
+        await until(() => core.retested.length == 1);
+        expect(core.retested, ['Bridge 2']);
+        expect(shows('Re-testing Bridge 2'), isTrue);
+        expect(shows('Scanning'), isTrue);
+        expect(shows('3.00 MB/s'), isTrue);
+        core.finishRetest(bridge(2, 0), alive: false);
+        await until(
+          () => shows('Not working') && !shows('Re-testing Bridge 2'),
+        );
+        expect(shows('2.00 MB/s'), isFalse);
+
+        await choose(2, 'Re-test');
+        await until(() => core.retested.length == 2);
+        core.finishRetest(bridge(2, 4194304), alive: true);
+        await until(
+          () => shows('4.00 MB/s') && !shows('Re-testing Bridge 2'),
+        );
+        expect(shows('Not working'), isFalse);
+
+        await choose(2, 'Remove');
+        await until(() => core.forgotten.length == 1);
+        expect(core.forgotten, ['hop-2']);
+        expect(shows('Bridge 2'), isFalse);
+        expect(core.disconnects, 0);
+
+        // Saved and in use.
+        await choose(1, 'Remove');
+        await until(
+          () => core.disconnects == 1 && core.forgotten.length == 2,
+        );
+        expect(core.forgotten, ['hop-2', 'hop-1']);
+        expect(shows('No Bridge routes yet'), isTrue);
+      },
+    );
+  });
+
   testWidgets('A cancelled or failed switch to WARP keeps the bridge', (
     tester,
   ) async {
@@ -609,7 +762,7 @@ void main() {
         Future<void> pick(String variant) async {
           await tester.tap(find.text('Routes').hitTestable().last);
           await tester.pump(const Duration(milliseconds: 500));
-          await tester.tap(find.byKey(ValueKey('route_row_warp_$variant')));
+          await tester.tap(find.byKey(ValueKey('route_row_managed-warp_$variant')));
         }
 
         await pick('wg');
@@ -675,7 +828,7 @@ void main() {
               w.properties.label!.endsWith(', $status'),
         );
         Finder row(String variant, String text) => find.descendant(
-          of: find.byKey(ValueKey('route_row_warp_$variant')),
+          of: find.byKey(ValueKey('route_row_managed-warp_$variant')),
           matching: find.text(text),
         );
         final now = DateTime.now().millisecondsSinceEpoch;
@@ -699,18 +852,32 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         await tester.tap(find.byKey(const ValueKey('route_filter_warp')));
         await tester.pump(const Duration(milliseconds: 500));
-        expect(find.text('Not tested'), findsNWidgets(3));
+        double top(Finder f) => tester.getTopLeft(f).dy;
+        double rowTop(String v) =>
+            top(find.byKey(ValueKey('route_row_managed-warp_$v')));
+        final untested = find.text('Not scanned yet');
+        for (final variant in warpVariantNames.keys) {
+          expect(rowTop(variant), greaterThan(top(untested)));
+        }
 
         await testWarp();
         await until(() => core.testWaiting);
-        expect(shows('Starting WARP'), isTrue);
-        expect(tile('Testing'), findsOneWidget);
+        expect(shows('Scanning WARP'), isTrue);
+        expect(tile('Scanning'), findsOneWidget);
         core.testing(['h3', 'wg'], []);
-        await until(() => shows('Testing MASQUE HTTP/3, WireGuard'));
-        expect(row('h3', 'Testing'), findsOneWidget);
+        await until(() => shows('Scanning WARP HTTP/3, WARP WireGuard'));
+        expect(row('h3', 'Scanning'), findsOneWidget);
         core.testing(['h3'], [wireGuard]);
         await until(() => row('wg', '3.00 MB/s').evaluate().isNotEmpty);
-        expect(row('wg', '188.114.99.230:8854'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('route_row_managed-warp_wg')),
+            matching: find.byWidgetPredicate(
+              (w) => w is FlagText && w.text == '188.114.99.230 · UDP 8854',
+            ),
+          ),
+          findsOneWidget,
+        );
         core.finishTest({
           'results': [wireGuard, http3],
         });
@@ -718,13 +885,13 @@ void main() {
         // A failed one is just its name and a dash.
         expect(row('h3', '—'), findsOneWidget);
         expect(find.text('No WARP gateway answered'), findsNothing);
-        expect(row('h3', 'Not tested'), findsNothing);
         expect(tile('1 route'), findsOneWidget);
         expect(tile('3.00 MB/s'), findsNothing);
-        expect(shows('Tested just now'), isTrue);
-        double top(String v) =>
-            tester.getTopLeft(find.byKey(ValueKey('route_row_warp_$v'))).dy;
-        expect(top('wg'), lessThan(top('h3')));
+        expect(shows('Scanned just now'), isTrue);
+        expect(rowTop('wg'), lessThan(top(find.text('Not working'))));
+        expect(rowTop('h3'), greaterThan(top(find.text('Not working'))));
+        expect(rowTop('h3'), lessThan(top(untested)));
+        expect(rowTop('h2'), greaterThan(top(untested)));
 
         await testWarp();
         await until(() => core.testWaiting);
@@ -756,7 +923,10 @@ void main() {
         expect(find.text('Clear WARP'), findsNothing);
         await tester.tap(find.text('Clear all'));
         await tester.pump(const Duration(milliseconds: 500));
-        expect(find.text('Not tested'), findsNWidgets(3));
+        expect(find.text('Not working'), findsNothing);
+        for (final variant in warpVariantNames.keys) {
+          expect(rowTop(variant), greaterThan(top(untested)));
+        }
 
         expect(core.tests, hasLength(4));
         expect(core.connects, isEmpty);
@@ -817,10 +987,13 @@ void main() {
         core.finishTest('WARP is not reachable on this network');
         await until(() => core.scans.last == 'psiphon' && core.testWaiting);
         core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
         await until(() => rescan.evaluate().isNotEmpty);
         expect(core.scans, [
           ...before,
           'psiphon',
+          'vpngate',
           if (Platform.isWindows) 'tor',
         ]);
         expect(core.active, 'hop-1');
@@ -840,7 +1013,7 @@ void main() {
     );
   });
 
-  testWidgets('All lists Tor and says why it failed', (tester) async {
+  testWidgets('All lists Tor, and its page says why it failed', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     ProxyChainItem? picked;
@@ -884,8 +1057,8 @@ void main() {
     }
     expect(row, findsOneWidget);
     expect(circuit, findsNothing);
-    expect(find.byKey(const ValueKey('pin_managed-tor')), findsNothing);
-    expect(find.text('Not tested yet'), findsOneWidget);
+    expect(find.byKey(const ValueKey('route_menu_managed-tor')), findsNothing);
+    expect(find.text('Not scanned yet'), findsOneWidget);
     expect(find.text('Not working'), findsNothing);
     expect(find.bySemanticsLabel('Tor, Not scanned'), findsOneWidget);
     await tester.tap(row);
@@ -899,10 +1072,10 @@ void main() {
         results: {'wg': WarpResult(error: 'No gateway', testedAt: 1)},
       ),
     );
-    expect(find.text(reason), findsOneWidget);
+    expect(find.text(reason), findsNothing);
     expect(find.bySemanticsLabel('Tor, Not working'), findsOneWidget);
     double top(Finder f) => tester.getTopLeft(f).dy;
-    final untested = top(find.text('Not tested yet'));
+    final untested = top(find.text('Not scanned yet'));
     expect(top(find.text('Not working')), lessThan(top(row)));
     expect(top(row), lessThan(untested));
     expect(
@@ -926,7 +1099,14 @@ void main() {
     expect(circuit, findsOneWidget);
 
     await show(active: 'managed-tor', activeMethod: 'obfs4');
-    expect(row, findsNothing);
+    expect(find.text('Current route'), findsOneWidget);
+    expect(find.text('Tor obfs4  In use'), findsOneWidget);
+    expect(find.text('Not working'), findsNothing);
+
+    await show(error: reason);
+    await tester.tap(find.byKey(const ValueKey('route_filter_tor')));
+    await tester.pump();
+    expect(find.text(reason), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -960,6 +1140,8 @@ void main() {
         core.finishTest('WARP is not reachable on this network');
         await until(() => core.scans.last == 'psiphon' && core.testWaiting);
         core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
         await until(() => rescan.evaluate().isNotEmpty);
         expect(core.scans, [
           'direct',
@@ -968,6 +1150,7 @@ void main() {
           'bridge',
           'warp',
           'psiphon',
+          'vpngate',
           if (Platform.isWindows) 'tor',
         ]);
         expect(core.active, 'hop-2');
@@ -1007,10 +1190,13 @@ void main() {
         core.finishTest('WARP is not reachable on this network');
         await until(() => core.scans.contains('psiphon') && core.testWaiting);
         core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
         await until(() => rescan.evaluate().isNotEmpty);
         expect(core.scans, [
           ...before,
           'psiphon',
+          'vpngate',
           if (Platform.isWindows) 'tor',
         ]);
       },
@@ -1072,6 +1258,395 @@ void main() {
     );
   });
 
+  test('VPN Gate servers survive a restart', () {
+    final tests = const VpnGateTests().start().finish(
+      VpnGateTests.parse({
+        'results': [
+          _relay('a', 'ssl', 90000, ip: '203.0.113.1'),
+          _relay('b', 'l2tp', 80000, ip: '203.0.113.2'),
+          _relay('c', 'pptp', 70000), // a protocol this version does not know
+          _relay('d', 'ssl', 10 * 1024), // too slow to count
+        ],
+      }),
+      7,
+    );
+    final json = jsonEncode(
+      AppStateData(
+        selectedRouteMode: RouteMode.vpnGate,
+        vpnGateTests: tests,
+        vpnGateRelay: tests.working.last.relays.first,
+      ).toJson(),
+    );
+    final saved = AppStateData.fromJson(jsonDecode(json) as Map<String, dynamic>);
+    expect(saved.selectedRouteMode, RouteMode.vpnGate);
+    expect(saved.vpnGateRelay?.id, 'b.opengw.net/l2tp');
+    expect(saved.vpnGateTests.testedAt, 7);
+    expect(
+      saved.vpnGateTests.working.map((i) => i.label),
+      ['a', 'b'],
+    );
+    expect(saved.vpnGateTests.working.first.speedBytesPerSec, 90000);
+
+    List<String> order(VpnGateRelay? first) => [
+      for (final r in saved.vpnGateTests.route(first).relays) r.name,
+    ];
+    expect(order(null), ['a', 'b']);
+    expect(order(saved.vpnGateRelay), ['b', 'a']);
+    expect(const VpnGateTests().route(null).relays, isEmpty);
+    expect(saved.vpnGateTests.route(null).relayPicked, isFalse);
+    expect(saved.vpnGateTests.route(saved.vpnGateRelay).relayPicked, isTrue);
+
+    // A scan that had to stop says why, and does not lose the known servers.
+    final stopped = saved.vpnGateTests.start().finish(
+      VpnGateTests.parse({'error': 'The scan stopped', 'results': []}),
+      9,
+    );
+    expect(stopped.error, 'The scan stopped');
+    expect(stopped.running, isFalse);
+    expect(stopped.testedAt, 7);
+    expect(stopped.working.length, 2);
+  });
+
+  testWidgets('VPN Gate shows its scan and connects to the chosen server', (
+    tester,
+  ) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      (core, until) async {
+        final node = find.byKey(const ValueKey('bridge_route_dropdown'));
+        bool nodeSays(String name) => find
+            .descendant(
+              of: node,
+              matching: find.byWidgetPredicate(
+                (w) => w is FlagText && w.text == name && w.country == 'JP',
+              ),
+            )
+            .evaluate()
+            .isNotEmpty;
+        await until(() => powerSays('Connect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('route_filter_vpnGate')));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(shows('No VPN Gate routes yet'), isTrue);
+
+        await tester.tap(find.byKey(const ValueKey('empty_scan_vpnGate')));
+        await until(() => core.testWaiting);
+        final slow = _relay('slow', 'sstp', 200000, ip: '203.0.113.2');
+        core.testingRelays(120, [slow]);
+        await until(
+          () => shows('Scanning VPN Gate · 120 of 340'),
+        );
+        core.finishTest({
+          'total': 340,
+          'checked': 340,
+          'results': [
+            _relay('fast', 'ssl', 900000, ip: '203.0.113.1'),
+            slow,
+            _relay('crawling', 'ssl', 9000, ip: '203.0.113.3'),
+          ],
+        });
+        await until(() => shows('fast'));
+        expect(shows('Fastest'), isTrue);
+        expect(shows('Fastest server'), isFalse);
+        expect(shows('crawling'), isFalse);
+        final row = find.byKey(
+          const ValueKey('route_row_managed-vpngate_slow.opengw.net/sstp'),
+        );
+        expect(
+          [
+            for (final text in tester.widgetList<Text>(
+              find.descendant(of: row, matching: find.byType(Text)),
+            ))
+              text.textSpan?.toPlainText(includeSemanticsLabels: false) ??
+                  text.data,
+          ],
+          ['slow', '${countryFlag('JP')}  203.0.113.2 · SSTP', '195.3 KB/s'],
+        );
+        expect(core.connects, isEmpty);
+
+        await tester.tap(row);
+        await until(() => powerSays('Connect'));
+        await tester.tap(power);
+        await until(() => core.warpWaiting && powerSays('Cancel'));
+        final connect = core.connects.single;
+        expect(connect['chainId'], 'managed-vpngate');
+        expect(connect['relayPicked'], true);
+        expect(
+          [for (final r in connect['relays'] as List) r['host']],
+          ['slow.opengw.net', 'fast.opengw.net'],
+        );
+        core.stage('Connecting to slow');
+        await until(() => shows('Connecting to slow'));
+        core.finishWarp();
+        await until(() => powerSays('Disconnect') && nodeSays('slow'));
+        expect(shows('VPN Gate'), isTrue);
+
+        // The core moves to another server and only its status says so.
+        core.moveTo(_relay('fast', 'ssl', 0, ip: '203.0.113.1'));
+        await until(() => nodeSays('fast'));
+        core.moveTo(slow);
+        await until(() => nodeSays('slow'));
+        core.vpnGateRelay = null;
+
+        // The menu under the method changes the server.
+        await tester.tap(node);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        Finder option(String text) => find.byWidgetPredicate(
+          (w) => w is FlagText && w.text == text && w.country == 'JP',
+        );
+        expect(option('203.0.113.2 · SSTP · 195.3 KB/s'), findsOneWidget);
+        await tester.tap(option('203.0.113.1 · SSL-VPN · 878.9 KB/s'));
+        await until(() => core.connects.length == 2 && core.warpWaiting);
+        expect(
+          (core.connects.last['relays'] as List).first['host'],
+          'fast.opengw.net',
+        );
+        core.finishWarp();
+        await until(() => powerSays('Disconnect') && nodeSays('fast'));
+
+        // A picked server that fails is named, not silently replaced.
+        ConnectionDeck deck() => tester.widget(find.byType(ConnectionDeck));
+        core.vpnGateRelay = _relay('fast', 'ssl', 0, ip: '203.0.113.1');
+        deck().onSelectChain!(deck().vpnGateTests.working.last);
+        await until(() => core.connects.length == 3 && core.warpWaiting);
+        core.finishWarp();
+        await until(
+          () => shows(
+            'slow did not connect. Using fast instead.',
+          ),
+        );
+        expect(nodeSays('fast'), isTrue);
+        expect(deck().selectedVpnGateRelay?.ip, '203.0.113.1');
+        await tester.pump(const Duration(seconds: 7));
+        await tester.pump(const Duration(seconds: 1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  testWidgets('A VPN Gate server is re-tested and removed from its menu', (
+    tester,
+  ) async {
+    final slow = _relay('slow', 'sstp', 200000, ip: '203.0.113.2');
+    final fast = _relay('fast', 'ssl', 900000, ip: '203.0.113.1');
+    await runApp(
+      tester,
+      AppStateData(
+        selectedRouteMode: RouteMode.vpnGate,
+        selectedMode: TunnelMode.localProxy,
+        vpnGateTests: VpnGateTests.parse({
+          'results': [fast, slow],
+          'testedAt': 1,
+        }),
+        vpnGateRelay: VpnGateRelay.parse(fast),
+      ),
+      (core, until) async {
+        await until(() => powerSays('Connect'));
+        await tester.tap(power);
+        await until(() => core.warpWaiting);
+        core.finishWarp();
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('route_filter_vpnGate')));
+        await tester.pump(const Duration(milliseconds: 500));
+
+        Finder row(String name, String method, String text) => find.descendant(
+          of: find.byKey(
+            ValueKey('route_row_managed-vpngate_$name.opengw.net/$method'),
+          ),
+          matching: find.text(text),
+        );
+        Future<void> choose(String id, String action) async {
+          await tester.tap(
+            find.byKey(ValueKey('route_menu_managed-vpngate_$id')),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('Save'), findsNothing);
+          expect(find.text('Share'), findsNothing);
+          await tester.tap(find.text(action));
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+
+        const slowId = 'slow.opengw.net/sstp', fastId = 'fast.opengw.net/ssl';
+        await choose(slowId, 'Re-test');
+        await until(() => core.testWaiting);
+        expect(core.tests.single['relay'], {
+          'host': 'slow.opengw.net',
+          'ip': '203.0.113.2',
+          'country': 'JP',
+          'method': 'sstp',
+          'port': 1377,
+        });
+        await until(() => shows('Re-testing slow'));
+        expect(row('slow', 'sstp', 'Scanning'), findsOneWidget);
+        expect(find.text('Scanning'), findsOneWidget);
+        // Its progress must not pass for the result of a whole scan.
+        core.testingRelays(1, [slow]);
+        core.finishTest({'total': 1, 'checked': 1, 'results': <Object>[]});
+        await until(() => shows('Not working'));
+        expect(row('slow', 'sstp', '—'), findsOneWidget);
+        expect(row('fast', 'ssl', '878.9 KB/s'), findsOneWidget);
+
+        await choose(slowId, 'Re-test');
+        await until(() => core.testWaiting);
+        await tester.tap(find.byKey(const ValueKey('full_scan_stop_button')));
+        await until(() => core.cancels == 1 && !shows('Re-testing slow'));
+        expect(shows('context canceled'), isFalse);
+        expect(shows('Not working'), isTrue);
+
+        await choose(slowId, 'Re-test');
+        await until(() => core.testWaiting);
+        core.finishTest({
+          'results': [
+            {...slow, 'speedBytesPerSec': 400000},
+          ],
+        });
+        await until(() => shows('390.6 KB/s'));
+        expect(shows('Not working'), isFalse);
+
+        await choose(slowId, 'Remove');
+        await until(() => !shows('390.6 KB/s'));
+        expect(core.disconnects, 0);
+
+        // The one in use.
+        await choose(fastId, 'Remove');
+        await until(() => core.disconnects == 1);
+        await until(() => shows('No VPN Gate routes yet'));
+        final deck = tester.widget<ConnectionDeck>(
+          find.byType(ConnectionDeck, skipOffstage: false),
+        );
+        expect(deck.selectedVpnGateRelay, isNull);
+      },
+    );
+  });
+
+  testWidgets('A WARP option is re-tested over the address on its row', (
+    tester,
+  ) async {
+    await runApp(
+      tester,
+      AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: const [_bridge],
+        selectedBridgeId: 'hop-1',
+        warpTests: WarpTests(
+          results: WarpResult.parse(const [
+            {
+              'variant': 'h2',
+              'endpoint': '162.159.198.218:443',
+              'speedBytesPerSec': 1048576,
+              'testedAt': 1,
+            },
+            {'variant': 'h3', 'error': 'No WARP gateway answered', 'testedAt': 1},
+          ]),
+        ),
+      ),
+      (core, until) async {
+        await until(() => powerSays('Connect'));
+        await tester.binding.setSurfaceSize(const Size(420, 1100));
+        await tester.pump();
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('route_filter_warp')));
+        await tester.pump(const Duration(milliseconds: 500));
+
+        Finder menu(String variant) =>
+            find.byKey(ValueKey('route_menu_managed-warp_$variant'));
+        Finder row(String variant, String text) => find.descendant(
+          of: find.byKey(ValueKey('route_row_managed-warp_$variant')),
+          matching: find.text(text),
+        );
+        Future<void> retest(String variant) async {
+          await tester.tap(menu(variant));
+          await tester.pumpAndSettle();
+          expect(find.text('Remove'), findsNothing);
+          expect(find.text('Save'), findsNothing);
+          await tester.tap(find.text('Re-test'));
+          await until(() => core.testWaiting);
+        }
+
+        // Nothing is known about WireGuard yet.
+        expect(menu('wg'), findsNothing);
+
+        await retest('h2');
+        expect(core.tests.last['warp'], {
+          'variant': 'h2',
+          'endpoint': '162.159.198.218:443',
+        });
+        await until(() => shows('Re-testing WARP HTTP/2'));
+        expect(row('h2', 'Scanning'), findsOneWidget);
+        core.finishTest({
+          'results': [
+            {
+              'variant': 'h2',
+              'endpoint': '162.159.198.218:443',
+              'speedBytesPerSec': 2097152,
+              'testedAt': 2,
+            },
+          ],
+        });
+        await until(() => row('h2', '2.00 MB/s').evaluate().isNotEmpty);
+        expect(row('h3', '—'), findsOneWidget);
+
+        // One without an address looks for a gateway.
+        await retest('h3');
+        expect(core.tests.last['warp'], {'variant': 'h3', 'endpoint': ''});
+        core.finishTest({
+          'results': [
+            {'variant': 'h3', 'skipped': true, 'error': 'x', 'testedAt': 3},
+          ],
+        });
+        await until(
+          () => shows('Disconnect from WARP to re-test WARP HTTP/3'),
+        );
+        expect(row('h2', '2.00 MB/s'), findsOneWidget);
+      },
+    );
+  });
+
+  test('A VPN Gate server that failed its re-test stays failed', () {
+    final slow = _relay('slow', 'sstp', 200000);
+    final fast = _relay('fast', 'ssl', 900000);
+    final id = VpnGateRelay.parse(slow)!.id;
+    var tests = VpnGateTests.parse({
+      'results': [fast, slow],
+      'testedAt': 7,
+    });
+    tests = tests.replace(
+      id,
+      VpnGateTests.failedRoute(VpnGateRelay.parse(slow)!),
+    );
+    final json = jsonEncode(AppStateData(vpnGateTests: tests).toJson());
+    final saved = AppStateData.fromJson(
+      jsonDecode(json) as Map<String, dynamic>,
+    ).vpnGateTests;
+    expect([for (final i in saved.working) i.label], ['fast']);
+    expect(saved.failed.single.label, 'slow');
+    expect(saved.failed.single.failed, isTrue);
+    expect(saved.testedAt, 7);
+    // Connecting does not fall back to it.
+    expect([for (final r in saved.route(null).relays) r.name], ['fast']);
+
+    // A new scan decides again.
+    final scan = VpnGateTests.parse({
+      'results': [slow],
+    });
+    expect(saved.start().failed, hasLength(1));
+    expect(saved.start().update(scan).failed, isEmpty);
+    expect(saved.start().finish(scan, 9).failed, isEmpty);
+    expect(saved.replace(id).failed, isEmpty);
+  });
+
   testWidgets('The Psiphon page tests it without connecting', (tester) async {
     await runApp(
       tester,
@@ -1100,23 +1675,30 @@ void main() {
         );
         Finder inRow(String text) =>
             find.descendant(of: row, matching: find.text(text));
+        Finder inRowServer(String text) => find.descendant(
+          of: row,
+          matching: find.byWidgetPredicate(
+            (w) => w is FlagText && w.text == text,
+          ),
+        );
         await until(() => powerSays('Disconnect'));
         await tester.tap(find.text('Routes').hitTestable());
         await tester.pump(const Duration(milliseconds: 500));
         expect(row, findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('route_filter_psiphon')));
         await tester.pump(const Duration(milliseconds: 500));
-        expect(inRow('Not tested'), findsOneWidget);
+        expect(find.text('Not scanned yet'), findsOneWidget);
+        expect(row, findsOneWidget);
         expect(find.text('Scan Psiphon'), findsNothing);
-        expect(find.byKey(const ValueKey('pin_managed-psiphon')), findsNothing);
-        expect(find.byKey(const ValueKey('share_managed-psiphon')), findsNothing);
+        expect(find.byKey(const ValueKey('route_menu_managed-psiphon')), findsNothing);
 
         await testPsiphon();
         await until(() => core.testWaiting);
-        expect(inRow('Starting Psiphon'), findsOneWidget);
-        expect(tile('Testing'), findsOneWidget);
+        expect(shows('Scanning Psiphon'), isTrue);
+        expect(inRow('Scanning'), findsOneWidget);
+        expect(tile('Scanning'), findsOneWidget);
         core.stage('Finding a Psiphon server');
-        await until(() => inRow('Finding a Psiphon server').evaluate().isNotEmpty);
+        await until(() => shows('Finding a Psiphon server'));
         core.finishTest({
           'transport': 'FRONTED-MEEK-OSSH',
           'speedBytesPerSec': 3 * 1024 * 1024,
@@ -1124,9 +1706,9 @@ void main() {
         });
         await until(() => button.evaluate().isNotEmpty);
         expect(inRow('3.00 MB/s'), findsOneWidget);
-        expect(inRow('Reached through a CDN'), findsOneWidget);
+        expect(inRowServer('Through a CDN'), findsOneWidget);
         expect(tile('1 route'), findsOneWidget);
-        expect(shows('Tested just now'), isTrue);
+        expect(shows('Scanned just now'), isTrue);
 
         await testPsiphon();
         await until(() => core.testWaiting);
@@ -1140,7 +1722,7 @@ void main() {
         core.finishTest('No Psiphon server answered');
         await until(() => tile('Not working').evaluate().isNotEmpty);
         expect(find.text('No Psiphon server answered'), findsNothing);
-        expect(inRow('Not tested'), findsNothing);
+        expect(shows('Not working'), isTrue);
         expect(inRow('—'), findsOneWidget);
         expect(inRow('3.00 MB/s'), findsNothing);
         expect(core.scans, ['psiphon', 'psiphon', 'psiphon']);
@@ -1153,7 +1735,7 @@ void main() {
         await until(() => core.active == 'managed-psiphon');
         await tester.tap(find.text('Routes').hitTestable());
         await until(
-          () => inRow('203.0.113.7 through a CDN').evaluate().isNotEmpty,
+          () => inRowServer('203.0.113.7 · Through a CDN').evaluate().isNotEmpty,
         );
       },
     );

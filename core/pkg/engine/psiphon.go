@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
@@ -28,17 +26,12 @@ const (
 
 var errNeedsUDP = errors.New("Psiphon carries TCP only, and this exit server needs UDP")
 
-// psiphonRoute holds the Psiphon tunnel that the connection runs over. The
-// caller holds connectMu for everything except cancel.
+// psiphonRoute holds the Psiphon tunnel that the connection runs over.
 type psiphonRoute struct {
-	client *psiphonclient.Client
-	active atomic.Pointer[psiphonclient.Client] // client, readable without connectMu
-	start  func(ctx context.Context, relayOnly bool) (*psiphonclient.Client, error)
-	check  func(ctx context.Context, hop, exit model.ConfigNode) error
-	stage  func(string) // tells the app what the start is doing
-
-	mu       sync.Mutex
-	starting context.CancelFunc
+	helperRoute[*psiphonclient.Client]
+	start func(ctx context.Context, relayOnly bool) (*psiphonclient.Client, error)
+	check func(ctx context.Context, hop, exit model.ConfigNode) error
+	stage func(string) // tells the app what the start is doing
 }
 
 func newPsiphonRoute(tunMgr tun.Manager, stage func(string), onIP func()) *psiphonRoute {
@@ -59,7 +52,7 @@ func newPsiphonRoute(tunMgr tun.Manager, stage func(string), onIP func()) *psiph
 						// The TUN comes up after Psiphon has connected.
 						mark = linuxBypassMark
 					}
-					return xraywrap.DialDirect(ctx, addr, tunMgr.PhysicalInterfaceIndex(), mark, 10*time.Second)
+					return xraywrap.DialDirect(ctx, "tcp", addr, tunMgr.PhysicalInterfaceIndex(), mark, 10*time.Second)
 				},
 				OnLog: xraywrap.LogInfo,
 				OnIP:  onIP,
@@ -78,16 +71,8 @@ func (r *psiphonRoute) prepare(ctx context.Context, req *model.ConnectRequest, e
 	if needsUDP(exit) {
 		return nil, errNeedsUDP
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	r.mu.Lock()
-	r.starting = cancel
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.starting = nil
-		r.mu.Unlock()
-	}()
+	ctx, end := r.begin(ctx)
+	defer end()
 
 	relayOnly := runtime.GOOS == "linux" && req.Mode == model.ModeTun
 	if c := r.client; c != nil && c.RelayOnly == relayOnly && c.Connected() && r.check(ctx, psiphonNode(c), exit) == nil {
@@ -173,7 +158,7 @@ func (e *Engine) TestPsiphon(ctx context.Context, req model.RouteTestRequest) (*
 func (e *Engine) publishPsiphonRoute() {
 	e.mu.Lock()
 	var route *model.PsiphonRoute
-	if c := e.psiphon.active.Load(); c != nil && e.status.Connected && e.status.ActiveChainID == psiphonID {
+	if c := e.psiphon.inUse(); c != nil && e.status.Connected && e.status.ActiveChainID == psiphonID {
 		route = &model.PsiphonRoute{Transport: c.Protocol(), IP: c.IP()}
 	}
 	old := e.status.PsiphonRoute
@@ -185,39 +170,8 @@ func (e *Engine) publishPsiphonRoute() {
 	}
 }
 
-// settle keeps next if the connection now runs over it, and stops every
-// Psiphon client that carries nothing.
 func (r *psiphonRoute) settle(next *psiphonclient.Client, st model.EngineStatus, err error) {
-	inUse := st.Connected && st.ActiveChainID == psiphonID
-	if next != nil && next != r.client {
-		if err == nil && inUse {
-			r.stop()
-			r.client = next
-			r.active.Store(next)
-		} else {
-			next.Stop()
-		}
-	}
-	if !inUse {
-		r.stop()
-	}
-}
-
-func (r *psiphonRoute) stop() {
-	if r.client != nil {
-		r.client.Stop()
-		r.client = nil
-		r.active.Store(nil)
-	}
-}
-
-// cancel ends a connection attempt that is still running.
-func (r *psiphonRoute) cancel() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.starting != nil {
-		r.starting()
-	}
+	r.keep(next, st.Connected && st.ActiveChainID == psiphonID, err)
 }
 
 func needsUDP(exit model.ConfigNode) bool {

@@ -218,6 +218,8 @@ class AppStateData {
     this.warpTests = const WarpTests(),
     this.warpVariant = '',
     this.psiphonTest = const PsiphonTest(),
+    this.vpnGateTests = const VpnGateTests(),
+    this.vpnGateRelay,
   });
 
   final AppSettingsData settings;
@@ -248,6 +250,10 @@ class AppStateData {
   /// The WARP variant Connect uses. Empty lets the core pick.
   final String warpVariant;
   final PsiphonTest psiphonTest;
+  final VpnGateTests vpnGateTests;
+
+  /// The VPN Gate server Connect uses. Null uses the fastest.
+  final VpnGateRelay? vpnGateRelay;
 
   AppStateData copyWith({
     AppSettingsData? settings,
@@ -301,6 +307,8 @@ class AppStateData {
       warpTests: warpTests,
       warpVariant: warpVariant,
       psiphonTest: psiphonTest,
+      vpnGateTests: vpnGateTests,
+      vpnGateRelay: vpnGateRelay,
     );
   }
 
@@ -356,6 +364,8 @@ class AppStateData {
           ? json['warpVariant'] as String
           : '',
       psiphonTest: PsiphonTest.parse(json['psiphonResult']),
+      vpnGateTests: VpnGateTests.parse(json['vpnGateResults']),
+      vpnGateRelay: VpnGateRelay.parse(json['vpnGateRelay']),
     );
   }
 
@@ -387,6 +397,8 @@ class AppStateData {
     'warpResults': warpTests.toJson(),
     'warpVariant': warpVariant,
     if (psiphonTest.testedAt > 0) 'psiphonResult': psiphonTest.toJson(),
+    if (vpnGateTests.testedAt > 0) 'vpnGateResults': vpnGateTests.toJson(),
+    if (vpnGateRelay != null) 'vpnGateRelay': vpnGateRelay!.toJson(),
   };
 }
 

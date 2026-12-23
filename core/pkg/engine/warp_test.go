@@ -236,6 +236,25 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 		t.Fatal("the connected WARP must keep running")
 	}
 
+	// One variant alone still leaves the connected device to it.
+	one := func(variant string) model.WarpResult {
+		t.Helper()
+		req := req
+		req.Warp = &model.WarpRoute{Variant: variant, Endpoint: "192.0.2.77:443"}
+		list, err := eng.TestWarp(context.Background(), req)
+		if err != nil || len(list) != 1 || list[0].Variant != variant {
+			t.Fatalf("%s alone: %+v, %v", variant, list, err)
+		}
+		return list[0]
+	}
+	before = *starts
+	if r := one("h2"); !r.Skipped || *starts != before {
+		t.Errorf("%+v", r)
+	}
+	if r := one("h3"); r.Speed == 0 || r.Endpoint != warptest.Gateway || *starts != before {
+		t.Errorf("the connected WARP is measured as it is: %+v", r)
+	}
+
 	connect.WarpVariant = "wg"
 	if st, err := eng.Connect(connect); err != nil || st.WarpRoute.Variant != "wg" || eng.warp == active {
 		t.Fatalf("switching the variant: %v, %+v", err, st.WarpRoute)
@@ -250,6 +269,13 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	}
 	if got["h3"].Error != "No WARP gateway answered" {
 		t.Fatalf("got %+v", got["h3"])
+	}
+
+	fakeWarp(t, blocked, "register,h2", web.URL)
+	req.Warp = &model.WarpRoute{Variant: "h2", Endpoint: "192.0.2.77:443"}
+	list, err := blocked.TestWarp(context.Background(), req)
+	if err != nil || len(list) != 1 || list[0].Speed == 0 || list[0].Endpoint != "192.0.2.77:443" {
+		t.Fatalf("over a known gateway: %+v, %v", list, err)
 	}
 }
 

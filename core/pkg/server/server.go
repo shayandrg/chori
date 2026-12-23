@@ -13,6 +13,7 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
+	"github.com/choriconnect/chori-core/pkg/xraywrap"
 )
 
 type Server struct {
@@ -69,6 +70,7 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 		return map[string]any{"results": results}, err
 	})))
 	mux.HandleFunc("POST /api/psiphon/test", s.auth(handleRouteTest(eng.TestPsiphon)))
+	mux.HandleFunc("POST /api/vpngate/test", s.auth(handleRouteTest(eng.TestVPNGate)))
 	mux.HandleFunc("POST /api/connect/cancel", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		s.Engine.CancelStart()
 		writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
@@ -76,6 +78,31 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/speedtest/stop", s.auth(s.handleDirectSpeedStop))
 	mux.HandleFunc("/api/saved-retest/start", s.auth(s.handleSavedRetestStart))
 	mux.HandleFunc("/api/saved-retest/stop", s.auth(s.handleSavedRetestStop))
+	mux.HandleFunc("POST /api/bridges/countries", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Items []model.ProxyChainItem `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := xraywrap.FindCountries(r.Context(), req.Items); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, req)
+	}))
+	mux.HandleFunc("POST /api/routes/forget", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		eng.ForgetRoute(req.ID)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/api/connect", s.auth(s.handleConnect))
 	mux.HandleFunc("/api/disconnect", s.auth(s.handleDisconnect))
 	mux.HandleFunc("/api/shutdown", s.auth(s.handleShutdown))

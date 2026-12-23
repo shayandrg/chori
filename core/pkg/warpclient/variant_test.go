@@ -51,6 +51,31 @@ func TestRunsOnlyTheVariantAskedFor(t *testing.T) {
 	}
 }
 
+func TestUsesOnlyTheGivenGateway(t *testing.T) {
+	opts := testOptions(t, "register,h3,h2,wg")
+	wireGuard := opts.WireGuardGateway()
+	opts.WireGuardGateway = func() string { t.Error("looked for a WireGuard gateway"); return "" }
+	opts.FindGateways = func(context.Context) []string { t.Error("looked for gateways"); return nil }
+	for variant, gateway := range map[string]string{
+		HTTP3: "192.0.2.77:500", HTTP2: "192.0.2.77:443", WireGuard: wireGuard,
+	} {
+		opts.Variant, opts.Gateway = variant, gateway
+		c := start(t, opts)
+		if c.Variant != variant || c.Endpoint() != gateway {
+			t.Errorf("%s: got %s at %q, want %q", variant, c.Variant, c.Endpoint(), gateway)
+		}
+		c.Stop()
+	}
+	if left, _ := filepath.Glob(filepath.Join(opts.Dir, "gateway-*")); len(left) != 0 {
+		t.Errorf("a later start would begin with %v", left)
+	}
+
+	opts.Gateway = "192.0.2.77"
+	if _, err := Start(context.Background(), opts); err == nil {
+		t.Error("a gateway without a port must fail")
+	}
+}
+
 func TestStartsFromTheGatewayThatLastWorked(t *testing.T) {
 	opts := testOptions(t, "register,h3,h2")
 	recalled := func(name string) string {

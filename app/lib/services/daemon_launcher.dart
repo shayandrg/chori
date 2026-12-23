@@ -205,6 +205,9 @@ class DaemonLauncher {
     final reqJson = jsonEncode({
       'chainId': chain.hop.id,
       if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
+      if (chain.relays.isNotEmpty)
+        'relays': [for (final r in chain.relays) r.toJson()],
+      if (chain.relayPicked) 'relayPicked': true,
       'hop': chain.hop.toJson(),
       'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
       'mode': mode.wireValue,

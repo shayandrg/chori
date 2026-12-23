@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
+import 'country_flag.dart';
 import 'fragment_icon.dart';
 import 'glass.dart';
 import 'route_icons.dart';
@@ -43,6 +44,8 @@ class ConnectionDeck extends StatelessWidget {
     this.bridgeScannedAt = 0,
     this.warpTests = const WarpTests(),
     this.selectedWarpVariant = '',
+    this.vpnGateTests = const VpnGateTests(),
+    this.selectedVpnGateRelay,
     this.mainConfigUri = kDefaultMainConfigUri,
     this.proxyPort = 2020,
     this.allowLan = true,
@@ -98,6 +101,8 @@ class ConnectionDeck extends StatelessWidget {
   final int bridgeScannedAt;
   final WarpTests warpTests;
   final String selectedWarpVariant;
+  final VpnGateTests vpnGateTests;
+  final VpnGateRelay? selectedVpnGateRelay;
   final String mainConfigUri;
   final int proxyPort;
   final bool allowLan;
@@ -112,7 +117,8 @@ class ConnectionDeck extends StatelessWidget {
   final TorScanProgress? torProgress;
   final VoidCallback? onStopTor;
 
-  /// What a WARP or Psiphon start is doing, or null when none is running.
+  /// What the start of a route with its own tunnel is doing, or null when none
+  /// is running.
   final String? connectStage;
   final VoidCallback? onCancelStart;
   final ValueChanged<int>? onFindAndKillPort;
@@ -242,7 +248,9 @@ class ConnectionDeck extends StatelessWidget {
                         ? effectiveChains.first
                         : null)));
 
-    final String? selectedRouteId = activeTarget?.hop.id;
+    final String? selectedRouteId = activeTarget == null
+        ? null
+        : _idOf(activeTarget);
     final int readyCount =
         effectiveChains.length +
         effectiveCdns.length +
@@ -394,6 +402,8 @@ class ConnectionDeck extends StatelessWidget {
       bridgeScannedAt: bridgeScannedAt,
       warpTests: warpTests,
       selectedWarpVariant: selectedWarpVariant,
+      vpnGateTests: vpnGateTests,
+      selectedVpnGateRelay: selectedVpnGateRelay,
       onSelected: onRouteModeChanged,
       onSelectCdn: onSelectCdn,
       onSelectFragment: onSelectFragment,
@@ -500,6 +510,9 @@ class ConnectionDeck extends StatelessWidget {
                             effectiveChains: effectiveChains,
                             effectiveCdns: effectiveCdns,
                             effectiveFragments: effectiveFragments,
+                            vpnGateServers: vpnGateTests.servers(
+                              selectedVpnGateRelay,
+                            ),
                             savedBridgeIds: savedBridgeIds,
                             savedCdnIds: savedCdnIds,
                             savedFragmentIds: savedFragmentIds,
@@ -510,7 +523,11 @@ class ConnectionDeck extends StatelessWidget {
                             onSelectChain: onSelectChain,
                             onSelectCdn: onSelectCdn,
                             onSelectFragment: onSelectFragment,
-                            onGoToScan: onGoToScan,
+                            onGoToScan:
+                                selectedRouteMode == RouteMode.vpnGate &&
+                                    onOpenRoutesForMode != null
+                                ? () => onOpenRoutesForMode!(RouteMode.vpnGate)
+                                : onGoToScan,
                           ),
                           if (isScanningAny) ...[
                             SizedBox(height: metricGap),
@@ -949,6 +966,8 @@ class _RouteModePicker extends StatelessWidget {
     this.bridgeScannedAt = 0,
     this.warpTests = const WarpTests(),
     this.selectedWarpVariant = '',
+    this.vpnGateTests = const VpnGateTests(),
+    this.selectedVpnGateRelay,
     required this.onSelected,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -974,6 +993,8 @@ class _RouteModePicker extends StatelessWidget {
   final int bridgeScannedAt;
   final WarpTests warpTests;
   final String selectedWarpVariant;
+  final VpnGateTests vpnGateTests;
+  final VpnGateRelay? selectedVpnGateRelay;
   final ValueChanged<RouteMode>? onSelected;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1008,6 +1029,8 @@ class _RouteModePicker extends StatelessWidget {
         bridgeScannedAt: bridgeScannedAt,
         warpTests: warpTests,
         selectedWarpVariant: selectedWarpVariant,
+      vpnGateTests: vpnGateTests,
+      selectedVpnGateRelay: selectedVpnGateRelay,
         onSelectMode: onSelected,
         onSelectCdn: onSelectCdn,
         onSelectFragment: onSelectFragment,
@@ -1082,6 +1105,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
     this.bridgeScannedAt = 0,
     this.warpTests = const WarpTests(),
     this.selectedWarpVariant = '',
+    this.vpnGateTests = const VpnGateTests(),
+    this.selectedVpnGateRelay,
     required this.onSelectMode,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -1106,6 +1131,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
   final int bridgeScannedAt;
   final WarpTests warpTests;
   final String selectedWarpVariant;
+  final VpnGateTests vpnGateTests;
+  final VpnGateRelay? selectedVpnGateRelay;
   final ValueChanged<RouteMode>? onSelectMode;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1150,6 +1177,8 @@ class _RouteMenuPopupRoute extends PopupRoute<void> {
         bridgeScannedAt: bridgeScannedAt,
         warpTests: warpTests,
         selectedWarpVariant: selectedWarpVariant,
+      vpnGateTests: vpnGateTests,
+      selectedVpnGateRelay: selectedVpnGateRelay,
         onSelectMode: onSelectMode,
         onSelectCdn: onSelectCdn,
         onSelectFragment: onSelectFragment,
@@ -1179,6 +1208,8 @@ class _RouteMenuOverlay extends StatefulWidget {
     this.bridgeScannedAt = 0,
     this.warpTests = const WarpTests(),
     this.selectedWarpVariant = '',
+    this.vpnGateTests = const VpnGateTests(),
+    this.selectedVpnGateRelay,
     required this.onSelectMode,
     required this.onSelectCdn,
     required this.onSelectFragment,
@@ -1203,6 +1234,8 @@ class _RouteMenuOverlay extends StatefulWidget {
   final int bridgeScannedAt;
   final WarpTests warpTests;
   final String selectedWarpVariant;
+  final VpnGateTests vpnGateTests;
+  final VpnGateRelay? selectedVpnGateRelay;
   final ValueChanged<RouteMode>? onSelectMode;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
   final ValueChanged<ProxyChainItem>? onSelectFragment;
@@ -1246,6 +1279,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
 
   int _countFor(RouteMode mode) => switch (mode) {
     RouteMode.warp => widget.warpTests.working.length,
+    RouteMode.vpnGate => widget.vpnGateTests.working.length,
     RouteMode.psiphon || RouteMode.tor => 0,
     RouteMode.auto =>
       widget.effectiveCdns.length +
@@ -1260,6 +1294,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     RouteMode.auto || RouteMode.psiphon || RouteMode.tor => const [],
     RouteMode.warp => widget.warpTests.working
       ..sort((a, b) => b.speedBytesPerSec.compareTo(a.speedBytesPerSec)),
+    RouteMode.vpnGate => widget.vpnGateTests.working,
     RouteMode.cdn => widget.effectiveCdns,
     RouteMode.fragment => widget.effectiveFragments,
     RouteMode.bridge => widget.effectiveChains,
@@ -1269,6 +1304,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     RouteMode.auto ||
     RouteMode.warp ||
     RouteMode.psiphon ||
+    RouteMode.vpnGate ||
     RouteMode.tor => const {},
     RouteMode.cdn => widget.savedCdnIds,
     RouteMode.fragment => widget.savedFragmentIds,
@@ -1278,25 +1314,26 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   int _scannedAtFor(RouteMode mode) => switch (mode) {
     RouteMode.auto || RouteMode.psiphon || RouteMode.tor => 0,
     RouteMode.warp => widget.warpTests.testedAt,
+    RouteMode.vpnGate => widget.vpnGateTests.testedAt,
     RouteMode.cdn => widget.cdnScannedAt,
     RouteMode.fragment => widget.fragmentScannedAt,
     RouteMode.bridge => widget.bridgeScannedAt,
   };
-
-  /// The WARP variants share one hop.
-  static String _idOf(ProxyChainItem item) =>
-      item.isWarp ? '${item.hop.id}-${item.warpVariant}' : item.hop.id;
 
   String? _selectedIdFor(RouteMode mode) {
     if (_selectedRouteMode != mode) return null;
     if (mode == RouteMode.warp) {
       return _idOf(ProxyChainItem.warpRoute(widget.selectedWarpVariant));
     }
+    if (mode == RouteMode.vpnGate) {
+      return _idOf(ProxyChainItem.vpnGateRoute([?widget.selectedVpnGateRelay]));
+    }
     final items = _itemsFor(mode);
     final explicit = switch (mode) {
       RouteMode.auto ||
     RouteMode.warp ||
     RouteMode.psiphon ||
+    RouteMode.vpnGate ||
     RouteMode.tor => null,
       RouteMode.cdn => widget.selectedCdnId,
       RouteMode.fragment => widget.selectedFragmentId,
@@ -1309,7 +1346,9 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
   }
 
   static bool _hasSubmenu(RouteMode mode) =>
-      mode == RouteMode.warp || (mode != RouteMode.auto && !mode.isManaged);
+      mode == RouteMode.warp ||
+      mode == RouteMode.vpnGate ||
+      (mode != RouteMode.auto && !mode.isManaged);
 
   void _onModeRowTap(RouteMode mode) {
     if (!_hasSubmenu(mode)) {
@@ -1340,6 +1379,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     RouteMode.psiphon ||
     RouteMode.tor ||
     RouteMode.auto => mode.label,
+    RouteMode.vpnGate => 'VPN Gate servers',
     RouteMode.cdn => 'CDNs',
     RouteMode.fragment => 'Fragments',
     RouteMode.bridge => 'Bridges',
@@ -1352,7 +1392,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         widget.onSelectCdn?.call(item);
       case RouteMode.fragment:
         widget.onSelectFragment?.call(item);
-      case RouteMode.bridge || RouteMode.warp:
+      case RouteMode.bridge || RouteMode.warp || RouteMode.vpnGate:
         widget.onSelectChain?.call(item);
       case RouteMode.auto:
       case RouteMode.psiphon:
@@ -1575,16 +1615,27 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
     final String scannedTitle =
         formatScannedRelativeLabel(_scannedAtFor(mode), other) ?? 'Scanned';
 
-    final List<Widget> rows = [];
+    final List<Widget> rows = [
+      if (mode == RouteMode.vpnGate)
+        GlassMenuRow(
+          key: const ValueKey('route_submenu_item_managed-vpngate'),
+          label: 'Fastest server',
+          icon: _routeModeIcon(mode),
+          selected: selectedId == _idOf(ProxyChainItem.vpnGate),
+          showCheck: false,
+          onTap: () => _selectSubmenuItem(mode, ProxyChainItem.vpnGate),
+        ),
+    ];
     Widget buildItemRow(ProxyChainItem item, {required bool isSaved}) {
       final bool isSelected = _idOf(item) == selectedId;
       final String titleText = isCdn
           ? item.hop.address
-          : warpVariantNames[item.warpVariant] ?? item.label;
-      final String speedText = item.speedBytesPerSec > 0
+          : item.label;
+      final String speed = item.speedBytesPerSec > 0
           ? formatBandwidth(item.speedBytesPerSec)
           : '—';
-      final IconData icon = isCdn || item.isWarp
+      final String speedText = item.isVpnGate ? _relaySummary(item) : speed;
+      final IconData icon = isCdn || item.isWarp || item.isVpnGate
           ? _routeModeIcon(mode)
           : (item.label.toLowerCase().startsWith('bridge')
                 ? Icons.link_rounded
@@ -1596,6 +1647,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         subtitle: speedText,
         subtitleMono: true,
         icon: icon,
+        country: item.server.country,
         mono: true,
         selected: isSelected,
         showCheck: false,
@@ -1979,6 +2031,17 @@ class _RenderSlidingRoutePages extends RenderBox
   }
 }
 
+/// The WARP variants share one hop, and so do the VPN Gate servers.
+String _idOf(ProxyChainItem item) => item.isWarp || item.isVpnGate
+    ? '${item.hop.id}-${item.variant}'
+    : item.hop.id;
+
+/// The address, protocol and speed of a VPN Gate server.
+String _relaySummary(ProxyChainItem item) => [
+  item.server.text,
+  if (item.speedBytesPerSec > 0) formatBandwidth(item.speedBytesPerSec),
+].join(' · ');
+
 List<GlassMenuItem<String>> _buildRouteMenuOptions({
   required List<ProxyChainItem> items,
   required Set<String> savedIds,
@@ -1991,16 +2054,19 @@ List<GlassMenuItem<String>> _buildRouteMenuOptions({
     required bool isSaved,
   }) {
     final String primaryTitle = isCdn ? c.hop.address : c.label;
-    final String titleText = c.speedBytesPerSec > 0
+    final String titleText = c.failed
+        ? primaryTitle
+        : c.speedBytesPerSec > 0
         ? '$primaryTitle (${formatBandwidth(c.speedBytesPerSec)} · ${c.chainDelayMs} ms)'
         : '$primaryTitle (${c.chainDelayMs} ms)';
-    final String subtitleText = isCdn ? c.label : c.hop.remark;
+    final String subtitleText = isCdn ? c.label : c.server.text;
     return GlassMenuOption<String>(
       value: c.hop.id,
       label: titleText,
       subtitle: subtitleText.isEmpty ? null : subtitleText,
       selected: c.hop.id == selectedRouteId,
       mono: true,
+      country: c.server.country,
       icon: isCdn
           ? Icons.cloud_outlined
           : (c.label.toLowerCase().startsWith('bridge')
@@ -2239,6 +2305,7 @@ class _SchemaRoutePath extends StatelessWidget {
     required this.effectiveChains,
     required this.effectiveCdns,
     this.effectiveFragments = const [],
+    this.vpnGateServers = const [],
     required this.savedBridgeIds,
     required this.savedCdnIds,
     this.savedFragmentIds = const {},
@@ -2261,6 +2328,7 @@ class _SchemaRoutePath extends StatelessWidget {
   final List<ProxyChainItem> effectiveChains;
   final List<ProxyChainItem> effectiveCdns;
   final List<ProxyChainItem> effectiveFragments;
+  final List<ProxyChainItem> vpnGateServers;
   final Set<String> savedBridgeIds;
   final Set<String> savedCdnIds;
   final Set<String> savedFragmentIds;
@@ -2278,6 +2346,7 @@ class _SchemaRoutePath extends StatelessWidget {
     RouteMode.fragment => effectiveFragments,
     RouteMode.warp => const [ProxyChainItem.warp],
     RouteMode.psiphon => const [ProxyChainItem.psiphon],
+    RouteMode.vpnGate => vpnGateServers,
     RouteMode.tor => const [ProxyChainItem.tor],
     RouteMode.bridge => effectiveChains,
     RouteMode.auto => [
@@ -2286,6 +2355,197 @@ class _SchemaRoutePath extends StatelessWidget {
       ...effectiveChains,
     ],
   };
+
+  /// The route in use, with a menu of the others. Without any it leads to the
+  /// scan.
+  Widget _nodePicker(
+    BuildContext context, {
+    required bool hasItems,
+    required String label,
+    String country = '',
+  }) {
+    final p = ChoriTheme.paletteOf(context);
+    if (!hasItems) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(14),
+        mouseCursor: onGoToScan != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onTap: onGoToScan,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 6,
+            vertical: 3,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(
+                        color: p.mutedInk,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.arrow_drop_down,
+                size: 18,
+                color: p.mutedInk,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: PopupMenuButton<String>(
+        key: const ValueKey('bridge_route_dropdown'),
+        enabled: !busyConnecting,
+        tooltip: '',
+        borderRadius: BorderRadius.circular(14),
+        initialValue: selectedRouteId,
+        constraints: BoxConstraints(
+          minWidth: math.min(
+            240.0,
+            MediaQuery.sizeOf(context).width - 32,
+          ),
+          maxWidth: math.min(
+            340.0,
+            MediaQuery.sizeOf(context).width - 24,
+          ),
+        ),
+        color: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        elevation: 0,
+        menuPadding: EdgeInsets.zero,
+        shape: kGlassMenuShape,
+        onSelected: (id) {
+          if (selectedRouteMode == RouteMode.vpnGate) {
+            onSelectChain?.call(
+              vpnGateServers.firstWhere((s) => _idOf(s) == id),
+            );
+            return;
+          }
+          final cdnIdx = effectiveCdns.indexWhere(
+            (c) => c.hop.id == id,
+          );
+          if (cdnIdx >= 0 &&
+              selectedRouteMode == RouteMode.cdn) {
+            onSelectCdn?.call(effectiveCdns[cdnIdx]);
+            return;
+          }
+          final fragIdx = effectiveFragments.indexWhere(
+            (c) => c.hop.id == id,
+          );
+          if (fragIdx >= 0 &&
+              selectedRouteMode == RouteMode.fragment) {
+            onSelectFragment?.call(
+              effectiveFragments[fragIdx],
+            );
+            return;
+          }
+          final bridgeIdx = effectiveChains.indexWhere(
+            (c) => c.hop.id == id,
+          );
+          if (bridgeIdx >= 0) {
+            onSelectChain?.call(effectiveChains[bridgeIdx]);
+          }
+        },
+        itemBuilder: (context) {
+          final List<GlassMenuItem<String>> entries =
+              switch (selectedRouteMode) {
+                RouteMode.vpnGate => [
+                  for (final server in vpnGateServers)
+                    GlassMenuOption<String>(
+                      value: _idOf(server),
+                      label: server.label,
+                      subtitle: _relaySummary(server),
+                      selected: _idOf(server) == selectedRouteId,
+                      mono: true,
+                      icon: _routeModeIcon(RouteMode.vpnGate),
+                      country: server.server.country,
+                    ),
+                ],
+                RouteMode.cdn when effectiveCdns.isNotEmpty =>
+                  _buildRouteMenuOptions(
+                    items: effectiveCdns,
+                    savedIds: savedCdnIds,
+                    isCdn: true,
+                    selectedRouteId: selectedRouteId,
+                    accentColor: p.accent,
+                  ),
+                RouteMode.fragment
+                    when effectiveFragments.isNotEmpty =>
+                  _buildRouteMenuOptions(
+                    items: effectiveFragments,
+                    savedIds: savedFragmentIds,
+                    isCdn: false,
+                    selectedRouteId: selectedRouteId,
+                    accentColor: p.accent,
+                  ),
+                RouteMode.bridge
+                    when effectiveChains.isNotEmpty =>
+                  _buildRouteMenuOptions(
+                    items: effectiveChains,
+                    savedIds: savedBridgeIds,
+                    isCdn: false,
+                    selectedRouteId: selectedRouteId,
+                    accentColor: p.accent,
+                  ),
+                _ => const [],
+              };
+          return [GlassMenu<String>(items: entries)];
+        },
+        child: MouseRegion(
+          cursor: !busyConnecting
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: 3,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: FlagText(
+                    label,
+                    country: country,
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(
+                          color: p.ink,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.arrow_drop_down,
+                  size: 18,
+                  color: p.ink,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2298,6 +2558,11 @@ class _SchemaRoutePath extends StatelessWidget {
     final Color nodeIconColor = p.ink;
     final items = _dropdownItems;
     final bool hasItems = items.isNotEmpty && activeTarget != null;
+    final bool isVpnGate = selectedRouteMode == RouteMode.vpnGate;
+    // VPN Gate connects without a scan too.
+    final Color routeIconColor = hasItems || isVpnGate
+        ? nodeIconColor
+        : p.mutedInk;
     final bool showCdnIcon =
         (activeTarget != null && effectiveIsCdn) ||
         (activeTarget == null && selectedRouteMode == RouteMode.cdn);
@@ -2309,6 +2574,7 @@ class _SchemaRoutePath extends StatelessWidget {
       RouteMode.fragment => 'No Fragment',
       RouteMode.warp => 'WARP',
       RouteMode.psiphon => 'Psiphon',
+      RouteMode.vpnGate => 'Any server',
       RouteMode.tor => 'Tor',
       RouteMode.bridge => 'No Bridge',
       RouteMode.auto => 'No Bridge',
@@ -2317,7 +2583,9 @@ class _SchemaRoutePath extends StatelessWidget {
         ? emptyLabel
         : (effectiveIsCdn ? activeTarget!.hop.address : activeTarget!.label);
 
-    return Stack(
+    final String nodeLabel = hasItems ? activeLabel : emptyLabel;
+
+    final path = Stack(
       children: [
         Positioned(
           top: 0,
@@ -2378,35 +2646,35 @@ class _SchemaRoutePath extends StatelessWidget {
               child: () {
                 final bool isAutoLocked =
                     selectedRouteMode == RouteMode.auto ||
-                    selectedRouteMode.isManaged;
+                    selectedRouteMode.isManaged && !isVpnGate;
                 final Widget iconBox = _SchemaIconBox(
                   size: boxSize,
                   iconSize: iconSize,
-                  iconColor: !hasItems ? p.mutedInk : nodeIconColor,
+                  iconColor: routeIconColor,
                   child: showCdnIcon
                       ? Icon(
                           Icons.cloud_outlined,
                           key: const ValueKey('cdn_cloud_icon'),
                           size: iconSize,
-                          color: !hasItems ? p.mutedInk : nodeIconColor,
+                          color: routeIconColor,
                         )
                       : (showFragmentIcon
                             ? FragmentSplitIcon(
                                 key: const ValueKey('fragment_split_icon'),
                                 size: iconSize,
-                                color: !hasItems ? p.mutedInk : nodeIconColor,
+                                color: routeIconColor,
                               )
                             : selectedRouteMode.isManaged
                             ? Icon(
                                 _routeModeIcon(selectedRouteMode),
                                 key: const ValueKey('managed_route_icon'),
                                 size: iconSize,
-                                color: !hasItems ? p.mutedInk : nodeIconColor,
+                                color: routeIconColor,
                               )
                             : _BridgeRoadIcon(
                                 key: const ValueKey('bridge_road_icon'),
                                 size: iconSize + 2,
-                                color: !hasItems ? p.mutedInk : nodeIconColor,
+                                color: routeIconColor,
                               )),
                 );
 
@@ -2446,6 +2714,27 @@ class _SchemaRoutePath extends StatelessWidget {
                   );
                 }
 
+                if (isVpnGate) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      iconBox,
+                      const SizedBox(height: 6),
+                      Text(
+                        selectedRouteMode.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: p.ink,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ],
+                  );
+                }
+
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2458,169 +2747,7 @@ class _SchemaRoutePath extends StatelessWidget {
                       child: iconBox,
                     ),
                     const SizedBox(height: 4),
-                    if (!hasItems)
-                      InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        mouseCursor: onGoToScan != null
-                            ? SystemMouseCursors.click
-                            : SystemMouseCursors.basic,
-                        onTap: onGoToScan,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  emptyLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelMedium
-                                      ?.copyWith(
-                                        color: p.mutedInk,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                Icons.arrow_drop_down,
-                                size: 18,
-                                color: p.mutedInk,
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    else
-                      Material(
-                        color: Colors.transparent,
-                        borderRadius: BorderRadius.circular(14),
-                        clipBehavior: Clip.antiAlias,
-                        child: PopupMenuButton<String>(
-                          key: const ValueKey('bridge_route_dropdown'),
-                          enabled: !busyConnecting,
-                          tooltip: '',
-                          borderRadius: BorderRadius.circular(14),
-                          initialValue: selectedRouteId,
-                          constraints: BoxConstraints(
-                            minWidth: math.min(
-                              240.0,
-                              MediaQuery.sizeOf(context).width - 32,
-                            ),
-                            maxWidth: math.min(
-                              340.0,
-                              MediaQuery.sizeOf(context).width - 24,
-                            ),
-                          ),
-                          color: Colors.transparent,
-                          surfaceTintColor: Colors.transparent,
-                          shadowColor: Colors.transparent,
-                          elevation: 0,
-                          menuPadding: EdgeInsets.zero,
-                          shape: kGlassMenuShape,
-                          onSelected: (id) {
-                            final cdnIdx = effectiveCdns.indexWhere(
-                              (c) => c.hop.id == id,
-                            );
-                            if (cdnIdx >= 0 &&
-                                selectedRouteMode == RouteMode.cdn) {
-                              onSelectCdn?.call(effectiveCdns[cdnIdx]);
-                              return;
-                            }
-                            final fragIdx = effectiveFragments.indexWhere(
-                              (c) => c.hop.id == id,
-                            );
-                            if (fragIdx >= 0 &&
-                                selectedRouteMode == RouteMode.fragment) {
-                              onSelectFragment?.call(
-                                effectiveFragments[fragIdx],
-                              );
-                              return;
-                            }
-                            final bridgeIdx = effectiveChains.indexWhere(
-                              (c) => c.hop.id == id,
-                            );
-                            if (bridgeIdx >= 0) {
-                              onSelectChain?.call(effectiveChains[bridgeIdx]);
-                            }
-                          },
-                          itemBuilder: (context) {
-                            final List<GlassMenuItem<String>> entries =
-                                switch (selectedRouteMode) {
-                                  RouteMode.cdn when effectiveCdns.isNotEmpty =>
-                                    _buildRouteMenuOptions(
-                                      items: effectiveCdns,
-                                      savedIds: savedCdnIds,
-                                      isCdn: true,
-                                      selectedRouteId: selectedRouteId,
-                                      accentColor: p.accent,
-                                    ),
-                                  RouteMode.fragment
-                                      when effectiveFragments.isNotEmpty =>
-                                    _buildRouteMenuOptions(
-                                      items: effectiveFragments,
-                                      savedIds: savedFragmentIds,
-                                      isCdn: false,
-                                      selectedRouteId: selectedRouteId,
-                                      accentColor: p.accent,
-                                    ),
-                                  RouteMode.bridge
-                                      when effectiveChains.isNotEmpty =>
-                                    _buildRouteMenuOptions(
-                                      items: effectiveChains,
-                                      savedIds: savedBridgeIds,
-                                      isCdn: false,
-                                      selectedRouteId: selectedRouteId,
-                                      accentColor: p.accent,
-                                    ),
-                                  _ => const [],
-                                };
-                            return [GlassMenu<String>(items: entries)];
-                          },
-                          child: MouseRegion(
-                            cursor: !busyConnecting
-                                ? SystemMouseCursors.click
-                                : SystemMouseCursors.basic,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 3,
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      activeLabel,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelMedium
-                                          ?.copyWith(
-                                            color: p.ink,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 2),
-                                  Icon(
-                                    Icons.arrow_drop_down,
-                                    size: 18,
-                                    color: p.ink,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                    _nodePicker(context, hasItems: hasItems, label: nodeLabel),
                   ],
                 );
               }(),
@@ -2660,12 +2787,28 @@ class _SchemaRoutePath extends StatelessWidget {
         ),
       ],
     );
+    if (!isVpnGate) return path;
+    // A server name needs more room than one of the three columns has.
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        path,
+        const SizedBox(height: 2),
+        _nodePicker(
+          context,
+          hasItems: hasItems,
+          label: nodeLabel,
+          country: activeTarget?.server.country ?? '',
+        ),
+      ],
+    );
   }
 }
 
 IconData _routeModeIcon(RouteMode mode) => switch (mode) {
   RouteMode.warp => Icons.private_connectivity_rounded,
   RouteMode.psiphon => Icons.alt_route_rounded,
+  RouteMode.vpnGate => Icons.vpn_lock_rounded,
   RouteMode.tor => Icons.hub_outlined,
   RouteMode.auto => Icons.speed_rounded,
   RouteMode.cdn => Icons.cloud_outlined,

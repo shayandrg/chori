@@ -227,6 +227,28 @@ class CoreClient {
     await _request('POST', '/api/saved-retest/stop');
   }
 
+  /// Drops a route from the scan results, so the core does not send it again.
+  Future<void> forgetRoute(String id) async {
+    await _request('POST', '/api/routes/forget', body: {'id': id});
+  }
+
+  /// Asks through each bridge that has no measured country yet where it comes
+  /// out, and returns all of [bridges].
+  Future<List<ProxyChainItem>> findBridgeCountries(
+    List<ProxyChainItem> bridges,
+  ) async {
+    final json = await _request(
+      'POST',
+      '/api/bridges/countries',
+      timeout: const Duration(minutes: 2),
+      body: {'items': bridges.map((e) => e.toJson()).toList()},
+    );
+    return [
+      for (final item in json['items'] as List)
+        ProxyChainItem.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
   Future<ExportResult> exportRoute({
     required ProxyChainItem item,
     required String mainConfigUri,
@@ -278,11 +300,12 @@ class CoreClient {
     await _request('POST', '/api/tor/stop');
   }
 
-  /// Tests every WARP variant. Results also arrive one by one over
-  /// `onWarpTest`.
+  /// Tests every WARP variant, or only the one of [only] over its gateway.
+  /// Results also arrive one by one over `onWarpTest`.
   Future<Map<String, WarpResult>> testWarp({
     required String mainConfigUri,
     int speedTimeoutMs = 10000,
+    WarpRoute? only,
   }) async {
     final json = await _request(
       'POST',
@@ -292,6 +315,8 @@ class CoreClient {
       body: {
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'speedTimeoutMs': speedTimeoutMs,
+        if (only != null)
+          'warp': {'variant': only.variant, 'endpoint': only.endpoint},
       },
     );
     return WarpResult.parse(json['results']);
@@ -312,7 +337,28 @@ class CoreClient {
     ),
   );
 
-  /// Ends a WARP or Psiphon start or test. A connected route stays up.
+  /// Tests every protocol of every VPN Gate server, or only [only]. Progress
+  /// also arrives over `onVpnGateTest`.
+  Future<VpnGateTests> testVpnGate({
+    required String mainConfigUri,
+    int speedTimeoutMs = 10000,
+    VpnGateRelay? only,
+  }) async => VpnGateTests.parse(
+    await _request(
+      'POST',
+      '/api/vpngate/test',
+      // A few hundred servers, of which many only time out.
+      timeout: Duration(minutes: only == null ? 25 : 2),
+      body: {
+        'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+        'speedTimeoutMs': speedTimeoutMs,
+        if (only != null) 'relay': only.toJson(),
+      },
+    ),
+  );
+
+  /// Ends the start or test of a route with its own tunnel. A connected route
+  /// stays up.
   Future<void> cancelStart() async {
     await _request('POST', '/api/connect/cancel');
   }
@@ -335,8 +381,15 @@ class CoreClient {
       // The first VPN connection also installs the driver.
       timeout: chain.isTor
           ? _torTimeout(torScanLimit)
-          // WARP needs up to 100 s to find a transport, Psiphon 130 s for a server.
-          : Duration(seconds: chain.hasHelper ? 150 : 90),
+          // WARP needs up to 100 s to find a transport, Psiphon 130 s for a
+          // server. VPN Gate tries servers for 3 minutes.
+          : Duration(
+              seconds: chain.isVpnGate
+                  ? 300
+                  : chain.hasHelper
+                  ? 150
+                  : 90,
+            ),
       body: {
         'chainId': chain.hop.id,
         if (chain.isTor) ...{
@@ -345,6 +398,9 @@ class CoreClient {
           'torSpeedTimeoutMs': torSpeedTimeoutMs,
         },
         if (chain.warpVariant.isNotEmpty) 'warpVariant': chain.warpVariant,
+        if (chain.relays.isNotEmpty)
+          'relays': [for (final r in chain.relays) r.toJson()],
+        if (chain.relayPicked) 'relayPicked': true,
         'hop': chain.hop.toJson(),
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'mode': mode.wireValue,
@@ -467,6 +523,7 @@ class CoreClient {
     void Function(String stage)? onConnectStage,
     void Function(Map<String, WarpResult> results, Set<String> testing)?
     onWarpTest,
+    void Function(VpnGateTests tests)? onVpnGateTest,
     void Function(ScanProgress progress)? onSavedProgress,
     void Function(ProxyChainItem item, bool alive)? onSavedItemTested,
     void Function(GeoDataStatus status)? onGeoDataStatus,
@@ -593,6 +650,8 @@ class CoreClient {
                             v as String,
                         });
                       }
+                    case 'vpngate_test':
+                      onVpnGateTest?.call(VpnGateTests.parse(payload));
                     case 'direct_speed':
                       if (payload is Map<String, dynamic>) {
                         onDirectSpeed?.call(

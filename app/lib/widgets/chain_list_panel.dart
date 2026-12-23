@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
+import 'country_flag.dart';
 import 'glass.dart';
 import 'tor_circuit_dialog.dart';
 
@@ -59,6 +60,9 @@ class ChainListPanel extends StatefulWidget {
     this.onToggleSaveCdn,
     this.onToggleSaveFragment,
     this.onShareItem,
+    this.retestingItem,
+    this.onRetestItem,
+    this.onRemoveItem,
     required this.onStartScan,
     this.onStartCdnScan,
     this.onStartFragmentScan,
@@ -67,9 +71,13 @@ class ChainListPanel extends StatefulWidget {
     this.onStopTor,
     this.onTestWarp,
     this.onTestPsiphon,
+    this.onTestVpnGate,
     this.onStopRouteTest,
     this.warpTests = const WarpTests(),
     this.psiphonTest = const PsiphonTest(),
+    this.vpnGateTests = const VpnGateTests(),
+    this.vpnGateRelay,
+    this.selectedVpnGateRelay,
     this.warpRoute,
     this.psiphonRoute,
     this.selectedWarpVariant = '',
@@ -78,15 +86,10 @@ class ChainListPanel extends StatefulWidget {
     this.activeTorMethod = '',
     this.loadTorCircuits,
     this.torDestination = 'Poland 4',
-    this.onClearTor,
     this.torError = '',
-    this.onRetestCdn,
-    this.onRetestFragment,
     this.onRetestBridges,
     this.onRetestSaved,
     this.onRetestAll,
-    this.onClearCdn,
-    this.onClearFragment,
     this.onClearBridges,
     this.onClearSaved,
     this.onClearAll,
@@ -144,6 +147,11 @@ class ChainListPanel extends StatefulWidget {
   final ValueChanged<ProxyChainItem>? onToggleSaveCdn;
   final ValueChanged<ProxyChainItem>? onToggleSaveFragment;
   final ValueChanged<ProxyChainItem>? onShareItem;
+
+  /// The one route that is tested again from its own menu.
+  final ProxyChainItem? retestingItem;
+  final ValueChanged<ProxyChainItem>? onRetestItem;
+  final ValueChanged<ProxyChainItem>? onRemoveItem;
   final VoidCallback onStartScan;
   final VoidCallback? onStartCdnScan;
   final VoidCallback? onStartFragmentScan;
@@ -153,11 +161,19 @@ class ChainListPanel extends StatefulWidget {
   final VoidCallback? onTestWarp;
 
   final VoidCallback? onTestPsiphon;
+  final VoidCallback? onTestVpnGate;
 
-  /// Set while a WARP or Psiphon test runs.
+  /// Set while a WARP, Psiphon or VPN Gate test runs.
   final VoidCallback? onStopRouteTest;
   final WarpTests warpTests;
   final PsiphonTest psiphonTest;
+  final VpnGateTests vpnGateTests;
+
+  /// The VPN Gate server in use, while connected through one.
+  final VpnGateRelay? vpnGateRelay;
+
+  /// The VPN Gate server Connect uses. Null uses the fastest.
+  final VpnGateRelay? selectedVpnGateRelay;
 
   /// How the connected WARP runs. Null on any other route.
   final WarpRoute? warpRoute;
@@ -172,15 +188,10 @@ class ChainListPanel extends StatefulWidget {
   final String activeTorMethod;
   final Future<List<TorCircuit>> Function()? loadTorCircuits;
   final String torDestination;
-  final VoidCallback? onClearTor;
   final String torError;
-  final VoidCallback? onRetestCdn;
-  final VoidCallback? onRetestFragment;
   final VoidCallback? onRetestBridges;
   final VoidCallback? onRetestSaved;
   final VoidCallback? onRetestAll;
-  final VoidCallback? onClearCdn;
-  final VoidCallback? onClearFragment;
   final VoidCallback? onClearBridges;
   final VoidCallback? onClearSaved;
   final VoidCallback? onClearAll;
@@ -206,7 +217,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   bool _hasMemoized = false;
   String _memoQuery = '';
-  ChainSortMode? _memoSortMode;
   List<ProxyChainItem> _memoCdns = const [];
   List<ProxyChainItem> _memoSavedCdns = const [];
   List<ProxyChainItem> _memoFrags = const [];
@@ -216,8 +226,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   List<ProxyChainItem> _cdnList = const [];
   List<ProxyChainItem> _fragList = const [];
-  List<ProxyChainItem> _bridgeFastest = const [];
-  List<ProxyChainItem> _bridgeSorted = const [];
+  List<ProxyChainItem> _bridgeList = const [];
   List<ProxyChainItem> _savedList = const [];
   Set<String> _savedCdnIds = const {};
   Set<String> _savedFragIds = const {};
@@ -227,6 +236,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
       widget.torResult != null ||
       widget.warpTests.testedAt > 0 ||
       widget.psiphonTest.testedAt > 0 ||
+      widget.vpnGateTests.testedAt > 0 ||
       widget.directSpeed.testedAt > 0 ||
       widget.allScannedAt > 0 ||
       widget.fragmentScannedAt > 0 ||
@@ -265,6 +275,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     RouteMode.auto => _RouteFilter.all,
     RouteMode.warp => _RouteFilter.warp,
     RouteMode.psiphon => _RouteFilter.psiphon,
+    RouteMode.vpnGate => _RouteFilter.vpnGate,
     RouteMode.tor => Platform.isWindows ? _RouteFilter.tor : _RouteFilter.all,
     RouteMode.fragment => _RouteFilter.fragment,
     RouteMode.cdn => _RouteFilter.cdn,
@@ -278,59 +289,69 @@ class _ChainListPanelState extends State<ChainListPanel> {
     super.dispose();
   }
 
-  String? _scannedLabelFor(_RouteFilter filter) {
-    return switch (filter) {
-      _RouteFilter.warp => formatScannedRelativeLabel(
-        widget.warpTests.testedAt,
-      )?.replaceFirst('Scanned', 'Tested'),
-      _RouteFilter.psiphon => formatScannedRelativeLabel(
-        widget.psiphonTest.testedAt,
-      )?.replaceFirst('Scanned', 'Tested'),
-      _RouteFilter.tor => formatScannedRelativeLabel(widget.torResult?.testedAt ?? 0),
-      _RouteFilter.fragment => formatScannedRelativeLabel(
-        widget.fragmentScannedAt,
-        widget.fragmentItems,
+  /// When the routes of a page were last scanned. Zero when they never were.
+  int _scannedAt(_RouteFilter filter) {
+    final (int at, Iterable<ProxyChainItem> items) = switch (filter) {
+      _RouteFilter.all => (
+        [
+          widget.allScannedAt,
+          for (final f in const [
+            _RouteFilter.warp,
+            _RouteFilter.psiphon,
+            _RouteFilter.vpnGate,
+            _RouteFilter.tor,
+          ])
+            _scannedAt(f),
+        ].reduce(math.max),
+        [...widget.cdnItems, ...widget.fragmentItems, ...widget.chains],
       ),
-      _RouteFilter.cdn => formatScannedRelativeLabel(
-        widget.cdnScannedAt,
-        widget.cdnItems,
-      ),
-      _RouteFilter.bridge => formatScannedRelativeLabel(
-        widget.bridgeScannedAt,
-        widget.chains,
-      ),
-      _RouteFilter.all => formatScannedRelativeLabel(math.max(widget.allScannedAt, widget.torResult?.testedAt ?? 0), [
-        ...widget.cdnItems,
-        ...widget.fragmentItems,
-        ...widget.chains,
-      ]),
+      _RouteFilter.fragment => (widget.fragmentScannedAt, widget.fragmentItems),
+      _RouteFilter.cdn => (widget.cdnScannedAt, widget.cdnItems),
+      _RouteFilter.bridge => (widget.bridgeScannedAt, widget.chains),
+      _RouteFilter.warp => (widget.warpTests.testedAt, const []),
+      _RouteFilter.psiphon => (widget.psiphonTest.testedAt, const []),
+      _RouteFilter.vpnGate => (widget.vpnGateTests.testedAt, const []),
+      _RouteFilter.tor => (widget.torResult?.testedAt ?? 0, const []),
     };
+    return at > 0
+        ? at
+        : items.fold(0, (last, item) => math.max(last, item.testedAt));
   }
+
+  /// Why the last scan of a page could not run. Psiphon is left out: its only
+  /// row already says that it failed.
+  String _scanError(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.warp when !widget.warpTests.running => widget.warpTests.error,
+    _RouteFilter.vpnGate => widget.vpnGateTests.error,
+    _RouteFilter.tor => widget.torError,
+    _ => '',
+  };
+
+  VoidCallback? _scanOf(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.all => widget.onStartFullScan ?? widget.onStartScan,
+    _RouteFilter.fragment => widget.onStartFragmentScan,
+    _RouteFilter.cdn => widget.onStartCdnScan,
+    _RouteFilter.bridge => widget.onStartScan,
+    _RouteFilter.warp => widget.onTestWarp,
+    _RouteFilter.psiphon => widget.onTestPsiphon,
+    _RouteFilter.vpnGate => widget.onTestVpnGate,
+    _RouteFilter.tor => widget.onScanTor,
+  };
 
   bool _matchesQuery(ProxyChainItem c, String q) {
     if (q.isEmpty) return true;
-    return c.label.toLowerCase().contains(q) ||
-        c.hop.address.toLowerCase().contains(q) ||
-        c.hop.protocol.toLowerCase().contains(q) ||
-        c.hop.transportLabel.toLowerCase().contains(q);
+    return '${c.label} ${c.hop.protocol} ${c.server.country} ${c.server.text}'
+        .toLowerCase()
+        .contains(q);
   }
 
-  List<ProxyChainItem> _dedupeAndSort(
-    List<ProxyChainItem> raw,
-    String q, {
-    required bool useSortMode,
-  }) {
+  List<ProxyChainItem> _dedupe(List<ProxyChainItem> raw, String q) {
     final Set<String> seen = {};
     final List<ProxyChainItem> out = [];
     for (final c in raw) {
       if (seen.add(c.hop.id) && _matchesQuery(c, q)) {
         out.add(c);
       }
-    }
-    if (!useSortMode || widget.sortMode == ChainSortMode.fastest) {
-      out.sort(compareBridgesFastest);
-    } else {
-      out.sort((a, b) => a.index.compareTo(b.index));
     }
     return out;
   }
@@ -380,6 +401,10 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final mode = widget.selectedRouteMode;
     if (item.isTor) return mode == RouteMode.tor;
     if (item.isPsiphon) return mode == RouteMode.psiphon;
+    if (item.isVpnGate) {
+      return mode == RouteMode.vpnGate &&
+          item.variant == (widget.selectedVpnGateRelay?.id ?? '');
+    }
     if (item.isWarp) {
       return mode == RouteMode.warp &&
           item.warpVariant == widget.selectedWarpVariant;
@@ -405,6 +430,9 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (item.isWarp) {
       return item.warpVariant.isEmpty ||
           item.warpVariant == widget.warpRoute?.variant;
+    }
+    if (item.isVpnGate) {
+      return item.relays.isEmpty || item.variant == widget.vpnGateRelay?.id;
     }
     if (item.isCdn) return widget.activeIsCdn;
     if (item.isFragment) return widget.activeIsFragment;
@@ -437,7 +465,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
     }
     final bool firstBuild = !_hasMemoized;
     final bool queryChanged = firstBuild || q != _memoQuery;
-    final bool sortChanged = firstBuild || widget.sortMode != _memoSortMode;
     final bool cdnsChanged =
         firstBuild || !listEquals(_memoCdns, widget.cdnItems);
     final bool savedCdnsChanged =
@@ -452,7 +479,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
         firstBuild || !listEquals(_memoSavedBridges, widget.savedChains);
 
     if (!queryChanged &&
-        !sortChanged &&
         !cdnsChanged &&
         !savedCdnsChanged &&
         !fragsChanged &&
@@ -463,16 +489,13 @@ class _ChainListPanelState extends State<ChainListPanel> {
     }
 
     if (queryChanged || cdnsChanged) {
-      _cdnList = _dedupeAndSort(widget.cdnItems, q, useSortMode: false);
+      _cdnList = _dedupe(widget.cdnItems, q);
     }
     if (queryChanged || fragsChanged) {
-      _fragList = _dedupeAndSort(widget.fragmentItems, q, useSortMode: false);
+      _fragList = _dedupe(widget.fragmentItems, q);
     }
     if (queryChanged || bridgesChanged) {
-      _bridgeFastest = _dedupeAndSort(widget.chains, q, useSortMode: false);
-    }
-    if (queryChanged || bridgesChanged || sortChanged) {
-      _bridgeSorted = _dedupeAndSort(widget.chains, q, useSortMode: true);
+      _bridgeList = _dedupe(widget.chains, q);
     }
     if (queryChanged ||
         cdnsChanged ||
@@ -495,7 +518,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
     _hasMemoized = true;
     _memoQuery = q;
-    _memoSortMode = widget.sortMode;
     if (cdnsChanged) _memoCdns = List<ProxyChainItem>.of(widget.cdnItems);
     if (savedCdnsChanged) {
       _memoSavedCdns = List<ProxyChainItem>.of(widget.savedCdnItems);
@@ -518,162 +540,132 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
 
-    final bridges = widget.sortMode == ChainSortMode.fastest
-        ? _bridgeFastest
-        : _bridgeSorted;
     final tor = widget.torResult;
-    final torItems = <ProxyChainItem>[
-      if (tor != null && tor.speedBytesPerSec > 0 && _matchesQuery(tor, q)) tor,
-    ];
-    final warpWorking = widget.warpTests.working;
-    final warpItems = [
-      for (final item in warpWorking)
-        if (_matchesQuery(item, q)) item,
-    ];
-    final psiphonWorking = widget.psiphonTest.working;
-    final psiphonItems = [
-      if (psiphonWorking != null && _matchesQuery(psiphonWorking, q))
-        psiphonWorking,
-    ];
-    final List<ProxyChainItem> scanned = switch (_filter) {
-      _RouteFilter.all => [
-        ..._cdnList,
-        ..._fragList,
-        ..._bridgeFastest,
-        ...warpItems,
-        ...psiphonItems,
-        ...torItems,
-      ]..sort(compareBridgesFastest),
-      _RouteFilter.fragment => _fragList,
-      _RouteFilter.cdn => _cdnList,
-      _RouteFilter.bridge => bridges,
-      _RouteFilter.warp || _RouteFilter.psiphon => const [],
-      _RouteFilter.tor => torItems,
+    // The routes that start a tunnel of their own.
+    final managed = {
+      _RouteFilter.warp: widget.warpTests.working,
+      _RouteFilter.psiphon: [?widget.psiphonTest.working],
+      _RouteFilter.vpnGate: widget.vpnGateTests.working,
+      _RouteFilter.tor: [if (tor != null && tor.speedBytesPerSec > 0) tor],
     };
-    bool inFilter(ProxyChainItem c) => switch (_filter) {
-      _RouteFilter.all => true,
-      _RouteFilter.warp || _RouteFilter.psiphon || _RouteFilter.tor => false,
-      _RouteFilter.fragment => c.isFragment,
-      _RouteFilter.cdn => c.isCdn,
-      _RouteFilter.bridge => !c.isCdn && !c.isFragment,
+    final found = {
+      _RouteFilter.fragment: _fragList,
+      _RouteFilter.cdn: _cdnList,
+      _RouteFilter.bridge: _bridgeList,
     };
-    bool isSaved(ProxyChainItem c) =>
-        _isSavedItem(c, _savedCdnIds, _savedFragIds, _savedBridgeIds);
-
-    final pinned = _savedList.where(inFilter).toList();
-    final rest = scanned.where((c) => !isSaved(c)).toList();
-    final int workingCount =
-        _cdnList.length +
-        _fragList.length +
-        _bridgeFastest.length +
-        warpItems.length +
-        psiphonItems.length +
-        torItems.length;
-    final bool anyRunning = 
+    final working = {
+      for (final MapEntry(:key, :value) in found.entries)
+        key: [
+          for (final item in value)
+            if (!item.failed) item,
+        ],
+      for (final MapEntry(:key, :value) in managed.entries)
+        key: [
+          for (final item in value)
+            if (_matchesQuery(item, q)) item,
+        ],
+    };
+    final int workingCount = working.values.fold(0, (n, l) => n + l.length);
+    final counts = {
+      _RouteFilter.all: workingCount,
+      for (final MapEntry(:key, :value) in working.entries) key: value.length,
+    };
+    final Set<_RouteFilter> scanned = {
+      for (final f in _RouteFilter.values)
+        if (_scannedAt(f) > 0 || _scanError(f).isNotEmpty) f,
+    };
+    final bool anyRunning =
         _anyRunning ||
         widget.onStopTor != null ||
         widget.onStopRouteTest != null;
 
-    final showingTor = _filter == _RouteFilter.tor;
-    final showingWarp = _filter == _RouteFilter.warp;
-    final showingPsiphon = _filter == _RouteFilter.psiphon;
+    final bool hasFound = found.values.any((l) => l.isNotEmpty);
+
+    final bool showingAll = _filter == _RouteFilter.all;
+    bool isSaved(ProxyChainItem c) =>
+        _isSavedItem(c, _savedCdnIds, _savedFragIds, _savedBridgeIds);
+    final saved = [
+      for (final item in _savedList)
+        if (showingAll || _filter == _filterOf(item)) item,
+    ];
+    final routes = [
+      for (final item in showingAll
+          ? working.values.expand((l) => l)
+          : working[_filter]!)
+        if (!isSaved(item)) item,
+    ];
+    final bool byOrderFound = widget.sortMode == ChainSortMode.orderFound;
+    mergeSort<ProxyChainItem>(
+      routes,
+      compare: !byOrderFound
+          ? compareBridgesFastest
+          : _filter == _RouteFilter.fragment ||
+                _filter == _RouteFilter.cdn ||
+                _filter == _RouteFilter.bridge
+          ? (a, b) => a.index.compareTo(b.index)
+          : (a, b) => a.testedAt.compareTo(b.testedAt),
+    );
+
+    // The scans do not always find the route in use.
+    final inUse = _managedInUse;
+    final bool inUseMissing =
+        inUse != null &&
+        (showingAll || _filter == _activeFilter) &&
+        !managed[_activeFilter]!.any(_isActiveItem) &&
+        _matchesQuery(inUse, q);
+
     final List<Widget> entries = [];
-    void addSection(
-      RouteSectionLabel label,
-      List<ProxyChainItem> items, {
-      String torDetail = '',
-    }) {
+    void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
       if (items.isEmpty) return;
       entries.add(label);
       for (final item in items) {
-        entries.add(
-          _RouteRow(
-            key: ValueKey('route_row_${item.hop.id}'),
-            item: item,
-            active: _isActiveItem(item),
-            selected: _isSelectedItem(item),
-            saved: isSaved(item),
-            detail: item.isTor ? torDetail : '',
-            onTap: () => _selectAnyItem(item),
-            onCircuit: item.isTor && item.speedBytesPerSec > 0
-                ? () => showDialog<void>(
-                    context: context,
-                    builder: (_) => TorCircuitDialog(
-                      snapshot: item.torCircuits,
-                      destination: widget.torDestination,
-                      load: _isActiveItem(item) ? widget.loadTorCircuits : null,
-                    ),
-                  )
-                : null,
-            onTogglePin: () => _toggleSaveAnyItem(item),
-            onShare: !item.isTor && !item.hasHelper && widget.onShareItem != null
-                ? () => widget.onShareItem!(item)
-                : null,
-          ),
-        );
+        entries.add(_row(item, saved: isSaved(item)));
       }
     }
 
-    addSection(const RouteSectionLabel('Pinned'), pinned);
-    final bool byOrderFound =
-        _filter == _RouteFilter.bridge &&
-        widget.sortMode == ChainSortMode.orderFound;
+    addSection(const RouteSectionLabel('Current route'), [
+      if (inUseMissing) inUse,
+    ]);
+    addSection(const RouteSectionLabel('Saved'), saved);
     addSection(
       RouteSectionLabel(
         byOrderFound ? 'In order found' : 'Fastest',
-        toggleKey: const ValueKey('bridge_sort_toggle'),
-        onTap: _filter == _RouteFilter.bridge
-            ? () => widget.onSortChanged(
-                byOrderFound ? ChainSortMode.fastest : ChainSortMode.orderFound,
-              )
-            : null,
+        toggleKey: const ValueKey('route_sort_toggle'),
+        onTap: () => widget.onSortChanged(
+          byOrderFound ? ChainSortMode.fastest : ChainSortMode.orderFound,
+        ),
         trailingListenable: _relativeTimeTick,
-        trailingBuilder: () => _scannedLabelFor(_filter),
+        trailingBuilder: () => formatScannedRelativeLabel(_scannedAt(_filter)),
       ),
-      rest,
+      routes,
     );
-    // WARP or Psiphon in use has a row even when it was never tested. An empty
-    // All list keeps its scan button instead of these rows alone.
+    // An empty All page keeps its scan button instead of these rows alone.
     final bool hasRoutes = entries.isNotEmpty;
-    bool rowMissing(ProxyChainItem item, Iterable<ProxyChainItem> working) =>
-        _matchesQuery(item, q) &&
-        (_isActiveItem(item)
-            ? !working.any(_isActiveItem)
-            : working.isEmpty && (hasRoutes || _isSelectedItem(item)));
-    final Set<_RouteFilter> tested = {
-      if (widget.warpTests.testedAt > 0) _RouteFilter.warp,
-      if (widget.psiphonTest.testedAt > 0) _RouteFilter.psiphon,
-      if (widget.torError.isNotEmpty) _RouteFilter.tor,
-    };
-    if (_filter == _RouteFilter.all) {
-      final bool torWorks = tor != null && tor.speedBytesPerSec > 0;
-      final missing = [
-        if (rowMissing(ProxyChainItem.warp, warpWorking))
-          (_RouteFilter.warp, ProxyChainItem.warp),
-        if (rowMissing(ProxyChainItem.psiphon, [?psiphonWorking]))
-          (_RouteFilter.psiphon, ProxyChainItem.psiphon),
-        if (Platform.isWindows &&
-            widget.activeTorMethod.isEmpty &&
-            rowMissing(ProxyChainItem.tor, [if (torWorks) tor]))
-          (_RouteFilter.tor, ProxyChainItem.tor),
-      ];
-      List<ProxyChainItem> missingRows({required bool failed}) => [
-        for (final (filter, item) in missing)
-          if ((tested.contains(filter) && !_isActiveItem(item)) == failed) item,
-      ];
-      addSection(
-        const RouteSectionLabel('Not working'),
-        missingRows(failed: true),
-        torDetail: widget.torError,
-      );
-      addSection(
-        const RouteSectionLabel('Not tested yet'),
-        missingRows(failed: false),
-      );
-    }
-    if (showingWarp) entries.addAll(_warpEntries(q));
-    if (showingPsiphon && _matchesQuery(ProxyChainItem.psiphon, q)) {
-      entries.addAll(_psiphonEntries());
+    final idle = [
+      for (final (item, failed) in _idleRoutes(managed, scanned))
+        if (!_isActiveItem(item) &&
+            (!showingAll || hasRoutes || _isSelectedItem(item)) &&
+            _matchesQuery(item, q))
+          (item, failed),
+    ];
+    addSection(const RouteSectionLabel('Not working'), [
+      for (final MapEntry(:key, :value) in found.entries)
+        if (showingAll || _filter == key)
+          for (final item in value)
+            if (item.failed && !isSaved(item)) item,
+      if (showingAll || _filter == _RouteFilter.vpnGate)
+        for (final item in widget.vpnGateTests.failed)
+          if (!_isActiveItem(item) && _matchesQuery(item, q)) item,
+      for (final (item, failed) in idle)
+        if (failed) item,
+    ]);
+    addSection(const RouteSectionLabel('Not scanned yet'), [
+      for (final (item, failed) in idle)
+        if (!failed) item,
+    ]);
+    final String error = _scanError(_filter);
+    if (entries.isNotEmpty && error.isNotEmpty) {
+      entries.add(_ScanNote(error));
     }
 
     final ButtonStyle buttonStyle = glassButtonStyle(context);
@@ -702,16 +694,9 @@ class _ChainListPanelState extends State<ChainListPanel> {
                       child: _EmptyRoutes(
                         filter: _filter,
                         running: anyRunning,
-                        error: showingTor ? widget.torError : '',
-                        onScan: switch (_filter) {
-                          _RouteFilter.all =>
-                            widget.onStartFullScan ?? widget.onStartScan,
-                          _RouteFilter.fragment => widget.onStartFragmentScan,
-                          _RouteFilter.cdn => widget.onStartCdnScan,
-                          _RouteFilter.bridge => widget.onStartScan,
-                          _RouteFilter.warp || _RouteFilter.psiphon => null,
-                          _RouteFilter.tor => widget.onScanTor,
-                        },
+                        scanned: scanned.contains(_filter),
+                        error: error,
+                        onScan: _scanOf(_filter),
                       ),
                     )
                   : ListView.builder(
@@ -800,65 +785,20 @@ class _ChainListPanelState extends State<ChainListPanel> {
                               ),
                             const SizedBox(width: 4),
                             _MoreMenu(
-                              onScanTor: widget.onScanTor,
-                              onTestWarp: widget.onTestWarp,
-                              onTestPsiphon: widget.onTestPsiphon,
+                              scanOf: _scanOf,
                               running: anyRunning,
-                              hasItems: scanned.isNotEmpty || pinned.isNotEmpty,
+                              hasItems: hasFound || _savedList.isNotEmpty,
                               hasClearItems:
-                                  (_filter == _RouteFilter.all ||
-                                      _filter == _RouteFilter.bridge ||
-                                      showingWarp ||
-                                      showingPsiphon)
-                                  ? (workingCount > 0 ||
-                                        widget.warpTests.testedAt > 0 ||
-                                        widget.psiphonTest.testedAt > 0 ||
-                                        _savedList.isNotEmpty ||
-                                        widget.directSpeed.speedBytesPerSec > 0)
-                                  : (scanned.isNotEmpty || pinned.isNotEmpty),
-                              hasPinned: _savedList.isNotEmpty,
-                              retestLabel: switch (_filter) {
-                                _RouteFilter.all => 'Re-test all',
-                                _RouteFilter.fragment => 'Re-test Fragment',
-                                _RouteFilter.cdn => 'Re-test CDN',
-                                _RouteFilter.bridge ||
-                                _RouteFilter.warp ||
-                                _RouteFilter.psiphon ||
-                                _RouteFilter.tor => null,
-                              },
-                              clearLabel: switch (_filter) {
-                                _RouteFilter.all => 'Clear all',
-                                _RouteFilter.fragment => 'Clear Fragment',
-                                _RouteFilter.cdn => 'Clear CDN',
-                                _RouteFilter.bridge => 'Clear all',
-                                _RouteFilter.warp ||
-                                _RouteFilter.psiphon => 'Clear all',
-                                _RouteFilter.tor => 'Clear Tor',
-                              },
-                              onScanCdn: widget.onStartCdnScan,
-                              onScanFragment: widget.onStartFragmentScan,
-                              onScanBridges: widget.onStartScan,
-                              onRetest: switch (_filter) {
-                                _RouteFilter.all => widget.onRetestAll,
-                                _RouteFilter.fragment =>
-                                  widget.onRetestFragment,
-                                _RouteFilter.cdn => widget.onRetestCdn,
-                                _RouteFilter.bridge ||
-                                _RouteFilter.warp ||
-                                _RouteFilter.psiphon ||
-                                _RouteFilter.tor => null,
-                              },
-                              onRetestPinned: widget.onRetestSaved,
+                                  scanned.isNotEmpty ||
+                                  hasFound ||
+                                  workingCount > 0 ||
+                                  _savedList.isNotEmpty ||
+                                  widget.directSpeed.speedBytesPerSec > 0,
+                              hasSaved: _savedList.isNotEmpty,
+                              onRetest: widget.onRetestAll,
+                              onRetestSaved: widget.onRetestSaved,
                               onTestDirectSpeed: widget.onTestDirectSpeed,
-                              onClear: switch (_filter) {
-                                _RouteFilter.all => widget.onClearAll,
-                                _RouteFilter.fragment => widget.onClearFragment,
-                                _RouteFilter.cdn => widget.onClearCdn,
-                                _RouteFilter.bridge => widget.onClearAll,
-                                _RouteFilter.warp ||
-                                _RouteFilter.psiphon => widget.onClearAll,
-                                _RouteFilter.tor => widget.onClearTor,
-                              },
+                              onClear: widget.onClearAll,
                             ),
                           ],
                         ),
@@ -873,21 +813,19 @@ class _ChainListPanelState extends State<ChainListPanel> {
                         child: _MethodGrid(
                           value: _filter,
                           active: _activeFilter,
-                          testing: {
+                          scanning: {
+                            if (widget.fragmentProgress.running)
+                              _RouteFilter.fragment,
+                            if (widget.cdnProgress.running) _RouteFilter.cdn,
+                            if (widget.progress.running) _RouteFilter.bridge,
                             if (widget.warpTests.running) _RouteFilter.warp,
                             if (widget.psiphonTest.running) _RouteFilter.psiphon,
+                            if (widget.vpnGateTests.running)
+                              _RouteFilter.vpnGate,
                             if (widget.onStopTor != null) _RouteFilter.tor,
                           },
-                          tested: tested,
-                          counts: {
-                            _RouteFilter.all: workingCount,
-                            _RouteFilter.fragment: _fragList.length,
-                            _RouteFilter.cdn: _cdnList.length,
-                            _RouteFilter.bridge: _bridgeFastest.length,
-                            _RouteFilter.warp: warpItems.length,
-                            _RouteFilter.psiphon: psiphonItems.length,
-                            _RouteFilter.tor: torItems.length,
-                          },
+                          scanned: scanned,
+                          counts: counts,
                           onChanged: (f) => setState(() => _filter = f),
                         ),
                       ),
@@ -910,127 +848,170 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (widget.activeChainId == ProxyChainItem.psiphon.hop.id) {
       return _RouteFilter.psiphon;
     }
+    if (widget.activeChainId == ProxyChainItem.vpnGate.hop.id) {
+      return _RouteFilter.vpnGate;
+    }
     if (widget.activeTorMethod.isNotEmpty) return _RouteFilter.tor;
     if (widget.activeIsCdn) return _RouteFilter.cdn;
     if (widget.activeIsFragment) return _RouteFilter.fragment;
     return _RouteFilter.bridge;
   }
 
-  /// A row for every way to run WARP, with the gateway it reached. Working
-  /// ones come first, fastest on top.
-  List<Widget> _warpEntries(String q) {
-    final tests = widget.warpTests;
-    final rows = <({ProxyChainItem item, String detail, bool testing})>[];
-    for (final MapEntry(key: variant, value: name) in warpVariantNames.entries) {
-      final result = tests.results[variant];
-      final bool active = widget.warpRoute?.variant == variant;
-      final String endpoint = active && widget.warpRoute!.endpoint.isNotEmpty
-          ? widget.warpRoute!.endpoint
-          : result?.endpoint ?? '';
-      final bool untested =
-          result == null || (result.skipped && widget.warpRoute == null);
-      final String detail = active
-          ? endpoint
-          : untested
-          ? 'Not tested'
-          : result.skipped
-          ? result.error
-          : endpoint;
-      final item = ProxyChainItem.warpRoute(
-        variant,
-        label: name,
-        speedBytesPerSec: result?.speedBytesPerSec ?? 0,
-        testedAt: result?.testedAt ?? 0,
-      );
-      if (q.isEmpty ||
-          '$name $detail warp'.toLowerCase().contains(q)) {
-        rows.add((
-          item: item,
-          detail: detail,
-          testing: tests.testing.contains(variant),
-        ));
-      }
-    }
-    // Rows stay put while results come in.
-    if (!tests.running) {
-      mergeSort(
-        rows,
-        compare: (a, b) =>
-            b.item.speedBytesPerSec.compareTo(a.item.speedBytesPerSec),
-      );
-    }
-    final p = ChoriTheme.paletteOf(context);
-    return [
-      if (rows.isNotEmpty)
-        RouteSectionLabel(
-          'Ways to connect',
-          trailingListenable: _relativeTimeTick,
-          trailingBuilder: () => _scannedLabelFor(_RouteFilter.warp),
-        ),
-      for (final row in rows)
-        _RouteRow(
-          key: ValueKey('route_row_warp_${row.item.warpVariant}'),
-          item: row.item,
-          detail: row.testing ? 'Looking for a gateway' : row.detail,
-          testing: row.testing,
-          active: _isActiveItem(row.item),
-          selected: _isSelectedItem(row.item),
-          saved: false,
-          onTap: () => _selectAnyItem(row.item),
-          onTogglePin: () {},
-        ),
-      if (tests.error.isNotEmpty && !tests.running)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
-          child: Semantics(
-            liveRegion: true,
-            child: Text(
-              tests.error,
-              key: const ValueKey('warp_test_error'),
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(fontSize: 13, color: p.mutedInk),
+  static _RouteFilter _filterOf(ProxyChainItem item) => item.isFragment
+      ? _RouteFilter.fragment
+      : item.isCdn
+      ? _RouteFilter.cdn
+      : _RouteFilter.bridge;
+
+  /// The route in use, when it is one with a tunnel of its own.
+  ProxyChainItem? get _managedInUse => switch (_activeFilter) {
+    _RouteFilter.warp => ProxyChainItem.warpRoute(
+      widget.warpRoute?.variant ?? '',
+    ),
+    _RouteFilter.psiphon => ProxyChainItem.psiphon,
+    _RouteFilter.vpnGate => ProxyChainItem.vpnGateRoute([
+      ?widget.vpnGateRelay,
+    ]),
+    _RouteFilter.tor => ProxyChainItem.torResult({
+      'method': widget.activeTorMethod,
+      'speedBytesPerSec': 0,
+      'testedAt': 0,
+    }),
+    _ => null,
+  };
+
+  /// The known routes that have no working result, and whether they failed.
+  /// VPN Gate and Tor have none on their own pages: a scan has to find them.
+  List<(ProxyChainItem, bool)> _idleRoutes(
+    Map<_RouteFilter, List<ProxyChainItem>> managed,
+    Set<_RouteFilter> scanned,
+  ) {
+    if (_filter == _RouteFilter.warp) {
+      final results = widget.warpTests.results;
+      return [
+        for (final variant in warpVariantNames.keys)
+          if ((results[variant]?.speedBytesPerSec ?? 0) == 0)
+            (
+              ProxyChainItem.warpRoute(variant),
+              !(results[variant]?.skipped ?? true),
             ),
-          ),
-        ),
+      ];
+    }
+    return [
+      for (final (filter, item) in const [
+        (_RouteFilter.warp, ProxyChainItem.warp),
+        (_RouteFilter.psiphon, ProxyChainItem.psiphon),
+        (_RouteFilter.vpnGate, ProxyChainItem.vpnGate),
+        (_RouteFilter.tor, ProxyChainItem.tor),
+      ])
+        if (managed[filter]!.isEmpty &&
+            (filter != _RouteFilter.tor || Platform.isWindows) &&
+            (_filter == _RouteFilter.all ||
+                _filter == filter && filter == _RouteFilter.psiphon))
+          (item, scanned.contains(filter)),
     ];
   }
 
-  /// Psiphon picks its server itself, so it is one row.
-  List<Widget> _psiphonEntries() {
-    final test = widget.psiphonTest;
-    final item = test.working ?? ProxyChainItem.psiphon;
-    final bool active = _isActiveItem(item);
-    final server = active ? widget.psiphonRoute : null;
+  bool _isScanning(ProxyChainItem item) {
+    if (widget.retestingItem case final one?) {
+      return item.hop.id == one.hop.id && item.variant == one.variant;
+    }
+    return item.isWarp
+        ? widget.warpTests.testing.contains(item.warpVariant)
+        : item.isPsiphon && widget.psiphonTest.running;
+  }
+
+  /// The live server of the route in use, or the one its scan reached.
+  RouteServer _serverOf(ProxyChainItem item) {
+    if (_isActiveItem(item)) {
+      if (item.isWarp) return widget.warpRoute?.server ?? item.server;
+      if (item.isPsiphon) return widget.psiphonRoute?.server ?? item.server;
+    }
+    return item.server;
+  }
+
+  /// What can be done with a route besides connecting to it. Psiphon and Tor
+  /// have one route each, which their scan covers. WARP always lists all three.
+  List<GlassMenuItem<VoidCallback>> _actionsOf(
+    ProxyChainItem item, {
+    required bool saved,
+  }) {
+    final bool managed = item.isTor || item.hasHelper;
+    final bool tested = item.isWarp
+        ? !(widget.warpTests.results[item.warpVariant]?.skipped ?? true)
+        : item.relays.isNotEmpty;
+    if (managed && !tested) return const [];
+    // The core cannot test these while it connects.
+    final bool connecting = item.hasHelper && widget.onTestWarp == null;
+    final bool busy =
+        _anyRunning ||
+        widget.onStopTor != null ||
+        widget.onStopRouteTest != null;
     return [
-      RouteSectionLabel(
-        'Psiphon network',
-        trailingListenable: _relativeTimeTick,
-        trailingBuilder: () => _scannedLabelFor(_RouteFilter.psiphon),
-      ),
-      _RouteRow(
-        key: ValueKey('route_row_${item.hop.id}'),
-        item: item,
-        detail: switch (test) {
-          PsiphonTest(stage: final String stage) =>
-            stage.isEmpty ? 'Starting Psiphon' : stage,
-          _ when server != null && server.ip.isNotEmpty =>
-            server.transport.startsWith('FRONTED')
-                ? '${server.ip} through a CDN'
-                : server.ip,
-          PsiphonTest(error: final e) when e.isNotEmpty => '',
-          PsiphonTest(speedBytesPerSec: 0) => 'Not tested',
-          PsiphonTest(protocol: final p) when p.startsWith('FRONTED') =>
-            'Reached through a CDN',
-          _ => 'Reached directly',
-        },
-        testing: test.running,
-        active: active,
-        selected: _isSelectedItem(item),
-        saved: false,
-        onTap: () => _selectAnyItem(item),
-        onTogglePin: () {},
-      ),
+      if (widget.onRetestItem case final retest?)
+        GlassMenuOption(
+          value: () => retest(item),
+          icon: Icons.refresh_rounded,
+          label: 'Re-test',
+          enabled: !busy && !connecting,
+        ),
+      if (!managed) ...[
+        GlassMenuOption(
+          value: () => _toggleSaveAnyItem(item),
+          icon: saved
+              ? Icons.bookmark_remove_outlined
+              : Icons.bookmark_add_outlined,
+          label: saved ? 'Unsave' : 'Save',
+          danger: saved,
+        ),
+        if (widget.onShareItem case final share?)
+          GlassMenuOption(
+            value: () => share(item),
+            icon: Icons.qr_code_2_rounded,
+            label: 'Share',
+          ),
+      ],
+      if (widget.onRemoveItem case final remove? when !item.isWarp) ...[
+        const GlassMenuGap(),
+        GlassMenuOption(
+          value: () => remove(item),
+          icon: Icons.delete_outline_rounded,
+          label: 'Remove',
+          enabled: !busy,
+          danger: true,
+        ),
+      ],
     ];
+  }
+
+  Widget _row(ProxyChainItem item, {required bool saved}) {
+    final bool active = _isActiveItem(item);
+    return _RouteRow(
+      key: ValueKey(
+        [
+          'route_row',
+          item.hop.id,
+          if (item.variant.isNotEmpty) item.variant,
+        ].join('_'),
+      ),
+      item: item,
+      server: _serverOf(item),
+      scanning: _isScanning(item),
+      active: active,
+      selected: _isSelectedItem(item),
+      actions: _actionsOf(item, saved: saved),
+      onTap: () => _selectAnyItem(item),
+      onCircuit: item.isTor && (active || item.speedBytesPerSec > 0)
+          ? () => showDialog<void>(
+              context: context,
+              builder: (_) => TorCircuitDialog(
+                snapshot: item.torCircuits,
+                destination: widget.torDestination,
+                load: active ? widget.loadTorCircuits : null,
+              ),
+            )
+          : null,
+    );
   }
 
   bool get _anyRunning =>
@@ -1051,7 +1032,27 @@ class _ChainListPanelState extends State<ChainListPanel> {
   }
 }
 
-enum _RouteFilter { all, fragment, cdn, bridge, warp, psiphon, tor }
+enum _RouteFilter {
+  all('All', Icons.refresh_rounded),
+  fragment('Fragment', Icons.call_split_rounded),
+  cdn('CDN', Icons.cloud_outlined),
+  bridge('Bridge', Icons.link_rounded),
+  warp('WARP', Icons.private_connectivity_rounded),
+  psiphon('Psiphon', Icons.alt_route_rounded),
+  vpnGate('VPN Gate', Icons.vpn_lock_rounded),
+  tor('Tor', Icons.hub_outlined);
+
+  const _RouteFilter(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+
+  String get scanLabel => switch (this) {
+    all => 'Scan all',
+    bridge => 'Scan Bridges',
+    _ => 'Scan $label',
+  };
+}
 
 String _groupDigits(int n) {
   final s = n.abs().toString();
@@ -1068,18 +1069,16 @@ class _MethodGrid extends StatelessWidget {
   const _MethodGrid({
     required this.value,
     required this.active,
-    required this.testing,
-    required this.tested,
+    required this.scanning,
+    required this.scanned,
     required this.counts,
     required this.onChanged,
   });
 
   final _RouteFilter value;
   final _RouteFilter? active;
-  final Set<_RouteFilter> testing;
-
-  /// WARP and Psiphon, once a test has finished, and Tor when its scan failed.
-  final Set<_RouteFilter> tested;
+  final Set<_RouteFilter> scanning;
+  final Set<_RouteFilter> scanned;
   final Map<_RouteFilter, int> counts;
   final ValueChanged<_RouteFilter> onChanged;
 
@@ -1088,26 +1087,13 @@ class _MethodGrid extends StatelessWidget {
   /// Fingers need more room than a mouse.
   static final double _tileHeight = Platform.isAndroid ? 44 : 32;
 
-  static String _label(_RouteFilter f) => switch (f) {
-    _RouteFilter.all => 'All',
-    _RouteFilter.fragment => 'Fragment',
-    _RouteFilter.cdn => 'CDN',
-    _RouteFilter.bridge => 'Bridge',
-    _RouteFilter.warp => 'WARP',
-    _RouteFilter.psiphon => 'Psiphon',
-    _RouteFilter.tor => 'Tor',
-  };
-
   /// Read out by screen readers. The tile itself stays on one line.
   String _status(_RouteFilter f) {
     if (f == active) return 'In use';
-    if (testing.contains(f)) return 'Testing';
+    if (scanning.contains(f)) return 'Scanning';
     final int count = counts[f] ?? 0;
     if (count > 0) return count == 1 ? '1 route' : '$count routes';
-    if (tested.contains(f)) return 'Not working';
-    return f == _RouteFilter.warp || f == _RouteFilter.psiphon
-        ? 'Not tested'
-        : 'Not scanned';
+    return scanned.contains(f) ? 'Not working' : 'Not scanned';
   }
 
   @override
@@ -1163,7 +1149,7 @@ class _MethodGrid extends StatelessWidget {
       key: ValueKey('route_filter_${f.name}'),
       button: true,
       selected: selected,
-      label: '${_label(f)}, ${_status(f)}',
+      label: '${f.label}, ${_status(f)}',
       excludeSemantics: true,
       child: Material(
         type: MaterialType.transparency,
@@ -1206,7 +1192,7 @@ class _MethodGrid extends StatelessWidget {
                         const SizedBox(width: 4),
                       ],
                       Text(
-                        _label(f),
+                        f.label,
                         style: small?.copyWith(
                           fontSize: 12,
                           color: p.ink,
@@ -1238,20 +1224,33 @@ class _ScanStatusLine extends StatelessWidget {
     final String what;
     final ScanProgress fallback;
     final ValueListenable<ScanProgress>? listenable;
-    if (w.onStopTor != null) {
-      what = w.torProgress?.label ?? 'Preparing Tor scan';
+    if (w.retestingItem case final one?) {
+      what = 'Re-testing ${one.label}';
+      fallback = const ScanProgress();
+      listenable = null;
+    } else if (w.onStopTor != null) {
+      what = w.torProgress?.label ?? 'Scanning Tor';
       fallback = const ScanProgress();
       listenable = null;
     } else if (w.psiphonTest.stage case final String stage) {
-      what = stage.isEmpty ? 'Starting Psiphon' : stage;
+      what = stage.isEmpty ? 'Scanning Psiphon' : stage;
       fallback = const ScanProgress();
+      listenable = null;
+    } else if (w.vpnGateTests.running) {
+      final tests = w.vpnGateTests;
+      what = tests.stage.isEmpty ? 'Scanning VPN Gate' : tests.stage;
+      fallback = ScanProgress(
+        running: true,
+        totalUnique: tests.total,
+        pingChecked: tests.checked,
+      );
       listenable = null;
     } else if (w.onStopRouteTest != null) {
       final names = [
         for (final MapEntry(:key, :value) in warpVariantNames.entries)
           if (w.warpTests.testing.contains(key)) value,
       ];
-      what = names.isEmpty ? 'Starting WARP' : 'Testing ${names.join(', ')}';
+      what = names.isEmpty ? 'Scanning WARP' : 'Scanning ${names.join(', ')}';
       fallback = const ScanProgress();
       listenable = null;
     } else if (w.directSpeed.running) {
@@ -1267,7 +1266,7 @@ class _ScanStatusLine extends StatelessWidget {
       fallback = w.fragmentProgress;
       listenable = w.fragmentProgressListenable;
     } else if (w.savedProgress.running) {
-      what = 'Re-testing pinned';
+      what = 'Re-testing saved';
       fallback = w.savedProgress;
       listenable = w.savedProgressListenable;
     } else if (w.progress.running) {
@@ -1339,44 +1338,72 @@ class _ScanStatusLine extends StatelessWidget {
   }
 }
 
+/// A route on any page: its name, then the server it goes through, and its speed.
 class _RouteRow extends StatelessWidget {
   const _RouteRow({
     super.key,
     required this.item,
+    required this.server,
+    required this.scanning,
     required this.active,
     required this.selected,
-    required this.saved,
+    required this.actions,
     required this.onTap,
-    required this.onTogglePin,
-    this.onShare,
     this.onCircuit,
-    this.detail = '',
-    this.testing = false,
   });
 
-  /// A second line under the name.
-  final String detail;
-  final bool testing;
-
   final ProxyChainItem item;
+  final RouteServer server;
+  final bool scanning;
   final bool active;
   final bool selected;
-  final bool saved;
+
+  /// The menu of the row, which has none without them.
+  final List<GlassMenuItem<VoidCallback>> actions;
   final VoidCallback onTap;
-  final VoidCallback onTogglePin;
-  final VoidCallback? onShare;
   final VoidCallback? onCircuit;
+
+  Widget? _action(BuildContext context) {
+    final color = ChoriTheme.paletteOf(context).subtleInk;
+    if (onCircuit != null) {
+      return IconButton(
+        key: const ValueKey('tor_circuit_button'),
+        tooltip: 'Show Tor circuit',
+        onPressed: onCircuit,
+        padding: EdgeInsets.zero,
+        iconSize: 18,
+        color: color,
+        icon: const Icon(Icons.account_tree_outlined),
+      );
+    }
+    if (actions.isEmpty) return null;
+    return _DotsMenu(
+      key: ValueKey(
+        [
+          'route_menu',
+          item.hop.id,
+          if (item.variant.isNotEmpty) item.variant,
+        ].join('_'),
+      ),
+      tooltip: 'Options for ${item.label}',
+      color: color,
+      minWidth: 160,
+      items: actions,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
     final mono = choriMono(textTheme.bodySmall).copyWith(fontSize: 13);
-    final String speed = testing
-        ? 'Testing'
+    final String speed = scanning
+        ? 'Scanning'
         : item.speedBytesPerSec > 0
         ? formatBandwidth(item.speedBytesPerSec)
         : '—';
+    final String detail = server.text;
+
     return Semantics(
       selected: selected,
       child: Material(
@@ -1387,8 +1414,8 @@ class _RouteRow extends StatelessWidget {
           mouseCursor: SystemMouseCursors.click,
           onTap: onTap,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 52),
-            padding: const EdgeInsets.only(left: 12, right: 2),
+            constraints: const BoxConstraints(minHeight: 56),
+            padding: const EdgeInsets.fromLTRB(12, 5, 4, 5),
             decoration: BoxDecoration(
               border: selected
                   ? null
@@ -1406,86 +1433,56 @@ class _RouteRow extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      vertical: detail.isEmpty ? 0 : 8,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text.rich(
-                          TextSpan(
-                            text: item.label,
-                            children: [
-                              if (active)
-                                TextSpan(
-                                  text: '  In use',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: p.success,
-                                    fontWeight: FontWeight.w400,
-                                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(text: item.label),
+                            if (active)
+                              TextSpan(
+                                text: '  In use',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: p.success,
+                                  fontWeight: FontWeight.w400,
                                 ),
-                            ],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.bodyMedium?.copyWith(
-                            color: p.ink,
-                            fontWeight: FontWeight.w500,
+                              ),
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: p.ink,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (detail.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        FlagText(
+                          detail,
+                          country: server.country,
+                          style: textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            color: p.mutedInk,
                           ),
                         ),
-                        if (detail.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            detail,
-                            style: textTheme.bodySmall?.copyWith(
-                              fontSize: 12,
-                              color: p.mutedInk,
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(speed, style: mono.copyWith(color: p.ink)),
-                const SizedBox(width: 4),
-                if (onShare != null)
-                  IconButton(
-                    key: ValueKey('share_${item.hop.id}'),
-                    tooltip: 'Share QR',
-                    onPressed: onShare,
-                    iconSize: 18,
-                    color: p.subtleInk,
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.qr_code_2_rounded),
-                  ),
-                if (onCircuit != null)
-                  IconButton(
-                    key: const ValueKey('tor_circuit_button'),
-                    tooltip: 'Show Tor circuit',
-                    onPressed: onCircuit,
-                    iconSize: 18,
-                    visualDensity: VisualDensity.compact,
-                    color: p.subtleInk,
-                    icon: const Icon(Icons.account_tree_outlined),
-                  )
-                else if (!item.isTor && !item.hasHelper)
-                  IconButton(
-                  key: ValueKey('pin_${item.hop.id}'),
-                  tooltip: saved ? 'Unpin' : 'Pin',
-                  onPressed: onTogglePin,
-                  iconSize: 18,
-                  visualDensity: VisualDensity.compact,
-                  color: saved ? p.ink : p.subtleInk,
-                  icon: Icon(
-                    saved
-                        ? Icons.bookmark_rounded
-                        : Icons.bookmark_border_rounded,
+                // One right edge for the speeds, whatever a row can do.
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 72),
+                  child: Text(
+                    speed,
+                    textAlign: TextAlign.right,
+                    style: mono.copyWith(color: p.ink),
                   ),
                 ),
+                SizedBox(width: 40, height: 44, child: _action(context)),
               ],
             ),
           ),
@@ -1495,47 +1492,64 @@ class _RouteRow extends StatelessWidget {
   }
 }
 
+/// Why the last scan stopped, under the routes that are already there.
+class _ScanNote extends StatelessWidget {
+  const _ScanNote(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
+    child: Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        key: const ValueKey('route_scan_note'),
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          fontSize: 13,
+          color: ChoriTheme.paletteOf(context).mutedInk,
+        ),
+      ),
+    ),
+  );
+}
+
+/// A page without any routes: why, and the button that scans for them.
 class _EmptyRoutes extends StatelessWidget {
-  final String error;
   const _EmptyRoutes({
-    this.error = '',
     required this.filter,
     required this.running,
+    required this.scanned,
+    required this.error,
     required this.onScan,
   });
 
   final _RouteFilter filter;
   final bool running;
+  final bool scanned;
+  final String error;
   final VoidCallback? onScan;
 
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
-    final String what = switch (filter) {
-      _RouteFilter.all => 'routes',
-      _RouteFilter.warp => 'WARP route',
-      _RouteFilter.psiphon => 'Psiphon route',
-      _RouteFilter.tor => 'Tor routes',
-      _RouteFilter.fragment => 'Fragment routes',
-      _RouteFilter.cdn => 'CDN routes',
-      _RouteFilter.bridge => 'bridges',
-    };
-    final String scanLabel = switch (filter) {
-      _RouteFilter.all ||
-      _RouteFilter.warp ||
-      _RouteFilter.psiphon => 'Scan',
-      _RouteFilter.tor => 'Scan Tor',
-      _RouteFilter.fragment => 'Scan Fragment',
-      _RouteFilter.cdn => 'Scan CDN',
-      _RouteFilter.bridge => 'Scan Bridges',
-    };
+    final String what = filter == _RouteFilter.all
+        ? 'routes'
+        : '${filter.label} routes';
     return Center(
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              running ? 'Looking for $what' : error.isNotEmpty ? error : 'No $what yet',
+              running
+                  ? 'Looking for $what'
+                  : error.isNotEmpty
+                  ? error
+                  : scanned
+                  ? 'No $what worked on this network'
+                  : 'No $what yet',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(color: p.ink),
@@ -1545,7 +1559,7 @@ class _EmptyRoutes extends StatelessWidget {
               OutlinedButton(
                 key: ValueKey('empty_scan_${filter.name}'),
                 onPressed: onScan,
-                child: Text(scanLabel),
+                child: Text(filter.scanLabel),
               ),
             ],
           ],
@@ -1555,40 +1569,27 @@ class _EmptyRoutes extends StatelessWidget {
   }
 }
 
+/// The same actions on every page.
 class _MoreMenu extends StatelessWidget {
-  final VoidCallback? onScanTor;
-  final VoidCallback? onTestWarp;
-  final VoidCallback? onTestPsiphon;
   const _MoreMenu({
-    this.onScanTor,
-    this.onTestWarp,
-    this.onTestPsiphon,
+    required this.scanOf,
     required this.running,
     required this.hasItems,
     required this.hasClearItems,
-    required this.hasPinned,
-    required this.retestLabel,
-    required this.clearLabel,
-    this.onScanCdn,
-    this.onScanFragment,
-    this.onScanBridges,
+    required this.hasSaved,
     this.onRetest,
-    this.onRetestPinned,
+    this.onRetestSaved,
     this.onTestDirectSpeed,
     this.onClear,
   });
 
+  final VoidCallback? Function(_RouteFilter) scanOf;
   final bool running;
   final bool hasItems;
   final bool hasClearItems;
-  final bool hasPinned;
-  final String? retestLabel;
-  final String clearLabel;
-  final VoidCallback? onScanCdn;
-  final VoidCallback? onScanFragment;
-  final VoidCallback? onScanBridges;
+  final bool hasSaved;
   final VoidCallback? onRetest;
-  final VoidCallback? onRetestPinned;
+  final VoidCallback? onRetestSaved;
   final VoidCallback? onTestDirectSpeed;
   final VoidCallback? onClear;
 
@@ -1604,17 +1605,78 @@ class _MoreMenu extends StatelessWidget {
         value: cb ?? _noop,
         icon: icon,
         label: label,
-        enabled: enabled && cb != null,
+        enabled: !running && enabled && cb != null,
       );
     }
 
-    return PopupMenuButton<VoidCallback>(
+    return _DotsMenu(
       key: const ValueKey('routes_more_menu'),
       tooltip: 'More',
-      icon: Icon(Icons.more_horiz_rounded, color: glassSecondaryInk(context)),
+      color: glassSecondaryInk(context),
+      minWidth: 220,
+      items: [
+        for (final f in _RouteFilter.values)
+          if (f != _RouteFilter.all &&
+              (f != _RouteFilter.tor || Platform.isWindows))
+            item(f.icon, f.scanLabel, scanOf(f)),
+        const GlassMenuGap<VoidCallback>(),
+        if (onRetest != null)
+          item(
+            Icons.refresh_rounded,
+            'Re-test all',
+            onRetest,
+            enabled: hasItems,
+          ),
+        if (hasSaved && onRetestSaved != null)
+          item(
+            Icons.bookmark_border_rounded,
+            'Re-test saved',
+            onRetestSaved,
+          ),
+        item(
+          Icons.speed_rounded,
+          'Test internet speed',
+          onTestDirectSpeed,
+        ),
+        const GlassMenuGap<VoidCallback>(),
+        item(
+          Icons.delete_outline_rounded,
+          'Clear all',
+          onClear,
+          enabled: hasClearItems,
+        ),
+      ],
+    );
+  }
+
+  static void _noop() {}
+}
+
+/// A button with three dots that opens a menu of actions.
+class _DotsMenu extends StatelessWidget {
+  const _DotsMenu({
+    super.key,
+    required this.tooltip,
+    required this.color,
+    required this.minWidth,
+    required this.items,
+  });
+
+  final String tooltip;
+  final Color color;
+  final double minWidth;
+  final List<GlassMenuItem<VoidCallback>> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final double width = MediaQuery.sizeOf(context).width;
+    return PopupMenuButton<VoidCallback>(
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      icon: Icon(Icons.more_horiz_rounded, color: color),
       constraints: BoxConstraints(
-        minWidth: math.min(220.0, MediaQuery.sizeOf(context).width - 32),
-        maxWidth: math.min(280.0, MediaQuery.sizeOf(context).width - 24),
+        minWidth: math.min(minWidth, width - 32),
+        maxWidth: math.min(280.0, width - 24),
       ),
       color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
@@ -1622,75 +1684,8 @@ class _MoreMenu extends StatelessWidget {
       elevation: 0,
       menuPadding: EdgeInsets.zero,
       shape: kGlassMenuShape,
-      onSelected: (cb) => cb(),
-      itemBuilder: (context) => [
-        GlassMenu<VoidCallback>(
-          items: [
-            item(
-              Icons.cloud_outlined,
-              'Scan CDN',
-              onScanCdn,
-              enabled: !running,
-            ),
-            item(
-              Icons.call_split_rounded,
-              'Scan Fragment',
-              onScanFragment,
-              enabled: !running,
-            ),
-            item(
-              Icons.link_rounded,
-              'Scan Bridges',
-              onScanBridges,
-              enabled: !running,
-            ),
-            if (Platform.isWindows && onScanTor != null)
-              item(Icons.hub_outlined, 'Scan Tor', onScanTor, enabled: !running),
-            item(
-              Icons.private_connectivity_rounded,
-              'Scan WARP',
-              onTestWarp,
-              enabled: !running,
-            ),
-            item(
-              Icons.alt_route_rounded,
-              'Scan Psiphon',
-              onTestPsiphon,
-              enabled: !running,
-            ),
-            const GlassMenuGap<VoidCallback>(),
-            if (retestLabel != null && onRetest != null)
-              item(
-                Icons.refresh_rounded,
-                retestLabel!,
-                onRetest,
-                enabled: !running && hasItems,
-              ),
-            if (hasPinned && onRetestPinned != null)
-              item(
-                Icons.bookmark_border_rounded,
-                'Re-test pinned',
-                onRetestPinned,
-                enabled: !running,
-              ),
-            item(
-              Icons.speed_rounded,
-              'Test internet speed',
-              onTestDirectSpeed,
-              enabled: !running,
-            ),
-            const GlassMenuGap<VoidCallback>(),
-            item(
-              Icons.delete_outline_rounded,
-              clearLabel,
-              onClear,
-              enabled: !running && hasClearItems,
-            ),
-          ],
-        ),
-      ],
+      onSelected: (action) => action(),
+      itemBuilder: (_) => [GlassMenu<VoidCallback>(items: items)],
     );
   }
-
-  static void _noop() {}
 }

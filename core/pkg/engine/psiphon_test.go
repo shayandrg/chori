@@ -284,7 +284,7 @@ func TestPsiphonLive(t *testing.T) {
 		return psiphonclient.Start(ctx, psiphonclient.Options{
 			Exe: exe, Dir: t.TempDir(), RelayOnly: relayOnly,
 			Dial: func(ctx context.Context, addr string) (net.Conn, error) {
-				return xraywrap.DialDirect(ctx, addr, eng.tunMgr.PhysicalInterfaceIndex(), 0, 10*time.Second)
+				return xraywrap.DialDirect(ctx, "tcp", addr, eng.tunMgr.PhysicalInterfaceIndex(), 0, 10*time.Second)
 			},
 			OnLog: func(s string) { t.Log(s) },
 		})

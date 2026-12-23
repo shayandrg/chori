@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -67,6 +68,8 @@ type Options struct {
 	Variant string
 	// Timeout limits connecting, on top of any registration.
 	Timeout time.Duration
+	// Gateway is the only address to connect to, as ip:port. It needs Variant.
+	Gateway string
 	// FindGateways returns HTTP/2 gateways that answer now, best first.
 	FindGateways func(ctx context.Context) []string
 	// WireGuardGateway returns an address to try for WireGuard.
@@ -129,6 +132,12 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	}
 	if opts.FindGateways == nil {
 		opts.FindGateways = func(ctx context.Context) []string { return findGateways(ctx, opts.Mark) }
+	}
+	if opts.Gateway != "" {
+		if _, err := netip.ParseAddrPort(opts.Gateway); err != nil || opts.Variant == "" {
+			return nil, fmt.Errorf("cannot use WARP gateway %q", opts.Gateway)
+		}
+		opts.WireGuardGateway = func() string { return opts.Gateway }
 	}
 	if opts.WireGuardGateway == nil {
 		opts.WireGuardGateway = randomWireGuardGateway
@@ -268,8 +277,12 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 	}
 	// Gateways come and go within seconds on a filtered network, so look for
 	// new ones instead of waiting on these.
+	limit := http2Attempt
+	if r.opts.Gateway != "" {
+		limit = http2AttemptOne
+	}
 	for {
-		attempt, cancel := context.WithTimeout(ctx, http2Attempt)
+		attempt, cancel := context.WithTimeout(ctx, limit)
 		client, err := connect(attempt, t, r.opts)
 		cancel()
 		if err == nil || ctx.Err() != nil || attempt.Err() == nil {
@@ -347,7 +360,8 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 	var way *relay
 	args := append(slices.Clone(t.args), "-4",
 		"--bind", fmt.Sprintf("127.0.0.1:%d", port), "--config", configPath(opts.Dir))
-	if t.id == WireGuard {
+	switch {
+	case t.id == WireGuard:
 		if way, err = newRelay(opts); err != nil {
 			return nil, err
 		}
@@ -358,7 +372,10 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 		}()
 		// The relay hides the handshake, so Aether has nothing to add.
 		args = append(args, "--wg-peer", way.addr(), "--noize", "off", "--no-profile-retry")
-	} else {
+	case opts.Gateway != "":
+		// Aether scans other gateways as well with --h2-peer.
+		args = append(args, "--peer", opts.Gateway, "--turbo", "--no-quick-reconnect")
+	default:
 		prepareGateways(ctx, t, opts)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -388,7 +405,9 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 	for {
 		if c.Check(ctx, 5*time.Second) == nil {
 			opts.OnLog("WARP connected over " + t.label)
-			rememberGateway(opts.Dir, t)
+			if opts.Gateway == "" {
+				rememberGateway(opts.Dir, t)
+			}
 			go c.supervise(p)
 			return c, nil
 		}

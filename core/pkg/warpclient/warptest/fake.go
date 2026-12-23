@@ -166,7 +166,11 @@ func run(works, args []string) {
 	}
 	_ = os.WriteFile(memory, []byte("peer = \""+Gateway+"\"\ncarrier = \""+name+
 		"\"\nrecent = [\n    \""+Gateway+"\",\n    \"192.0.2.66:500\",\n]\nsni = \"\"\n"), 0o600)
-	fmt.Println("[2026-01-01T00:00:00.000Z INFO  aether::modes] [+] using cloudflare edge " + Gateway)
+	edge := Gateway
+	if peer := value(args, "--peer"); peer != "" {
+		edge = peer
+	}
+	fmt.Println("[2026-01-01T00:00:00.000Z INFO  aether::modes] [+] using cloudflare edge " + edge)
 	if slices.Contains(works, "crash") {
 		time.AfterFunc(time.Second, func() { os.Exit(3) })
 	}
