@@ -32,6 +32,10 @@ func TestGuardStopsDirectTraffic(t *testing.T) {
 	}
 	run("ip", "link", "set", "lo", "up")
 	run("ip", "link", "add", "wan0", "type", "dummy")
+	// The kernel's own router requests would count as leaked packets.
+	if err := os.WriteFile("/proc/sys/net/ipv6/conf/wan0/router_solicitations", []byte("0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	run("ip", "addr", "add", "192.168.1.2/24", "dev", "wan0")
 	run("ip", "addr", "add", "2001:db8::2/64", "dev", "wan0", "nodad")
 	run("ip", "link", "set", "wan0", "up")
