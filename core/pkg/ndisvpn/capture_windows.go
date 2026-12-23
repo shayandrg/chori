@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,6 +54,8 @@ type Session struct {
 	adapterEvent windows.Handle
 	stopEvent    windows.Handle
 
+	interfaceWatch windows.Handle
+
 	pinner runtime.Pinner
 
 	readBufs    []ndisapi.IntermediateBuffer
@@ -67,11 +69,19 @@ type Session struct {
 
 	adaptersMu sync.RWMutex
 	adapters   []attachedAdapter
+	usable     []uint64              // interfaces that capture covers
+	sources    map[netip.Addr]uint32 // their addresses and types
+	trusted    bool
+
+	proof *captureProof
 
 	flowsMu sync.RWMutex
 	flows   map[FlowKey]flowMeta
 	ipFlows map[netip.Addr]flowMeta
 
+	// allow tells the kill switch which interfaces capture covers.
+	allow    func(luids []uint64) error
+	blocked  atomic.Bool
 	closed   atomic.Bool
 	fatalErr atomic.Value // string
 	wg       sync.WaitGroup
@@ -95,7 +105,8 @@ func CheckAvailable() error {
 }
 
 // Start attaches NDISAPI packet capture/routing to the running Xray instance.
-func Start(inst *core.Instance) (*Session, error) {
+// allow gets the interfaces that apps may use, after every adapter change.
+func Start(inst *core.Instance, allow func(luids []uint64) error) (*Session, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("xray instance is nil")
 	}
@@ -139,6 +150,8 @@ func Start(inst *core.Instance) (*Session, error) {
 
 	s := &Session{
 		api:          api,
+		allow:        allow,
+		proof:        newCaptureProof(&thefts, time.Now()),
 		pidTracker:   newSelfPIDTracker(),
 		fragTracker:  NewFragmentTracker(),
 		packetEvent:  pktEv,
@@ -177,11 +190,19 @@ func Start(inst *core.Instance) (*Session, error) {
 		return nil, err
 	}
 	_ = s.api.SetAdapterListChangeEvent(s.adapterEvent)
+	// A dial-up link or a new default route changes no NDIS adapter.
+	s.pinner.Pin(&s.adapterEvent)
+	s.interfaceWatch = watchInterfaces(&s.adapterEvent)
 
-	s.wg.Add(2)
+	s.wg.Add(3)
 	go s.readLoop()
 	go s.adapterMonitorLoop()
+	go s.watchCapture()
 
+	if err := s.awaitProof(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -197,6 +218,11 @@ func (s *Session) Health() error {
 	}
 	if !s.api.IsDriverLoaded() {
 		return fmt.Errorf("Windows Packet Filter driver unloaded")
+	}
+	s.adaptersMu.RLock()
+	defer s.adaptersMu.RUnlock()
+	if !s.trusted {
+		return errCaptureTaken
 	}
 	return nil
 }
@@ -217,7 +243,20 @@ func (s *Session) SwapCore(inst *core.Instance) error {
 	}
 	pm, _ := inst.GetFeature(policy.ManagerType()).(policy.Manager)
 	s.bridge.SwapCore(inst, disp, pm)
-	return nil
+	s.blocked.Store(false)
+	if err := s.refreshAdapters(); err != nil {
+		return err
+	}
+	return s.awaitProof()
+}
+
+// Block drops captured traffic until SwapCore brings the next tunnel. No later
+// adapter change gives apps an interface in the meantime.
+func (s *Session) Block() {
+	s.ResetActiveConnections()
+	s.adaptersMu.Lock()
+	defer s.adaptersMu.Unlock()
+	s.blocked.Store(true)
 }
 
 // ResetActiveConnections aborts live TCP endpoints and sends ICMP Port Unreachable
@@ -270,6 +309,11 @@ func (s *Session) cleanupHandles() {
 		_ = windows.CloseHandle(s.stopEvent)
 		s.stopEvent = 0
 	}
+	// This waits for a callback that is using adapterEvent.
+	if s.interfaceWatch != 0 {
+		_ = windows.CancelMibChangeNotify2(s.interfaceWatch)
+		s.interfaceWatch = 0
+	}
 	if s.adapterEvent != 0 {
 		_ = windows.CloseHandle(s.adapterEvent)
 		s.adapterEvent = 0
@@ -281,96 +325,106 @@ func (s *Session) cleanupHandles() {
 	s.pinner.Unpin()
 }
 
+// refreshAdapters captures every adapter that can reach the internet, up or
+// not, and then lets apps use the ones it covers.
 func (s *Session) refreshAdapters() error {
 	list, err := s.api.GetTcpipBoundAdaptersInfo()
 	if err != nil {
 		return fmt.Errorf("enumerate NDIS adapters: %w", err)
 	}
-
-	upByMAC := collectUpInterfacesByMAC()
-	var selected []attachedAdapter
-	var fallback []attachedAdapter
-
-	count := int(list.AdapterCount)
-	if count > ndisapi.ADAPTER_LIST_SIZE {
-		count = ndisapi.ADAPTER_LIST_SIZE
+	interfaces, err := systemInterfaces()
+	if err != nil {
+		return fmt.Errorf("list network interfaces: %w", err)
 	}
 
-	for i := 0; i < count; i++ {
+	components := adapterComponents()
+	count := min(int(list.AdapterCount), ndisapi.ADAPTER_LIST_SIZE)
+	bound := make([]boundAdapter, 0, count)
+	for i := range count {
 		rawName := list.AdapterNameList[i][:]
 		if idx := bytes.IndexByte(rawName, 0); idx >= 0 {
 			rawName = rawName[:idx]
 		}
-		internalName := string(rawName)
-		if internalName == "" || s.api.IsNdiswanBh(internalName) {
+		name := string(rawName)
+		wan := wanMiniport(name, components)
+		if name == "" || wan == "ndiswanbh" { // that one is for network monitors
 			continue
 		}
-		friendly := s.api.ConvertWindows2000AdapterName(internalName)
-		if shouldSkipVirtualAdapter(friendly) {
-			continue
-		}
-
-		info := attachedAdapter{
-			handle:       list.AdapterHandle[i],
-			internalName: internalName,
-			friendlyName: friendly,
-			mac:          list.CurrentAddress[i],
-			mtu:          list.MTU[i],
-		}
-		fallback = append(fallback, info)
-		if info.mac != ([6]byte{}) && upByMAC[info.mac] {
-			selected = append(selected, info)
-		}
+		bound = append(bound, boundAdapter{
+			attachedAdapter: attachedAdapter{
+				handle:       list.AdapterHandle[i],
+				internalName: name,
+				friendlyName: s.api.ConvertWindows2000AdapterName(name),
+				mac:          list.CurrentAddress[i],
+				mtu:          list.MTU[i],
+			},
+			dialUp: wan != "",
+		})
 	}
-
-	if len(selected) == 0 {
-		selected = fallback
-	}
-	if len(selected) == 0 {
+	plan := planCapture(bound, interfaces)
+	if len(plan.capture) == 0 {
 		return fmt.Errorf("no usable network adapters found for NDIS VPN")
 	}
 
 	s.adaptersMu.Lock()
-	oldMap := make(map[ndisapi.Handle]struct{}, len(s.adapters))
-	for _, old := range s.adapters {
-		oldMap[old.handle] = struct{}{}
-	}
-	newMap := make(map[ndisapi.Handle]struct{}, len(selected))
-	for _, cur := range selected {
-		newMap[cur.handle] = struct{}{}
-	}
-	for _, old := range s.adapters {
-		if _, keep := newMap[old.handle]; !keep {
-			_ = s.api.SetAdapterMode(&ndisapi.AdapterMode{AdapterHandle: old.handle, Flags: 0})
-			_ = s.api.SetPacketEvent(old.handle, 0)
-			_ = s.api.FlushAdapterPacketQueue(old.handle)
-		}
+	defer s.adaptersMu.Unlock()
+	if s.closed.Load() {
+		return fmt.Errorf("NDIS session is closed")
 	}
 	var attached []attachedAdapter
-	for _, cur := range selected {
-		if _, already := oldMap[cur.handle]; already {
-			attached = append(attached, cur)
+	covered := make(map[ndisapi.Handle]bool, len(plan.capture))
+	for _, a := range plan.capture {
+		// Again for known ones too: a restarted adapter forgets its mode.
+		if !s.attach(a) {
 			continue
 		}
-		if err := s.api.SetPacketEvent(cur.handle, s.packetEvent); err != nil {
-			continue
-		}
-		if err := s.api.SetAdapterMode(&ndisapi.AdapterMode{
-			AdapterHandle: cur.handle,
-			Flags:         ndisapi.MSTCP_FLAG_SENT_TUNNEL | ndisapi.MSTCP_FLAG_RECV_TUNNEL,
-		}); err != nil {
-			_ = s.api.SetPacketEvent(cur.handle, 0)
-			continue
-		}
-		attached = append(attached, cur)
+		attached = append(attached, a)
+		covered[a.handle] = true
 	}
-	s.adapters = attached
-	s.adaptersMu.Unlock()
-
 	if len(attached) == 0 {
 		return fmt.Errorf("failed to attach NDIS filter to any network adapter")
 	}
+	s.usable, s.sources = plan.usable(covered), map[netip.Addr]uint32{}
+	for _, i := range interfaces {
+		if i.up && slices.Contains(s.usable, i.luid) {
+			for _, addr := range i.addrs {
+				s.sources[addr] = i.kind
+			}
+		}
+	}
+	if err := s.grantLocked(); err != nil {
+		return err
+	}
+	for _, a := range s.adapters {
+		if !covered[a.handle] {
+			s.detach(a)
+		}
+	}
+	s.adapters = attached
 	return nil
+}
+
+func (s *Session) attach(a attachedAdapter) bool {
+	if err := s.api.SetPacketEvent(a.handle, s.packetEvent); err != nil {
+		return false
+	}
+	if err := s.api.SetAdapterMode(&ndisapi.AdapterMode{
+		AdapterHandle: a.handle,
+		Flags:         tunnelMode,
+	}); err != nil {
+		_ = s.api.SetPacketEvent(a.handle, 0)
+		return false
+	}
+	return true
+}
+
+func (s *Session) detach(a attachedAdapter) {
+	if mode, err := s.adapterMode(a.handle); err == nil && mode != 0 && mode != tunnelMode {
+		return // another program captures it now
+	}
+	_ = s.api.SetAdapterMode(&ndisapi.AdapterMode{AdapterHandle: a.handle, Flags: 0})
+	_ = s.api.SetPacketEvent(a.handle, 0)
+	_ = s.api.FlushAdapterPacketQueue(a.handle)
 }
 
 func (s *Session) detachAllAdapters() {
@@ -380,9 +434,7 @@ func (s *Session) detachAllAdapters() {
 	s.adaptersMu.Unlock()
 
 	for _, a := range adapters {
-		_ = s.api.SetAdapterMode(&ndisapi.AdapterMode{AdapterHandle: a.handle, Flags: 0})
-		_ = s.api.SetPacketEvent(a.handle, 0)
-		_ = s.api.FlushAdapterPacketQueue(a.handle)
+		s.detach(a)
 	}
 }
 
@@ -409,6 +461,7 @@ func (s *Session) readLoop() {
 
 	for !s.closed.Load() {
 		_ = windows.ResetEvent(s.packetEvent)
+		began := time.Now()
 
 		s.adaptersMu.RLock()
 		adapters := append([]attachedAdapter(nil), s.adapters...)
@@ -429,6 +482,8 @@ func (s *Session) readLoop() {
 				s.processBatch(adp.handle, s.readReq.PacketsSuccess)
 			}
 		}
+
+		s.proof.emptied(began)
 
 		if now := time.Now(); now.Sub(lastSweep) > 30*time.Second {
 			s.sweepFlows(now)
@@ -473,9 +528,7 @@ func (s *Session) processBatch(handle ndisapi.Handle, count uint32) {
 
 		if (ib.DeviceFlags & ndisapi.PACKET_FLAG_ON_SEND) != 0 {
 			parsed, ok := ParseEthernetFrame(frame)
-			if !ok {
-				s.passAdapReq.EthernetPackets[passAdapN].Buffer = ib
-				passAdapN++
+			if !ok || s.proof.read(probePayload(parsed, frame)) {
 				continue
 			}
 
@@ -490,6 +543,9 @@ func (s *Session) processBatch(handle ndisapi.Handle, count uint32) {
 					vlanHeader: parsed.VLANHeader,
 					etherType:  parsed.EtherType,
 					lastSeen:   nowUnix,
+				}
+				if s.blocked.Load() {
+					continue
 				}
 				s.recordFlow(parsed, meta)
 				if parsed.L3Len > 0 && parsed.L3Offset+parsed.L3Len <= len(frame) {
@@ -762,29 +818,6 @@ func ensureNdisrdServiceRunning() error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("timed out waiting for ndisrd service")
-}
-
-func collectUpInterfacesByMAC() map[[6]byte]bool {
-	out := make(map[[6]byte]bool)
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return out
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		if len(iface.HardwareAddr) != 6 {
-			continue
-		}
-		if shouldSkipVirtualAdapter(iface.Name) {
-			continue
-		}
-		var mac [6]byte
-		copy(mac[:], iface.HardwareAddr)
-		out[mac] = true
-	}
-	return out
 }
 
 func shouldSkipVirtualAdapter(name string) bool {

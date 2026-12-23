@@ -2177,13 +2177,18 @@ void main() {
           isElevated: true,
           killSwitchActive: true,
           killSwitchLocked: true,
-          error: 'Tunnel reconnect failed — app proxy traffic blocked to prevent direct leaks',
+          error: 'VPN tunnel interrupted (interface unavailable (poll flags 0x8)) — all traffic blocked to prevent direct leaks',
         );
       });
       await tester.pump();
 
+      expect(
+        find.textContaining('Reason: interface unavailable (poll flags 0x8)'),
+        findsOneWidget,
+      );
+      expect(blockedReason('Tunnel reconnect failed'), isEmpty);
       expect(find.text('Traffic blocked'), findsOneWidget);
-      expect(find.text('Proxy traffic blocked'), findsOneWidget);
+      expect(find.text('All traffic blocked'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('kill_switch_locked_banner')),
         findsOneWidget,
@@ -4480,6 +4485,48 @@ void main() {
           'chori - Local Proxy\n↓ 1.00 MB/s  ↑ 4.0 KB/s',
         );
 
+        // A dropped VPN that comes back by itself leaves no error behind.
+        for (final (status, shown, hidden) in [
+          (
+            {
+              'connected': false,
+              'killSwitchLocked': true,
+              'mode': 'tun',
+              'error':
+                  'VPN tunnel interrupted (gone) — app proxy traffic blocked to prevent direct leaks',
+            },
+            'Traffic blocked',
+            '1.00 MB/s',
+          ),
+          ({'connected': false}, 'Not connected', 'Traffic blocked'),
+          (
+            {'connected': false, 'killSwitchLocked': true, 'mode': 'tun'},
+            'Traffic blocked',
+            'Not connected',
+          ),
+          (
+            {'connected': true, 'mode': 'local_proxy', 'activeChainId': 'c1', 'activeLabel': 'Bridge 1', 'platform': 'windows', 'uplinkBytesPerSec': 4096, 'downlinkBytesPerSec': 1048576},
+            '1.00 MB/s',
+            'Traffic blocked',
+          ),
+        ]) {
+          await tester.runAsync(() async {
+            sseResp!.write(
+              'data: ${jsonEncode({'type': 'status', 'payload': status})}\n\n',
+            );
+          });
+          for (int i = 0; i < 30; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump(const Duration(milliseconds: 20));
+            if (find.text(shown).evaluate().isNotEmpty) break;
+          }
+          expect(find.text(shown), findsOneWidget);
+          expect(find.text(hidden), findsNothing);
+          expect(find.textContaining('direct leaks'), findsNothing);
+        }
+
         // Hide window -> bandwidth updates pause until restored.
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -4598,11 +4645,13 @@ void main() {
             theme: ChoriTheme.build(Brightness.dark),
             home: Scaffold(
               body: ConnectionDeck(
-                status: const EngineStatus(
+                status: EngineStatus(
                   connected: false,
                   killSwitchLocked: true,
                   platform: 'windows',
                   isElevated: false,
+                  error:
+                      'Tunnel reconnect failed (${'long cause ' * 30}) — app proxy traffic blocked',
                 ),
                 progress: const ScanProgress(),
                 selectedChain: null,

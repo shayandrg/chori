@@ -60,6 +60,7 @@ class SettingsPage extends StatelessWidget {
     this.modeEnabled = true,
     this.showTunnelMode,
     this.onOpenRouting,
+    this.vpnBlock,
     this.onChangeCode,
     this.accountName,
   });
@@ -76,6 +77,9 @@ class SettingsPage extends StatelessWidget {
   final bool modeEnabled;
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
+
+  /// Android's own block for apps without the VPN, see [VpnBlockSetting].
+  final Widget? vpnBlock;
 
   @override
   Widget build(BuildContext context) {
@@ -104,6 +108,7 @@ class SettingsPage extends StatelessWidget {
       modeEnabled: modeEnabled,
       showTunnelMode: showTunnelMode,
       onOpenRouting: onOpenRouting,
+      vpnBlock: vpnBlock,
       onChangeCode: onChangeCode,
       accountName: accountName,
       onSubmit: onSave,
@@ -222,6 +227,7 @@ class _SettingsForm extends StatefulWidget {
     this.modeEnabled = true,
     this.showTunnelMode,
     this.onOpenRouting,
+    this.vpnBlock,
     this.onResetDefaults,
     this.onChangeCode,
     this.accountName,
@@ -255,6 +261,7 @@ class _SettingsForm extends StatefulWidget {
   final bool modeEnabled;
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
+  final Widget? vpnBlock;
   final void Function(SourceSettingsResult result, {bool immediate}) onSubmit;
   final VoidCallback? onResetDefaults;
   final VoidCallback? onClose;
@@ -759,8 +766,14 @@ class _SettingsFormState extends State<_SettingsForm> {
               value: _allowLan,
               onChanged: _setAllowLan,
             ),
+            const _KillSwitchRow(),
           ],
         ),
+        if (widget.vpnBlock != null &&
+            widget.currentMode.transport == TunnelMode.tun) ...[
+          const SizedBox(height: 20),
+          widget.vpnBlock!,
+        ],
         if (widget.routing != null) ...[
           const SizedBox(height: 20),
           _Group(
@@ -1117,6 +1130,106 @@ IconData _tunnelModeIcon(TunnelMode m) => switch (m) {
   TunnelMode.tun => Icons.vpn_lock_rounded,
 };
 
+/// Only Android can block apps while chori itself is not running, for example
+/// after it was force-stopped. An app cannot turn that on, so this leads there.
+class VpnBlockSetting extends StatefulWidget {
+  const VpnBlockSetting({
+    super.key,
+    required this.vpnRunning,
+    required this.isOn,
+    required this.onOpenVpnSettings,
+  });
+
+  final bool vpnRunning;
+
+  /// Null while the VPN is off, because Android only tells a running one.
+  final Future<bool?> Function() isOn;
+  final VoidCallback onOpenVpnSettings;
+
+  @override
+  State<VpnBlockSetting> createState() => _VpnBlockSettingState();
+}
+
+class _VpnBlockSettingState extends State<VpnBlockSetting> {
+  late final AppLifecycleListener _lifecycle;
+  bool? _on;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
+    _refresh();
+  }
+
+  @override
+  void didUpdateWidget(VpnBlockSetting old) {
+    super.didUpdateWidget(old);
+    if (old.vpnRunning != widget.vpnRunning) _refresh();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final on = await widget.isOn();
+    if (mounted) setState(() => _on = on);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Group(
+          title: 'When chori is not running',
+          children: [
+            _PlainRow(
+              key: const ValueKey('vpn_block_row'),
+              label: 'Block apps without the VPN',
+              onTap: widget.onOpenVpnSettings,
+              trailing: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_on != null)
+                      Text(
+                        _on! ? 'On' : 'Off',
+                        style: small?.copyWith(
+                          color: _on! ? p.subtleInk : p.danger,
+                        ),
+                      ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: p.subtleInk,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_on != true)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+            child: Text(
+              'In Android\'s VPN settings, tap the gear next to chori. Turn on '
+              'Always-on VPN, then Block connections without VPN.',
+              style: small?.copyWith(color: p.mutedInk),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// A titled card whose rows are split by hairlines.
 class _Group extends StatelessWidget {
   const _Group({required this.title, required this.children});
@@ -1170,16 +1283,21 @@ class _PlainRow extends StatelessWidget {
     super.key,
     required this.label,
     required this.trailing,
+    this.note,
     this.onTap,
   });
 
   final String label;
+
+  /// A short explanation under the label.
+  final String? note;
   final Widget trailing;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
+    final textTheme = Theme.of(context).textTheme;
     return InkWell(
       mouseCursor: onTap != null
           ? SystemMouseCursors.click
@@ -1187,16 +1305,29 @@ class _PlainRow extends StatelessWidget {
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 52),
-        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        padding: note == null
+            ? const EdgeInsets.fromLTRB(16, 8, 8, 8)
+            : const EdgeInsets.fromLTRB(16, 12, 8, 12),
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: p.ink),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodyMedium?.copyWith(color: p.ink),
+                  ),
+                  if (note != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      note!,
+                      style: textTheme.bodySmall?.copyWith(color: p.mutedInk),
+                    ),
+                  ],
+                ],
               ),
             ),
             const SizedBox(width: 8),
@@ -1227,6 +1358,36 @@ class _SwitchRow extends StatelessWidget {
       label: label,
       onTap: () => onChanged(!value),
       trailing: Switch(key: switchKey, value: value, onChanged: onChanged),
+    );
+  }
+}
+
+/// The kill switch is part of VPN mode, so this only shows that it is on.
+class _KillSwitchRow extends StatelessWidget {
+  const _KillSwitchRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final track = WidgetStatePropertyAll(p.accent.withValues(alpha: 0.5));
+    return MergeSemantics(
+      child: _PlainRow(
+        key: const ValueKey('kill_switch_row'),
+        label: 'Kill switch',
+        note:
+            'Stops apps from going online if the VPN drops. It only works in '
+            'VPN mode and can\'t be turned off.',
+        trailing: Switch(
+          value: true,
+          onChanged: null,
+          mouseCursor: SystemMouseCursors.forbidden,
+          trackColor: track,
+          trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+          thumbIcon: WidgetStatePropertyAll(
+            Icon(Icons.lock_rounded, color: p.accent),
+          ),
+        ),
+      ),
     );
   }
 }

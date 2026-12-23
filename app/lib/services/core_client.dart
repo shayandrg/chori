@@ -9,6 +9,9 @@ class CoreApiException implements Exception {
   const CoreApiException(this.message);
   final String message;
 
+  /// The core kept the running Android VPN because the change needs a new one.
+  bool get needsNewVpn => message.contains('needs a new VPN interface');
+
   @override
   String toString() => message;
 }
@@ -23,7 +26,7 @@ class CoreClient {
   CoreClient(this.endpoint)
     : _http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
 
-  final DaemonEndpoint endpoint;
+  DaemonEndpoint endpoint;
   final HttpClient _http;
   HttpClient? _sseHttp;
   StreamSubscription<String>? _sseSub;
@@ -31,6 +34,15 @@ class CoreClient {
   bool _disposed = false;
   bool _listening = false;
   int _sseRetryAttempt = 0;
+  Future<void> Function()? _openEvents;
+
+  /// Points this client, and its event stream, at a restarted core.
+  void moveTo(DaemonEndpoint next) {
+    endpoint = next;
+    _sseReconnectTimer?.cancel();
+    _sseRetryAttempt = 0;
+    if (_listening) unawaited(_openEvents?.call());
+  }
 
   Uri _uri(String path, [Map<String, String>? query]) {
     return Uri(
@@ -421,13 +433,16 @@ class CoreClient {
     return EngineStatus.fromJson(json);
   }
 
-  Future<void> shutdown({int? proxyPort}) async {
+  /// [keepBlock] leaves other apps blocked after a VPN session, for when the
+  /// app restarts and reconnects.
+  Future<void> shutdown({int? proxyPort, bool keepBlock = false}) async {
     await _request(
       'POST',
       '/api/shutdown',
-      body: (proxyPort != null && proxyPort > 0)
-          ? {'proxyPort': proxyPort}
-          : null,
+      body: {
+        if (proxyPort != null && proxyPort > 0) 'proxyPort': proxyPort,
+        if (keepBlock) 'keepBlock': true,
+      },
       timeout: const Duration(seconds: 8),
     );
   }
@@ -698,6 +713,7 @@ class CoreClient {
       }
     };
 
+    _openEvents = openSseStream;
     await openSseStream();
   }
 

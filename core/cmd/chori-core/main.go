@@ -12,12 +12,25 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/server"
+	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address for local control API")
 	watchStdin := flag.Bool("watch-stdin", false, "exit cleanly when stdin closes (parent GUI exited)")
+	unblock := flag.Bool("unblock", false, "give apps their network back after a crash in VPN mode, then exit")
 	flag.Parse()
+	if *unblock {
+		mgr := tun.New()
+		if !mgr.Blocked() {
+			return
+		}
+		if err := mgr.Teardown(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	eng := engine.New()
 	var closeOnce sync.Once
@@ -66,11 +79,19 @@ func main() {
 		}()
 	}
 
+	died := false
 	select {
-	case <-sigCh:
+	case sig := <-sigCh:
+		// Updating the Linux package stops the VPN service with SIGTERM.
+		died = sig == syscall.SIGTERM && !sessionEnding()
 	case <-stdinClosed:
+		// The app disconnects before it quits, so otherwise it has crashed.
+		died = !sessionEnding()
 	case <-ctrlDone:
 	}
 	dumpOnQuit(eng)
+	if died {
+		closeOnce.Do(eng.Abandon)
+	}
 	safeClose()
 }

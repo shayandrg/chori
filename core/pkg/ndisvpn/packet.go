@@ -50,6 +50,7 @@ type ParsedPacket struct {
 	IsFirstFrag bool
 	FragID      uint32
 	ICMPType    uint8
+	RawIP       bool // an IP packet with no Ethernet header
 }
 
 type FlowKey struct {
@@ -266,8 +267,20 @@ func ParseEthernetFrame(frame []byte) (ParsedPacket, bool) {
 		return p, true
 
 	default:
+		p.RawIP = isRawIP(frame)
 		return p, true
 	}
+}
+
+// isRawIP recognises what some mobile broadband adapters send instead of frames.
+func isRawIP(b []byte) bool {
+	switch {
+	case len(b) >= 20 && b[0]>>4 == 4:
+		return int(binary.BigEndian.Uint16(b[2:4])) == len(b)
+	case len(b) >= 40 && b[0]>>4 == 6:
+		return 40+int(binary.BigEndian.Uint16(b[4:6])) == len(b)
+	}
+	return false
 }
 
 func parseL4(l4 []byte, p *ParsedPacket) {
@@ -366,6 +379,9 @@ func ClassifyOutbound(
 	frags *FragmentTracker,
 	now time.Time,
 ) OutboundAction {
+	if p.RawIP {
+		return ActionDrop
+	}
 	if p.EtherType != EtherTypeIPv4 && p.EtherType != EtherTypeIPv6 {
 		return ActionPass
 	}

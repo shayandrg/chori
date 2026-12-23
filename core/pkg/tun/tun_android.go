@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,6 +19,10 @@ func New() Manager {
 }
 
 func (m *androidTunManager) IsElevated() bool {
+	return true
+}
+
+func (m *androidTunManager) NeedsSessionFD() bool {
 	return true
 }
 
@@ -46,14 +51,54 @@ func (m *androidTunManager) Teardown() error {
 	return nil
 }
 
-func (m *androidTunManager) VerifyTunnelHealth() error {
+// Block forgets the descriptor. VpnService keeps the interface up, so packets
+// from other apps end there while nothing reads it.
+func (m *androidTunManager) Block() error {
+	return m.Teardown()
+}
+
+func (m *androidTunManager) Blocked() bool {
+	return false
+}
+
+// WatchLoss reports a broken interface the moment Android removes it. Until a
+// new one is up, apps go direct, so the regular health check is too slow.
+func (m *androidTunManager) WatchLoss(stop <-chan struct{}) <-chan error {
+	lost := make(chan error, 1)
 	fd := m.fd.Load()
+	go func() {
+		for m.fd.Load() == fd {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := m.poll(fd, 1000); err != nil {
+				if m.fd.Load() == fd {
+					lost <- err
+				}
+				return
+			}
+		}
+	}()
+	return lost
+}
+
+func (m *androidTunManager) VerifyTunnelHealth() error {
+	return m.poll(m.fd.Load(), 0)
+}
+
+// poll waits for the interface to break without taking packets from Xray.
+func (m *androidTunManager) poll(fd int32, timeoutMs int) error {
 	if fd <= 0 {
 		return fmt.Errorf("Android VPN interface is closed")
 	}
-	// Poll without consuming packets from the Xray reader.
 	fds := []unix.PollFd{{Fd: fd}}
-	if _, err := unix.Poll(fds, 0); err != nil {
+	if _, err := unix.Poll(fds, timeoutMs); err != nil {
+		// These report a busy process, not a broken interface.
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.ENOMEM) {
+			return nil
+		}
 		return err
 	}
 	if fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {

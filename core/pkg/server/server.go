@@ -377,12 +377,17 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ProxyPort int `json:"proxyPort"`
+		ProxyPort int  `json:"proxyPort"`
+		KeepBlock bool `json:"keepBlock"` // the app is coming right back
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-	s.Engine.Shutdown(req.ProxyPort)
+	if req.KeepBlock {
+		s.Engine.Abandon()
+	} else {
+		s.Engine.Shutdown(req.ProxyPort)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

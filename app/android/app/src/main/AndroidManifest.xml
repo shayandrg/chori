@@ -52,6 +52,19 @@
                 android:value="vpn" />
         </service>
 
+        <service
+            android:name=".TunKeeper"
+            android:exported="false"
+            android:process=":keeper" />
+
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"

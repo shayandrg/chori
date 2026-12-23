@@ -50,7 +50,8 @@ Filename: "{app}\chori.exe"; Flags: nowait shellexec
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ChoriConnectStartup /F"; Flags: runhidden; RunOnceId: "startup"
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM chori.exe"; Flags: runhidden; RunOnceId: "stop"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM chori.exe /IM chori-core.exe"; Flags: runhidden; RunOnceId: "stop"
+Filename: "{app}\chori-core.exe"; Parameters: "--unblock"; Flags: runhidden; RunOnceId: "unblock"
 
 [Code]
 const

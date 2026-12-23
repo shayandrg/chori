@@ -168,3 +168,27 @@ func TestWriteEthernetReplySwapsMACs(t *testing.T) {
 		}
 	}
 }
+
+func TestFramesWithoutAnEthernetHeaderAreDropped(t *testing.T) {
+	v4 := make([]byte, 60)
+	v4[0], v4[3] = 0x45, 60
+	copy(v4[12:], []byte{10, 20, 30, 40, 1, 1, 1, 1})
+	v6 := make([]byte, 100)
+	v6[0], v6[5] = 0x60, 60
+	arp := make([]byte, 60)
+	binary.BigEndian.PutUint16(arp[12:], EtherTypeARP)
+	pppoe := make([]byte, 60)
+	pppoe[0] = 0x44
+	binary.BigEndian.PutUint16(pppoe[12:], 0x8864)
+	for name, c := range map[string]struct {
+		frame []byte
+		want  OutboundAction
+	}{
+		"IPv4": {v4, ActionDrop}, "IPv6": {v6, ActionDrop}, "ARP": {arp, ActionPass}, "PPPoE": {pppoe, ActionPass},
+	} {
+		p, _ := ParseEthernetFrame(c.frame)
+		if got := ClassifyOutbound(p, nil, nil, time.Now()); got != c.want {
+			t.Errorf("%s = %v, want %v", name, got, c.want)
+		}
+	}
+}

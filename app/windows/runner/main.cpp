@@ -62,6 +62,9 @@ bool HasArg(const std::vector<std::string>& args, const char* flag) {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Close after other apps at logoff, so none of them outlives the VPN.
+  ::SetProcessShutdownParameters(0x100, 0);
+
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
   const bool wait_for_relaunch = HasArg(command_line_arguments, "--relaunch");

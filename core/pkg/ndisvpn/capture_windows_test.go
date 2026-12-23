@@ -132,7 +132,7 @@ func TestLiveNDISSessionSmoke(t *testing.T) {
 	}
 	defer inst.Close()
 
-	sess, err := Start(inst)
+	sess, err := Start(inst, func([]uint64) error { return nil })
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
