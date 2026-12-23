@@ -40,6 +40,15 @@ func newAppSet(selection []string, memory string, block func(string) error) *app
 			p += ".exe"
 		}
 		a.patterns = append(a.patterns, p)
+		if folder := strings.HasSuffix(p, `\`); strings.Contains(p, `\`) {
+			real := strings.ToLower(realPath(p))
+			if folder && !strings.HasSuffix(real, `\`) {
+				real += `\`
+			}
+			if real != p {
+				a.patterns = append(a.patterns, real)
+			}
+		}
 	}
 	return a
 }
@@ -53,6 +62,10 @@ func (a *appSet) covers(selection *[]string) bool {
 }
 
 func (a *appSet) matches(path string) bool {
+	return a.fits(path) || a.fits(realPath(path))
+}
+
+func (a *appSet) fits(path string) bool {
 	path = strings.ToLower(path)
 	name := path[strings.LastIndexByte(path, '\\')+1:]
 	return slices.ContainsFunc(a.patterns, func(p string) bool {

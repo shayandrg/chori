@@ -292,6 +292,19 @@ func (r *liveRig) program(name string) string {
 	return path
 }
 
+// shortPath is another name for the same file, such as C:\FOLDER~1\picked.exe.
+func shortPath(path string) string {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return path
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	if n, err := windows.GetShortPathName(name, &buf[0], uint32(len(buf))); err != nil || n == 0 {
+		return path
+	}
+	return windows.UTF16ToString(buf)
+}
+
 func (r *liveRig) command(path, role string) *exec.Cmd {
 	cmd := exec.Command(path, "-test.run=^TestLiveHelper$", "-test.v")
 	cmd.Env = append(r.env, "CHORI_LIVE_HELPER="+role)
@@ -312,7 +325,7 @@ func (r *liveRig) check(state string, want map[string]string) {
 	}
 	for range want {
 		got := <-results
-		name, _ := filepath.Rel(r.dir, got.path)
+		name := filepath.Join(filepath.Base(filepath.Dir(got.path)), filepath.Base(got.path))
 		line := got.out
 		if i := strings.Index(line, "way="); i >= 0 {
 			line, _, _ = strings.Cut(line[i:], "\n")
@@ -408,7 +421,7 @@ const (
 // only runs where CI asks for it.
 func TestSelectedAppsLive(t *testing.T) {
 	r := newLiveRig(t)
-	picked, late, other, holder := r.program("picked.exe"), r.program(`later\picked.exe`), r.program("other.exe"), r.program("core.exe")
+	picked, late, other, holder := r.program("picked.exe"), shortPath(r.program(`folder with a long name\picked.exe`)), r.program("other.exe"), r.program("core.exe")
 
 	if gateway := os.Getenv("CHORI_LIVE_GATEWAY"); gateway != "" {
 		r.watchCard(r.target, gateway, r.index)

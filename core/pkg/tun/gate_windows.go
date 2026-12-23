@@ -25,7 +25,8 @@ type gate struct {
 	names    []wf.RuleID
 	namesTo  uint64 // the card that names go to
 	selected bool
-	programs []string // blocked one by one, in the order of their rules
+	programs []string // the paths of programs that are blocked one by one
+	blocked  int      // how many IDs those have, each with its own rules
 }
 
 // Fixed IDs let the next run find and remove what a dead one left behind.
@@ -112,7 +113,7 @@ func blockRules(selected bool) []*wf.Rule {
 	return rules
 }
 
-// programRules block one program. n counts the blocked programs from 0.
+// programRules block one program ID. n counts the blocked IDs from 0.
 func programRules(n int, name, appID string) []*wf.Rule {
 	var rules []*wf.Rule
 	app := equal(wf.FieldALEAppID, appID)
@@ -224,7 +225,7 @@ func (g *gate) openLocked() error {
 	if err != nil {
 		return err
 	}
-	g.live, g.adapter, g.names, g.programs = live, map[uint64][]wf.RuleID{}, nil, nil
+	g.live, g.adapter, g.names, g.programs, g.blocked = live, map[uint64][]wf.RuleID{}, nil, nil, 0
 	if err := live.AddSublayer(&wf.Sublayer{ID: gateOwner, Name: "chori VPN owner"}); err != nil {
 		if errors.Is(err, fwpAlreadyExists) {
 			return errGateInUse
@@ -247,12 +248,14 @@ func (g *gate) openLocked() error {
 		return err
 	}
 	for _, path := range programs {
-		id, err := wf.AppID(path)
+		ids, err := appIDs(path)
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
-		if _, err := g.addLive("allow "+filepath.Base(path), weightSelf, wf.ActionPermit, equal(wf.FieldALEAppID, id)); err != nil {
-			return err
+		for _, id := range ids {
+			if _, err := g.addLive("allow "+filepath.Base(path), weightSelf, wf.ActionPermit, equal(wf.FieldALEAppID, id)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -281,20 +284,24 @@ func (g *gate) blockLocked(selected bool, paths []string) error {
 	}
 	rules := blockRules(selected)
 	var programs []string
+	blocked := 0
 	if selected {
 		err := static.AddSublayer(&wf.Sublayer{ID: gateSelected, Name: "chori kill switch: selected apps"})
 		if err != nil && !errors.Is(err, fwpAlreadyExists) {
 			return err
 		}
 		for _, path := range paths {
-			id, err := wf.AppID(path)
+			ids, err := appIDs(path)
 			if err != nil {
 				continue // block tries again if the program runs after all
 			}
-			if len(programs) == maxPrograms {
+			if blocked+len(ids) > maxPrograms {
 				return errTooManyPrograms
 			}
-			rules = append(rules, programRules(len(programs), filepath.Base(path), id)...)
+			for _, id := range ids {
+				rules = append(rules, programRules(blocked, filepath.Base(path), id)...)
+				blocked++
+			}
 			programs = append(programs, path)
 		}
 	} else if err := static.DeleteSublayer(gateSelected); err != nil && !errors.Is(err, fwpSublayerNotFound) {
@@ -308,7 +315,7 @@ func (g *gate) blockLocked(selected bool, paths []string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	g.programs, g.selected = programs, selected
+	g.programs, g.blocked, g.selected = programs, blocked, selected
 	return nil
 }
 
@@ -324,12 +331,12 @@ func (g *gate) block(path string) error {
 	if slices.ContainsFunc(g.programs, func(p string) bool { return strings.EqualFold(p, path) }) {
 		return nil
 	}
-	if len(g.programs) == maxPrograms {
-		return errTooManyPrograms
-	}
-	id, err := wf.AppID(path)
+	ids, err := appIDs(path)
 	if err != nil {
 		return err
+	}
+	if g.blocked+len(ids) > maxPrograms {
+		return errTooManyPrograms
 	}
 	static, err := openStatic()
 	if err != nil {
@@ -341,15 +348,17 @@ func (g *gate) block(path string) error {
 		return err
 	}
 	defer tx.Abort()
-	for _, rule := range programRules(len(g.programs), filepath.Base(path), id) {
-		if err := static.AddRule(rule); err != nil {
-			return fmt.Errorf("%s: %w", rule.Name, err)
+	for i, id := range ids {
+		for _, rule := range programRules(g.blocked+i, filepath.Base(path), id) {
+			if err := static.AddRule(rule); err != nil {
+				return fmt.Errorf("%s: %w", rule.Name, err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	g.programs = append(g.programs, path)
+	g.programs, g.blocked = append(g.programs, path), g.blocked+len(ids)
 	return nil
 }
 
