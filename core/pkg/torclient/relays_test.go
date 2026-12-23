@@ -29,7 +29,7 @@ func TestReadRelaysUsesOnlyWinningIdentity(t *testing.T) {
 			}
 			switch line {
 			case "GETINFO circuit-status":
-				fmt.Fprintf(b, "250+circuit-status=\r\n1 BUILT $%s~Other SOCKS_USERNAME=\"other\"\r\n2 BUILT $%s~First,$%s=Last SOCKS_USERNAME=\"winning\" CONFLUX_ID=a\r\n3 BUILT $%s~Second SOCKS_USERNAME=\"winning\" CONFLUX_ID=a\r\n.\r\n250 OK\r\n", other, fp, other, fp)
+				fmt.Fprintf(b, "250+circuit-status=\r\n1 BUILT $%s~Other SOCKS_USERNAME=\"other\"\r\n2 BUILT $%s~First,$%s=Last SOCKS_USERNAME=\"winning\" CONFLUX_ID=a\r\n3 BUILT $%s~Second SOCKS_USERNAME=\"winning\" CONFLUX_ID=a\r\n9 BUILT $%s~Old SOCKS_USERNAME=\"idle\"\r\n10 BUILT $%s~New SOCKS_USERNAME=\"idle\"\r\n.\r\n250 OK\r\n", other, fp, other, fp, fp, fp)
 			case "GETINFO stream-status":
 				fmt.Fprint(b, "250+stream-status=\r\n42 SUCCEEDED 3 example.invalid:443\r\n.\r\n250 OK\r\n")
 			case "GETINFO ns/id/" + fp, "GETINFO ns/id/" + other:
@@ -53,6 +53,9 @@ func TestReadRelaysUsesOnlyWinningIdentity(t *testing.T) {
 	hops := paths[1].Relays
 	if len(hops) != 2 || hops[0].IP != "192.0.2.1" || hops[1].IP != "192.0.2.2" || hops[0].Country != "DE" {
 		t.Fatalf("incorrect circuit %v", hops)
+	}
+	if idle := readCircuits(c, "idle"); len(idle) != 2 || idle[0].ID != "10" {
+		t.Fatalf("expected the newest path first: %v", idle)
 	}
 	if len(readCircuits(c, "missing")) != 0 {
 		t.Fatal("unrelated circuit exposed")

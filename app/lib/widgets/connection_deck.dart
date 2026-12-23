@@ -47,6 +47,8 @@ class ConnectionDeck extends StatelessWidget {
     this.vpnGateTests = const VpnGateTests(),
     this.selectedVpnGateRelay,
     this.mainConfigUri = kDefaultMainConfigUri,
+    this.homeCountry = '',
+    this.customExitCountry = '',
     this.proxyPort = 2020,
     this.allowLan = true,
     required this.busyConnecting,
@@ -105,6 +107,12 @@ class ConnectionDeck extends StatelessWidget {
   final VpnGateTests vpnGateTests;
   final VpnGateRelay? selectedVpnGateRelay;
   final String mainConfigUri;
+
+  /// Two letters: where this device is online without a route.
+  final String homeCountry;
+
+  /// Where the server of a custom config is.
+  final String customExitCountry;
   final int proxyPort;
   final bool allowLan;
   final bool busyConnecting;
@@ -366,6 +374,25 @@ class ConnectionDeck extends StatelessWidget {
               ? MainConfigPreset.cloudflare.label
               : _configPresetLabel());
 
+    // Fragment and CDN routes always end at the built-in server.
+    final exitPreset = effectiveIsCdn || effectiveIsFragment
+        ? MainConfigPreset.cloudflare
+        : MainConfigPreset.fromUri(mainConfigUri);
+    final String exitCountry = exitPreset == MainConfigPreset.custom
+        ? customExitCountry
+        : exitPreset.country;
+    // The core only knows the gateway of WARP and Psiphon once they run.
+    final String routeCountry = switch (activeTarget) {
+      null => '',
+      ProxyChainItem(isWarp: true) =>
+        (isConnected ? status.warpRoute?.country : null) ??
+            warpTests.results[selectedWarpVariant]?.country ??
+            '',
+      ProxyChainItem(isPsiphon: true) =>
+        (isConnected ? status.psiphonRoute?.country : null) ?? '',
+      _ => activeTarget.server.country,
+    };
+
     final bool showError =
         connectError.isNotEmpty &&
         !switching &&
@@ -529,6 +556,9 @@ class ConnectionDeck extends StatelessWidget {
                             savedFragmentIds: savedFragmentIds,
                             selectedRouteId: selectedRouteId,
                             configLabel: exitLabel,
+                            homeCountry: homeCountry,
+                            routeCountry: routeCountry,
+                            exitCountry: exitCountry,
                             boxSize: schemaBoxSize,
                             iconSize: schemaIconSize,
                             onSelectChain: onSelectChain,
@@ -2357,6 +2387,9 @@ class _SchemaRoutePath extends StatelessWidget {
     this.savedFragmentIds = const {},
     required this.selectedRouteId,
     required this.configLabel,
+    this.homeCountry = '',
+    this.routeCountry = '',
+    this.exitCountry = '',
     this.boxSize = 52.0,
     this.iconSize = 28.0,
     required this.onSelectChain,
@@ -2380,6 +2413,9 @@ class _SchemaRoutePath extends StatelessWidget {
   final Set<String> savedFragmentIds;
   final String? selectedRouteId;
   final String configLabel;
+  final String homeCountry;
+  final String routeCountry;
+  final String exitCountry;
   final double boxSize;
   final double iconSize;
   final ValueChanged<ProxyChainItem>? onSelectChain;
@@ -2660,6 +2696,7 @@ class _SchemaRoutePath extends StatelessWidget {
                     size: boxSize,
                     iconSize: iconSize,
                     iconColor: nodeIconColor,
+                    country: homeCountry,
                     child: isMobileDevice
                         ? Icon(
                             isTabletDevice
@@ -2697,6 +2734,7 @@ class _SchemaRoutePath extends StatelessWidget {
                   size: boxSize,
                   iconSize: iconSize,
                   iconColor: routeIconColor,
+                  country: routeCountry,
                   child: showCdnIcon
                       ? Icon(
                           Icons.cloud_outlined,
@@ -2808,6 +2846,7 @@ class _SchemaRoutePath extends StatelessWidget {
                     size: boxSize,
                     iconSize: iconSize,
                     iconColor: nodeIconColor,
+                    country: exitCountry,
                     child: _InternetServerIcon(
                       key: const ValueKey('server_internet_icon'),
                       size: iconSize,
@@ -2867,6 +2906,7 @@ class _SchemaIconBox extends StatelessWidget {
     this.icon,
     this.child,
     required this.iconColor,
+    this.country = '',
     this.size = 52.0,
     this.iconSize = 28.0,
   }) : assert(icon != null || child != null);
@@ -2874,6 +2914,9 @@ class _SchemaIconBox extends StatelessWidget {
   final IconData? icon;
   final Widget? child;
   final Color iconColor;
+
+  /// Its flag sits on the bottom right corner.
+  final String country;
   final double size;
   final double iconSize;
 
@@ -2882,12 +2925,23 @@ class _SchemaIconBox extends StatelessWidget {
     return SizedBox(
       width: size,
       height: size,
-      child: Glass(
-        radius: size >= 56 ? 18 : 16,
-        shadow: false,
-        child: Center(
-          child: child ?? Icon(icon, size: iconSize, color: iconColor),
-        ),
+      child: Stack(
+        clipBehavior: Clip.none,
+        fit: StackFit.expand,
+        children: [
+          Glass(
+            radius: size >= 56 ? 18 : 16,
+            shadow: false,
+            child: Center(
+              child: child ?? Icon(icon, size: iconSize, color: iconColor),
+            ),
+          ),
+          Positioned(
+            right: -4,
+            bottom: -3,
+            child: CountryFlag(country, size: size * 0.34),
+          ),
+        ],
       ),
     );
   }

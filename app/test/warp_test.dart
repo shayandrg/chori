@@ -1017,6 +1017,14 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(360, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     ProxyChainItem? picked;
+    Map<String, dynamic> circuit(String id, String middle) => {
+      'id': id,
+      'relays': [
+        {'ip': '203.0.113.7', 'country': 'FR'},
+        {'ip': '203.0.113.8', 'country': middle},
+        {'ip': '203.0.113.9', 'country': 'DE'},
+      ],
+    };
     Future<void> show({
       String error = '',
       String active = '',
@@ -1033,7 +1041,14 @@ void main() {
             selectedChain: null,
             selectedRouteMode: RouteMode.bridge,
             activeChainId: active,
-            activeTorMethod: activeMethod,
+            activeTor: activeMethod.isEmpty
+                ? null
+                : ProxyChainItem.torResult({
+                    'method': activeMethod,
+                    'speedBytesPerSec': 0,
+                    'testedAt': 0,
+                    'circuits': [circuit('8', 'NL'), circuit('7', 'SE')],
+                  }),
             torResult: result,
             torError: error,
             warpTests: warp,
@@ -1048,7 +1063,7 @@ void main() {
       ),
     );
     final row = find.byKey(const ValueKey('route_row_managed-tor'));
-    final circuit = find.byKey(const ValueKey('tor_circuit_button'));
+    final button = find.byKey(const ValueKey('tor_circuit_button'));
 
     await show();
     if (!Platform.isWindows) {
@@ -1056,7 +1071,7 @@ void main() {
       return;
     }
     expect(row, findsOneWidget);
-    expect(circuit, findsNothing);
+    expect(button, findsNothing);
     expect(find.byKey(const ValueKey('route_menu_managed-tor')), findsNothing);
     expect(find.text('Not scanned yet'), findsOneWidget);
     expect(find.text('Not working'), findsNothing);
@@ -1096,12 +1111,27 @@ void main() {
     );
     expect(find.text('Tor obfs4'), findsOneWidget);
     expect(row, findsOneWidget);
-    expect(circuit, findsOneWidget);
+    expect(button, findsOneWidget);
 
     await show(active: 'managed-tor', activeMethod: 'obfs4');
     expect(find.text('Current route'), findsOneWidget);
     expect(find.text('Tor obfs4  In use'), findsOneWidget);
     expect(find.text('Not working'), findsNothing);
+    final line = tester.widget<FlagText>(
+      find.descendant(of: row, matching: find.byType(FlagText)),
+    );
+    expect(line.path, ['FR', 'NL', 'DE']);
+    expect(line.text, '203.0.113.7');
+
+    // Only the circuit in use, and no way to page to the others.
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('Middle relay'), findsOneWidget);
+    expect(find.text('NL'), findsOneWidget);
+    expect(find.text('SE'), findsNothing);
+    expect(find.byTooltip('Next path'), findsNothing);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
 
     await show(error: reason);
     await tester.tap(find.byKey(const ValueKey('route_filter_tor')));

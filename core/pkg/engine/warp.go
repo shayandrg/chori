@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
+	"github.com/choriconnect/chori-core/pkg/ipcountry"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/warpclient"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
@@ -68,8 +70,14 @@ func (e *Engine) prepareWarp(ctx context.Context, req *model.ConnectRequest) (*w
 		}
 	}
 	req.Hop = warpNode(client)
-	req.WarpRoute = &model.WarpRoute{Variant: client.Variant, Endpoint: client.Endpoint()}
+	route := warpRoute(client.Variant, client.Endpoint())
+	req.WarpRoute = &route
 	return client, nil
+}
+
+func warpRoute(variant, endpoint string) model.WarpRoute {
+	ip, _, _ := net.SplitHostPort(endpoint)
+	return model.WarpRoute{Variant: variant, Endpoint: endpoint, Country: ipcountry.Of(ip)}
 }
 
 func warpNode(client *warpclient.Client) model.ConfigNode {
@@ -173,7 +181,7 @@ func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]mo
 			defer started.Stop()
 			client = started
 		}
-		result.Endpoint = client.Endpoint()
+		result.WarpRoute = warpRoute(variant, client.Endpoint())
 		// Two downloads at once would halve both speeds.
 		measuring.Lock()
 		defer measuring.Unlock()

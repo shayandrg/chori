@@ -10,13 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/model"
 )
 
-// Circuits returns a snapshot for the tested isolation identity only. Never infer
+// Circuits returns the circuits of the tested isolation identity only, with the
+// one in use first, or else the newest. Never infer
 // a path from another circuit or send relay addresses to a GeoIP provider.
 func (c *Client) Circuits(ctx context.Context, username string) []model.TorCircuit {
 	if c.controlPort == 0 || username == "" {
@@ -125,7 +127,12 @@ func readCircuits(control *textproto.Conn, username string) []model.TorCircuit {
 		if a.Attached != b.Attached {
 			return a.Attached
 		}
-		return a.Linked && !b.Linked
+		if a.Linked != b.Linked {
+			return a.Linked
+		}
+		older, _ := strconv.Atoi(b.ID)
+		id, _ := strconv.Atoi(a.ID)
+		return id > older
 	})
 	return circuits
 }

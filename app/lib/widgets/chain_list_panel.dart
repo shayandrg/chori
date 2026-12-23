@@ -83,7 +83,7 @@ class ChainListPanel extends StatefulWidget {
     this.selectedWarpVariant = '',
     this.torProgress,
     this.torResult,
-    this.activeTorMethod = '',
+    this.activeTor,
     this.loadTorCircuits,
     this.torDestination = 'Poland 4',
     this.torError = '',
@@ -185,7 +185,9 @@ class ChainListPanel extends StatefulWidget {
   final String selectedWarpVariant;
   final TorScanProgress? torProgress;
   final ProxyChainItem? torResult;
-  final String activeTorMethod;
+
+  /// The Tor in use, with the circuit it runs over now.
+  final ProxyChainItem? activeTor;
   final Future<List<TorCircuit>> Function()? loadTorCircuits;
   final String torDestination;
   final String torError;
@@ -426,7 +428,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (widget.activeChainId.isEmpty || widget.activeChainId != item.hop.id) {
       return false;
     }
-    if (item.isTor) return widget.activeTorMethod == item.torMethod;
+    if (item.isTor) return widget.activeTor?.torMethod == item.torMethod;
     if (item.isWarp) {
       return item.warpVariant.isEmpty ||
           item.warpVariant == widget.warpRoute?.variant;
@@ -851,7 +853,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (widget.activeChainId == ProxyChainItem.vpnGate.hop.id) {
       return _RouteFilter.vpnGate;
     }
-    if (widget.activeTorMethod.isNotEmpty) return _RouteFilter.tor;
+    if (widget.activeTor != null) return _RouteFilter.tor;
     if (widget.activeIsCdn) return _RouteFilter.cdn;
     if (widget.activeIsFragment) return _RouteFilter.fragment;
     return _RouteFilter.bridge;
@@ -872,11 +874,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     _RouteFilter.vpnGate => ProxyChainItem.vpnGateRoute([
       ?widget.vpnGateRelay,
     ]),
-    _RouteFilter.tor => ProxyChainItem.torResult({
-      'method': widget.activeTorMethod,
-      'speedBytesPerSec': 0,
-      'testedAt': 0,
-    }),
+    _RouteFilter.tor => widget.activeTor,
     _ => null,
   };
 
@@ -926,6 +924,10 @@ class _ChainListPanelState extends State<ChainListPanel> {
     if (_isActiveItem(item)) {
       if (item.isWarp) return widget.warpRoute?.server ?? item.server;
       if (item.isPsiphon) return widget.psiphonRoute?.server ?? item.server;
+      if (item.isTor) {
+        return (widget.activeTor?.torCircuit == null ? item : widget.activeTor!)
+            .server;
+      }
     }
     return item.server;
   }
@@ -1005,7 +1007,9 @@ class _ChainListPanelState extends State<ChainListPanel> {
           ? () => showDialog<void>(
               context: context,
               builder: (_) => TorCircuitDialog(
-                snapshot: item.torCircuits,
+                snapshot:
+                    (active ? widget.activeTor?.torCircuit : null) ??
+                    item.torCircuit,
                 destination: widget.torDestination,
                 load: active ? widget.loadTorCircuits : null,
               ),
@@ -1463,6 +1467,7 @@ class _RouteRow extends StatelessWidget {
                         FlagText(
                           detail,
                           country: server.country,
+                          path: server.path,
                           style: textTheme.bodySmall?.copyWith(
                             fontSize: 12,
                             color: p.mutedInk,

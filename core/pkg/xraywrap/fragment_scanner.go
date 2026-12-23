@@ -756,6 +756,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 				ChainDelayMs:     cand.delayMs,
 				SpeedBytesPerSec: bps,
 				TestedAt:         time.Now().UnixMilli(),
+				Country:          entryCountry(ctx, cand.node, cand.resolvedIP),
 			}
 			s.mu.Lock()
 			s.items = append(s.items, item)

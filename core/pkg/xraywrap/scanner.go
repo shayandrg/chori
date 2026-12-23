@@ -188,8 +188,6 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				resolvedIP: dnsCache[it.Hop.Address],
 				origIndex:  it.Index,
 				origLabel:  it.Label,
-				country:    it.Country,
-				measured:   it.CountryMeasured,
 			})
 		}
 		dnsCache = nil
@@ -450,13 +448,12 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 					speedChecked.Add(1)
 					continue
 				}
-				speedBps, country, err := prober.speedAndCountry(scanCtx, cand.node, cand.resolvedIP, func() (int64, error) {
-					return prober.MeasureChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
-				})
+				speedBps, err := prober.MeasureChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
 				speedChecked.Add(1)
 				prober.MaybeRecycle()
 				if err == nil && speedBps > 0 {
 					speedHealthy.Add(1)
+					country := entryCountry(scanCtx, cand.node, cand.resolvedIP)
 
 					var addedItem *model.ProxyChainItem
 					var updatedSnapshot []model.ProxyChainItem
@@ -485,10 +482,8 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 							ChainDelayMs:     cand.chainDelayMs,
 							SpeedBytesPerSec: speedBps,
 							TestedAt:         time.Now().UnixMilli(),
-							Country:          cand.country,
-							CountryMeasured:  cand.measured,
+							Country:          country,
 						}
-						setCountry(&item, country, cand.resolvedIP)
 						s.chains = append(s.chains, item)
 						sortChainsBestFirst(s.chains)
 						if canEvict {
@@ -828,8 +823,6 @@ type candidate struct {
 	chainDelayMs int
 	origIndex    int
 	origLabel    string
-	country      string
-	measured     bool
 }
 
 // candidateQueue is a non-blocking queue (FIFO or min-heap by chainDelayMs) so

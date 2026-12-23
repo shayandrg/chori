@@ -244,21 +244,16 @@ class CoreClient {
     await _request('POST', '/api/routes/forget', body: {'id': id});
   }
 
-  /// Asks through each bridge that has no measured country yet where it comes
-  /// out, and returns all of [bridges].
-  Future<List<ProxyChainItem>> findBridgeCountries(
-    List<ProxyChainItem> bridges,
-  ) async {
+  /// The two-letter country of each of [addresses], IPs or host names, that is
+  /// known.
+  Future<Map<String, String>> countriesOf(Iterable<String> addresses) async {
     final json = await _request(
       'POST',
-      '/api/bridges/countries',
-      timeout: const Duration(minutes: 2),
-      body: {'items': bridges.map((e) => e.toJson()).toList()},
+      '/api/countries',
+      timeout: const Duration(minutes: 1),
+      body: {'addresses': addresses.toList()},
     );
-    return [
-      for (final item in json['items'] as List)
-        ProxyChainItem.fromJson(item as Map<String, dynamic>),
-    ];
+    return Map<String, String>.from(json['countries'] as Map);
   }
 
   Future<ExportResult> exportRoute({
@@ -279,6 +274,23 @@ class CoreClient {
       },
     );
     return ExportResult.fromJson(json);
+  }
+
+  /// The two-letter country this device is online in, asked outside any VPN.
+  /// Empty when it is unknown.
+  Future<String> homeCountry() async {
+    final json = await _request(
+      'GET',
+      '/api/home-country',
+      timeout: const Duration(seconds: 30),
+    );
+    return json['country'] as String? ?? '';
+  }
+
+  /// The address other devices on the local network reach this computer at.
+  /// Empty without a network.
+  Future<String> lanIp() async {
+    return (await _request('GET', '/api/lan-ip'))['ip'] as String? ?? '';
   }
 
   Future<List<TorCircuit>> torCircuits() async {

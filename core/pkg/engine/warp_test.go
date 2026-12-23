@@ -336,3 +336,13 @@ func TestConnectingTakesOverFromAWarpTest(t *testing.T) {
 		t.Fatalf("cancelled test ended with %v", err)
 	}
 }
+
+func TestWarpRouteCountryIsItsGateway(t *testing.T) {
+	for endpoint, want := range map[string]string{
+		"162.159.198.218:443": "US", "192.0.2.77:443": "", "": "",
+	} {
+		if got := warpRoute("h2", endpoint); got.Country != want || got.Endpoint != endpoint {
+			t.Errorf("%q: %+v", endpoint, got)
+		}
+	}
+}

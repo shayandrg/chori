@@ -12,6 +12,7 @@ import 'services/app_storage.dart';
 import 'services/core_client.dart';
 import 'services/daemon_launcher.dart';
 import 'services/desktop_tray.dart';
+import 'services/lan_ip.dart';
 import 'services/startup_service.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
@@ -915,35 +916,87 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _persistState();
   }
 
-  /// Bridges from an older version, or that did not answer when they were
-  /// tested, have no measured country yet.
-  Future<void> _findBridgeCountries() async {
-    final bridges = {
-      for (final c in [..._savedChains, ..._chains]) c.hop.id: c,
-    }.values.toList();
-    if (bridges.every((c) => c.countryMeasured)) return;
-    final Map<String, ProxyChainItem> found;
+  /// Two letters: where this device is online without a route, and where the
+  /// server of a custom config is.
+  String _homeCountry = '';
+  String _customExitCountry = '';
+
+  bool _askingHomeCountry = false;
+
+  Future<void> _findHomeCountry() async {
+    if (_homeCountry.isNotEmpty || _askingHomeCountry) return;
+    _askingHomeCountry = true;
     try {
-      found = {
-        for (final c in await _client!.findBridgeCountries(bridges))
-          if (c.country.isNotEmpty) c.hop.id: c,
-      };
+      final country = await _client!.homeCountry();
+      if (mounted && country.isNotEmpty) {
+        setState(() => _homeCountry = country);
+      }
+    } catch (_) {
+      // The flag stays away until the next change of the connection.
+    } finally {
+      _askingHomeCountry = false;
+    }
+  }
+
+  Future<void> _findExitCountry(String address) async {
+    if (MainConfigPreset.fromUri(_settings.mainConfigUri) !=
+        MainConfigPreset.custom) {
+      return;
+    }
+    var country = '';
+    try {
+      country = (await _client!.countriesOf([address]))[address] ?? '';
+    } catch (_) {
+      // An old flag would be wrong for a new server.
+    }
+    if (mounted) setState(() => _customExitCountry = country);
+  }
+
+  /// Fills in where the address of each known route is. A scan does it for the
+  /// routes it finds.
+  Future<void> _findCountries() async {
+    final lists = [
+      _savedChains,
+      _chains,
+      _savedCdnItems,
+      _cdnItems,
+      _savedFragmentItems,
+      _fragmentItems,
+    ];
+    final asked = {
+      for (final c in lists.expand((l) => l)) c.hop.address,
+      for (final c in _warpTests.working) c.server.address,
+    }..remove('');
+    if (asked.isEmpty) return;
+    final Map<String, String> found;
+    try {
+      found = await _client!.countriesOf(asked);
     } catch (_) {
       return;
     }
-    if (!mounted || found.isEmpty) return;
+    if (!mounted) return;
+    // A host name that no longer exists has only the flag in a bridge's name.
+    final named = {
+      for (final c in lists.expand((l) => l))
+        if (countryOfFlag(c.hop.remark) case final flag when flag.isNotEmpty)
+          c.hop.address: flag,
+    };
     ProxyChainItem update(ProxyChainItem c) {
-      final match = found[c.hop.id];
-      return match == null || c.countryMeasured ? c : c.withCountryOf(match);
+      final address = c.hop.address;
+      return asked.contains(address)
+          ? c.withCountry(found[address] ?? named[address] ?? '')
+          : c;
     }
 
     setState(() {
-      for (final list in [_savedChains, _chains]) {
+      for (final list in lists) {
         list.setAll(0, list.map(update).toList());
       }
-      final selected = _selectedChain;
-      if (selected != null) _selectedChain = update(selected);
-      _invalidateBridgeCaches();
+      if (_selectedChain case final c?) _selectedChain = update(c);
+      if (_selectedCdn case final c?) _selectedCdn = update(c);
+      if (_selectedFragment case final c?) _selectedFragment = update(c);
+      _warpTests = _warpTests.withCountries(found);
+      _invalidateAllListCaches();
     });
     _persistState();
   }
@@ -1599,6 +1652,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _settings.mainConfigUri,
         );
         if (mounted) {
+          unawaited(_findExitCountry(mainInfo.address));
           setState(() {
             _progress = ScanProgress(
               phase: _progress.phase,
@@ -1650,7 +1704,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           st.connected && st.mode == TunnelMode.systemProxy,
         );
       }
-      if (mounted) unawaited(_findBridgeCountries());
+      if (mounted) {
+        unawaited(_findCountries());
+        unawaited(_findHomeCountry());
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -2466,6 +2523,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.activeLabel != st.activeLabel ||
         _status.activeHopAddr != st.activeHopAddr ||
         _status.vpnGateRelay?.id != st.vpnGateRelay?.id ||
+        _status.warpRoute?.endpoint != st.warpRoute?.endpoint ||
+        _status.psiphonRoute?.ip != st.psiphonRoute?.ip ||
+        !(st.torResult ?? ProxyChainItem.tor).sameCircuit(_status.torResult) ||
         _status.socksPort != st.socksPort ||
         _status.httpPort != st.httpPort ||
         _status.allowLan != st.allowLan ||
@@ -2474,6 +2534,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.isElevated != st.isElevated ||
         _status.error != st.error;
     _status = st;
+    _keepLastCircuit(st);
+    if (structuralChange && _homeCountry.isEmpty && _client != null) {
+      unawaited(_findHomeCountry());
+    }
     // Android restores a dropped VPN with the same route and settings.
     if (!st.connected && !droppedToLock) {
       _activeConnectedTarget = null;
@@ -2500,6 +2564,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _persistState();
     }
     _syncTrayState();
+  }
+
+  /// Remembers the Tor circuit in use, so that the Routes page still shows it
+  /// after Tor is disconnected.
+  void _keepLastCircuit(EngineStatus st) {
+    final live = st.connected ? st.torResult : null;
+    final last = _torResult;
+    if (live?.torCircuit != null &&
+        last != null &&
+        last.torMethod == live!.torMethod &&
+        !last.sameCircuit(live)) {
+      _torResult = last.withCircuitsOf(live);
+      _schedulePersistState();
+    }
   }
 
   /// A VPN that is down and holds back every app on this device.
@@ -4215,6 +4293,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _settings.mainConfigUri,
         );
         if (mainInfo != null && mounted && !_disposed) {
+          unawaited(_findExitCountry(mainInfo.address));
           setState(() {
             if (_connectError.startsWith('Main config error:')) {
               _connectError = '';
@@ -4573,7 +4652,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             torResult: _torResult,
             loadTorCircuits: _client?.torCircuits,
             torDestination: MainConfigPreset.fromUri(_settings.mainConfigUri).label,
-            activeTorMethod: _activeTor?.torMethod ?? '',
+            activeTor: _activeTor,
             torError: _torScanError.isEmpty && _routeMode == RouteMode.tor
                 ? _connectError
                 : _torScanError,
@@ -4655,6 +4734,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               vpnGateTests: _vpnGateTests,
               selectedVpnGateRelay: _status.vpnGateRelay ?? _vpnGateRelay,
               mainConfigUri: _settings.mainConfigUri,
+              homeCountry: _homeCountry,
+              customExitCountry: _customExitCountry,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
               busyConnecting: _busyConnecting,
@@ -4762,6 +4843,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             onOpenVpnSettings: _launcher.openAndroidVpnSettings,
                           )
                         : null,
+                    isVisible: _windowVisible && _currentTab == 2,
+                    loadLanIp: Platform.isAndroid
+                        ? androidLanIp
+                        : _client?.lanIp,
+                    onShareLan: _client == null
+                        ? null
+                        : (ip) => unawaited(
+                            showLanShareDialog(
+                              context,
+                              client: _client!,
+                              ip: ip,
+                              port: _settings.proxyPort,
+                              connected: _status.connected,
+                            ),
+                          ),
                     onSave: _applySettings,
                     onResetDefaults: _resetSettingsToDefaults,
                     onChangeCode:

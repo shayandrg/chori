@@ -327,8 +327,37 @@ func (e *Engine) stopTor() {
 	client.Stop()
 }
 
+// publishTorCircuit puts the circuit that Tor uses now into the status. Tor
+// moves to a new one every few minutes.
+func (e *Engine) publishTorCircuit() {
+	circuits := e.TorCircuits(context.Background())
+	if len(circuits) == 0 {
+		return
+	}
+	e.mu.Lock()
+	old := e.status.TorResult
+	changed := e.status.Connected && e.status.ActiveChainID == torID && old != nil &&
+		(len(old.Circuits) == 0 || !slices.Equal(old.Circuits[0].Relays, circuits[0].Relays))
+	if changed {
+		next := *old
+		next.Circuits = circuits[:1]
+		e.status.TorResult = &next
+	}
+	e.mu.Unlock()
+	if changed {
+		e.broadcast(model.EventEnvelope{Type: "status", Payload: e.Status()})
+	}
+}
+
 func (e *Engine) watchTor(client *torclient.Client) {
-	<-client.Done
+	for wait, running := time.Second, true; running; wait = 5 * time.Second {
+		select {
+		case <-client.Done:
+			running = false
+		case <-time.After(wait):
+			e.publishTorCircuit()
+		}
+	}
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	if e.tor != client {

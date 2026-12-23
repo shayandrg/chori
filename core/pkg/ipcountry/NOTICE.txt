@@ -1,0 +1,5 @@
+table.bin.gz holds the IPv4 countries of the IPFire Location database
+(https://location.ipfire.org), repacked from the GeoIP file that ships with
+Tor. License: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+
+Rebuild it after a Tor update with "go generate ./pkg/ipcountry".

@@ -419,11 +419,9 @@ void main() {
         expect(find.text('192.0.2.1'), findsOneWidget);
         expect(find.text('192.0.2.2'), findsOneWidget);
         expect(find.text('192.0.2.3'), findsOneWidget);
-        expect(find.text('At scan time'), findsOneWidget);
-        await tester.tap(find.byTooltip('Next path'));
-        await tester.pumpAndSettle();
-        expect(find.text('192.0.2.4'), findsOneWidget);
-        expect(find.text('192.0.2.1'), findsNothing);
+        expect(find.text('Last used'), findsOneWidget);
+        expect(find.byTooltip('Next path'), findsNothing);
+        expect(find.text('192.0.2.4'), findsNothing);
         await tester.tap(find.byTooltip('Close'));
         await tester.pumpAndSettle();
         expect(
@@ -2506,23 +2504,20 @@ void main() {
               ..close();
             return;
           }
-          if (req.uri.path == '/api/bridges/countries') {
+          if (req.uri.path == '/api/countries') {
             final body =
                 jsonDecode(await utf8.decodeStream(req)) as Map<String, dynamic>;
-            final items = [
-              for (final Map<String, dynamic> item in body['items'] as List)
-                {
-                  ...item,
-                  if (item['label'] == 'Bridge 1') ...{
-                    'country': 'KZ',
-                    'countryMeasured': true,
-                  } else
-                    'country': 'NL',
-                },
-            ];
+            expect(
+              body['addresses'],
+              unorderedEquals(['198.51.100.9', '198.51.100.10']),
+            );
             req.response
               ..headers.contentType = ContentType.json
-              ..write(jsonEncode({'items': items}))
+              ..write(
+                jsonEncode({
+                  'countries': {'198.51.100.9': 'KZ'},
+                }),
+              )
               ..close();
             return;
           }
@@ -2566,7 +2561,7 @@ void main() {
           hop: ConfigNode(
             id: 'b2',
             protocol: 'vless',
-            remark: 'Hop-2',
+            remark: '\u{1F1FA}\u{1F1E6} Hop-2',
             address: '198.51.100.10',
             port: 443,
             rawUri: 'vless://id@198.51.100.10:443#Hop-2',
@@ -2574,6 +2569,8 @@ void main() {
           hopDelayMs: 100,
           chainDelayMs: 210,
           testedAt: 2,
+          // Found by an older version, which asked where the traffic comes out.
+          country: 'PL',
         );
 
         final storage = MemoryAppStorage(
@@ -2626,14 +2623,13 @@ void main() {
             line.text: line.country,
         };
         expect(countries['198.51.100.9 · VLESS TCP'], 'KZ');
-        expect(countries['198.51.100.10 · VLESS TCP'], 'NL');
+        expect(countries['198.51.100.10 · VLESS TCP'], 'UA');
 
         // In storage and listed first under Saved
         final persisted = await storage.load();
         expect(persisted.savedBridges.map((c) => c.hop.id).toList(), ['b2']);
-        expect(persisted.savedBridges.single.country, 'NL');
-        expect(persisted.savedBridges.single.countryMeasured, isFalse);
-        expect(persisted.bridges.first.countryMeasured, isTrue);
+        expect(persisted.savedBridges.single.country, 'UA');
+        expect(persisted.bridges.first.country, 'KZ');
         expect(find.text('Saved'), findsOneWidget);
         expect(
           tester.getTopLeft(find.text('Bridge 2')).dy,
@@ -3608,6 +3604,25 @@ void main() {
     expect(restored.label, 'Tor Snowflake');
     expect(restored.speedBytesPerSec, 2048);
     expect(restored.torCircuits.single.relays.single.ip, '192.0.2.1');
+
+    final live = ProxyChainItem.torResult(const {
+      'method': 'snowflake',
+      'speedBytesPerSec': 0,
+      'testedAt': 0,
+      'circuits': [
+        {
+          'id': '9',
+          'relays': [
+            {'ip': '192.0.2.9', 'country': 'SE'},
+          ],
+        },
+      ],
+    });
+    expect(restored.sameCircuit(live), isFalse);
+    final moved = restored.withCircuitsOf(live);
+    expect(moved.sameCircuit(live), isTrue);
+    expect(moved.server.address, '192.0.2.9');
+    expect(moved.speedBytesPerSec, 2048);
     expect(AppStateData.fromJson(const {}).torResult, isNull);
   });
 

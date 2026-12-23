@@ -13,7 +13,6 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
-	"github.com/choriconnect/chori-core/pkg/xraywrap"
 )
 
 type Server struct {
@@ -57,6 +56,12 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/fragment-scan/stop", s.auth(s.handleFragmentScanStop))
 	mux.HandleFunc("/api/fragment-scan/snapshot", s.auth(s.handleFragmentScanSnapshot))
 	mux.HandleFunc("/api/speedtest/start", s.auth(s.handleDirectSpeedStart))
+	mux.HandleFunc("GET /api/home-country", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"country": s.Engine.HomeCountry(r.Context())})
+	}))
+	mux.HandleFunc("GET /api/lan-ip", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"ip": s.Engine.LanIP()})
+	}))
 	mux.HandleFunc("GET /api/tor/circuits", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"circuits": s.Engine.TorCircuits(r.Context())})
 	}))
@@ -78,19 +83,15 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	mux.HandleFunc("/api/speedtest/stop", s.auth(s.handleDirectSpeedStop))
 	mux.HandleFunc("/api/saved-retest/start", s.auth(s.handleSavedRetestStart))
 	mux.HandleFunc("/api/saved-retest/stop", s.auth(s.handleSavedRetestStop))
-	mux.HandleFunc("POST /api/bridges/countries", s.auth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/countries", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Items []model.ProxyChainItem `json:"items"`
+			Addresses []string `json:"addresses"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := xraywrap.FindCountries(r.Context(), req.Items); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, req)
+		writeJSON(w, http.StatusOK, map[string]any{"countries": s.Engine.Countries(r.Context(), req.Addresses)})
 	}))
 	mux.HandleFunc("POST /api/routes/forget", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

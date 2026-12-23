@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -63,6 +64,9 @@ class SettingsPage extends StatelessWidget {
     this.vpnBlock,
     this.onChangeCode,
     this.accountName,
+    this.loadLanIp,
+    this.onShareLan,
+    this.isVisible = true,
   });
 
   final AppSettingsData settings;
@@ -81,9 +85,21 @@ class SettingsPage extends StatelessWidget {
   /// Android's own block for apps without the VPN, see [VpnBlockSetting].
   final Widget? vpnBlock;
 
+  /// Finds this device's address on the local network, empty without one.
+  final Future<String> Function()? loadLanIp;
+
+  /// Shares the proxy at that address.
+  final ValueChanged<String>? onShareLan;
+
+  /// The address is looked up again each time the page is shown.
+  final bool isVisible;
+
   @override
   Widget build(BuildContext context) {
     return _SettingsForm(
+      loadLanIp: loadLanIp,
+      onShareLan: onShareLan,
+      isVisible: isVisible,
       mainConfigUri: settings.mainConfigUri,
       bootstrapProxy: settings.bootstrapProxy,
       dnsServer: settings.dnsServer,
@@ -232,7 +248,14 @@ class _SettingsForm extends StatefulWidget {
     this.onChangeCode,
     this.accountName,
     this.onClose,
+    this.loadLanIp,
+    this.onShareLan,
+    this.isVisible = true,
   });
+
+  final Future<String> Function()? loadLanIp;
+  final ValueChanged<String>? onShareLan;
+  final bool isVisible;
 
   final VoidCallback? onChangeCode;
   final String? accountName;
@@ -292,7 +315,27 @@ class _SettingsFormState extends State<_SettingsForm> {
   final GlobalKey _proxyPortRowKey = GlobalKey();
   final FocusNode _proxyPortFocusNode = FocusNode();
 
+  /// Null until it was looked up, empty without a local network.
+  String? _lanIp;
+
   bool get _isAutoSave => !widget.showDialogHeader;
+
+  Future<String> _refreshLanIp() async {
+    final String ip;
+    try {
+      ip = await widget.loadLanIp?.call() ?? '';
+    } catch (_) {
+      // The core may be restarting. Keep the last known address.
+      return _lanIp ?? '';
+    }
+    if (mounted && ip != _lanIp) setState(() => _lanIp = ip);
+    return ip;
+  }
+
+  Future<void> _shareLan() async {
+    final ip = await _refreshLanIp();
+    if (mounted && ip.isNotEmpty) widget.onShareLan?.call(ip);
+  }
 
   @override
   void initState() {
@@ -320,11 +363,18 @@ class _SettingsFormState extends State<_SettingsForm> {
     _allowLan = widget.allowLan;
     _runAtStartup = widget.runAtStartup;
     _closeBehavior = widget.closeBehavior;
+    if (_canLoadLanIp(widget)) unawaited(_refreshLanIp());
   }
+
+  static bool _canLoadLanIp(_SettingsForm form) =>
+      form.isVisible && form.loadLanIp != null;
 
   @override
   void didUpdateWidget(covariant _SettingsForm oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_canLoadLanIp(widget) && !_canLoadLanIp(oldWidget)) {
+      unawaited(_refreshLanIp());
+    }
     if (oldWidget.mainConfigUri != widget.mainConfigUri ||
         oldWidget.bootstrapProxy != widget.bootstrapProxy ||
         oldWidget.dnsServer != widget.dnsServer ||
@@ -763,6 +813,20 @@ class _SettingsFormState extends State<_SettingsForm> {
             _SwitchRow(
               switchKey: const ValueKey('allow_lan_switch'),
               label: 'Allow LAN devices',
+              note: _lanIp == '' ? 'No local network' : _lanIp,
+              action:
+                  _allowLan &&
+                      (_lanIp ?? '').isNotEmpty &&
+                      widget.onShareLan != null
+                  ? IconButton(
+                      key: const ValueKey('share_lan_button'),
+                      tooltip: 'Share config',
+                      onPressed: () => unawaited(_shareLan()),
+                      iconSize: 20,
+                      color: ChoriTheme.paletteOf(context).mutedInk,
+                      icon: const Icon(Icons.qr_code_2_rounded),
+                    )
+                  : null,
               value: _allowLan,
               onChanged: _setAllowLan,
             ),
@@ -1343,12 +1407,18 @@ class _SwitchRow extends StatelessWidget {
   const _SwitchRow({
     this.switchKey,
     required this.label,
+    this.note,
+    this.action,
     required this.value,
     required this.onChanged,
   });
 
   final Key? switchKey;
   final String label;
+  final String? note;
+
+  /// A button before the switch.
+  final Widget? action;
   final bool value;
   final ValueChanged<bool> onChanged;
 
@@ -1356,8 +1426,15 @@ class _SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return _PlainRow(
       label: label,
+      note: note,
       onTap: () => onChanged(!value),
-      trailing: Switch(key: switchKey, value: value, onChanged: onChanged),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (action != null) ...[action!, const SizedBox(width: 4)],
+          Switch(key: switchKey, value: value, onChanged: onChanged),
+        ],
+      ),
     );
   }
 }

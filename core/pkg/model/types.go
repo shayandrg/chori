@@ -65,10 +65,8 @@ type ProxyChainItem struct {
 	ChainDelayMs     int        `json:"chainDelayMs"`
 	SpeedBytesPerSec int64      `json:"speedBytesPerSec"`
 	TestedAt         int64      `json:"testedAt"`
-	// Two letters, for a bridge.
+	// Two letters: where the address of Hop is.
 	Country string `json:"country,omitempty"`
-	// Asked through the bridge, and not guessed from its address or name.
-	CountryMeasured bool `json:"countryMeasured,omitempty"`
 }
 
 // ScanProgress tracks real-time progress across baseline speedtest, fetch, TCP pre-filter, real delay, chain ping, and bridge speedtest.
@@ -357,12 +355,15 @@ type VPNGateTest struct {
 type PsiphonRoute struct {
 	Transport string `json:"transport"`
 	IP        string `json:"ip,omitempty"`
+	Country   string `json:"country,omitempty"` // two letters, of IP
 }
 
 // WarpRoute is how a connected WARP runs, and the gateway it runs to.
 type WarpRoute struct {
 	Variant  string `json:"variant"`
 	Endpoint string `json:"endpoint,omitempty"`
+	// Country has two letters: where the gateway's address is.
+	Country string `json:"country,omitempty"`
 }
 
 type TorRelay struct {

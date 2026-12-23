@@ -141,7 +141,8 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 		if node.Username != "" || node.Password != "" {
 			return "socks5://" + url.UserPassword(node.Username, node.Password).String() + "@" + hostPort + frag, nil
 		}
-		return "socks5://" + hostPort + frag, nil
+		// v2rayN and v2rayNG do not know socks5://.
+		return "socks://" + hostPort + frag, nil
 
 	case "http":
 		scheme := "http"

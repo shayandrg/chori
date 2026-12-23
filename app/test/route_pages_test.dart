@@ -18,10 +18,12 @@ ProxyChainItem _route(
   String protocol = 'vless',
   String network = 'ws',
   String remark = '',
+  String country = '',
   Map<String, dynamic> rawJson = const {},
 }) => ProxyChainItem(
   index: 1,
   label: label,
+  country: country,
   hop: ConfigNode(
     id: id,
     protocol: protocol,
@@ -46,12 +48,13 @@ final _expected = {
   'warp': ('WARP HTTP/2', '162.159.198.218 · MASQUE TCP'),
   'psiphon': ('Psiphon', 'Through a CDN'),
   'vpnGate': ('vpn395594089', '203.0.113.5 · OpenVPN UDP'),
-  if (Platform.isWindows) 'tor': ('Tor direct', '203.0.113.8 · 3 relays'),
+  if (Platform.isWindows) 'tor': ('Tor direct', '203.0.113.8'),
 };
 const _countries = {
-  'fragment': 'PL',
-  'cdn': 'PL',
+  'fragment': 'US',
+  'cdn': 'CA',
   'bridge': 'GB',
+  'warp': 'US',
   'vpnGate': 'BY',
   'tor': 'FR',
 };
@@ -72,13 +75,17 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
             remark: '\u{1F1EC}\u{1F1E7} Join the channel',
           ),
       ],
-      cdnItems: [if (scanned) _route('cdn-cf-1', 'Cloudflare 1', '192.0.2.38')],
+      cdnItems: [
+        if (scanned)
+          _route('cdn-cf-1', 'Cloudflare 1', '192.0.2.38', country: 'CA'),
+      ],
       fragmentItems: [
         if (scanned)
           _route(
             'frag-tls-record-48',
             'Fragment 105',
             '104.18.139.67',
+            country: 'US',
             rawJson: const {
               'fragment': {'layer': 'tls', 'tlsMode': 'record_48'},
             },
@@ -90,6 +97,7 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
               results: {
                 'h2': WarpResult(
                   endpoint: '162.159.198.218:443',
+                  country: 'US',
                   speedBytesPerSec: 1335102,
                   testedAt: _now,
                 ),
@@ -201,6 +209,7 @@ void main() {
         final info = tester.widget<FlagText>(line);
         expect(info.text, server, reason: '$page $key');
         expect(info.country, _countries[key] ?? '', reason: '$page $key');
+        expect(info.path, key == 'tor' ? ['FR', 'US', 'DE'] : isEmpty);
         expect(
           tester.getTopLeft(line).dy,
           greaterThan(tester.getTopLeft(title).dy),

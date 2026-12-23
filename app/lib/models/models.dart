@@ -12,23 +12,34 @@ const String kFastlyMainConfigUri = 'preset:fastly';
 
 const String kDefaultMainConfigUri = kCloudflareMainConfigUri;
 
-/// Where the server behind both presets is. Every Fragment and CDN route ends
-/// there, whatever the address of its CDN edge says.
-const String kExitCountry = 'PL';
-
 enum MainConfigPreset {
   cloudflare(
     'PL4 - Cloudflare',
     'VLESS · WebSocket · TLS (Default)',
     kCloudflareMainConfigUri,
+    country: 'PL',
   ),
-  fastly('PL4 - Fastly', 'VMess · WebSocket', kFastlyMainConfigUri),
+  fastly(
+    'PL4 - Fastly',
+    'VMess · WebSocket',
+    kFastlyMainConfigUri,
+    country: 'PL',
+  ),
   custom('Custom Config', 'Enter a custom VLESS, VMess, or Trojan URI', '');
 
-  const MainConfigPreset(this.label, this.subtitle, this.uri);
+  const MainConfigPreset(
+    this.label,
+    this.subtitle,
+    this.uri, {
+    this.country = '',
+  });
   final String label;
   final String subtitle;
   final String uri;
+
+  /// Two letters: where the server is. Its address is a CDN's, so that one
+  /// says nothing.
+  final String country;
 
   static MainConfigPreset fromUri(String uri) {
     final trimmed = uri.trim();
@@ -405,17 +416,21 @@ const Map<String, String> warpVariantNames = {
 
 /// How the connected WARP runs.
 class WarpRoute {
-  const WarpRoute(this.variant, this.endpoint);
+  const WarpRoute(this.variant, this.endpoint, {this.country = ''});
 
   final String variant;
 
   /// The Cloudflare gateway, as `ip:port`.
   final String endpoint;
 
+  /// Two letters: where the gateway's address is.
+  final String country;
+
   RouteServer get server {
     final colon = endpoint.lastIndexOf(':');
-    if (colon < 0) return RouteServer(address: endpoint);
+    if (colon < 0) return RouteServer(country: country, address: endpoint);
     return RouteServer(
+      country: country,
       address: endpoint.substring(0, colon).replaceAll(RegExp(r'[\[\]]'), ''),
       details: [
         switch (variant) {
@@ -432,6 +447,7 @@ class WarpRoute {
 class WarpResult {
   const WarpResult({
     this.endpoint = '',
+    this.country = '',
     this.speedBytesPerSec = 0,
     this.error = '',
     this.skipped = false,
@@ -439,6 +455,7 @@ class WarpResult {
   });
 
   final String endpoint;
+  final String country;
   final int speedBytesPerSec;
   final String error;
 
@@ -452,6 +469,7 @@ class WarpResult {
           warpVariantNames.containsKey(r['variant']))
         r['variant'] as String: WarpResult(
           endpoint: r['endpoint'] as String? ?? '',
+          country: r['country'] as String? ?? '',
           speedBytesPerSec: (r['speedBytesPerSec'] as num?)?.toInt() ?? 0,
           error: r['error'] as String? ?? '',
           skipped: r['skipped'] == true,
@@ -494,6 +512,26 @@ class WarpTests {
         running: running,
       );
 
+  /// These tests with the country of each gateway, by its IP.
+  WarpTests withCountries(Map<String, String> countries) => WarpTests(
+    results: {
+      for (final MapEntry(key: variant, value: r) in results.entries)
+        variant: WarpResult(
+          endpoint: r.endpoint,
+          country:
+              countries[WarpRoute(variant, r.endpoint).server.address] ??
+              r.country,
+          speedBytesPerSec: r.speedBytesPerSec,
+          error: r.error,
+          skipped: r.skipped,
+          testedAt: r.testedAt,
+        ),
+    },
+    testing: testing,
+    running: running,
+    error: error,
+  );
+
   int get testedAt =>
       results.values.fold(0, (last, r) => r.testedAt > last ? r.testedAt : last);
 
@@ -503,7 +541,11 @@ class WarpTests {
       if (e.value.speedBytesPerSec > 0)
         ProxyChainItem.warpRoute(
           e.key,
-          server: WarpRoute(e.key, e.value.endpoint).server,
+          server: WarpRoute(
+            e.key,
+            e.value.endpoint,
+            country: e.value.country,
+          ).server,
           speedBytesPerSec: e.value.speedBytesPerSec,
           testedAt: e.value.testedAt,
         ),
@@ -515,6 +557,7 @@ class WarpTests {
         {
           'variant': e.key,
           'endpoint': e.value.endpoint,
+          if (e.value.country.isNotEmpty) 'country': e.value.country,
           'speedBytesPerSec': e.value.speedBytesPerSec,
           'error': e.value.error,
           'testedAt': e.value.testedAt,
@@ -793,12 +836,17 @@ class VpnGateTests {
 class RouteServer {
   const RouteServer({
     this.country = '',
+    this.path = const [],
     this.address = '',
     this.details = const [],
   });
 
-  /// Two letters.
+  /// Two letters: where [address] is.
   final String country;
+
+  /// The countries that traffic passes, [country] first. Empty for a route
+  /// that has just the one.
+  final List<String> path;
 
   /// An IP or a host name, without a port.
   final String address;
@@ -820,7 +868,7 @@ const Map<String, String> _protocolNames = {
 };
 
 /// The country of the first flag emoji in [text].
-String _countryOfFlag(String text) {
+String countryOfFlag(String text) {
   final match = RegExp(
     '[\u{1F1E6}-\u{1F1FF}]{2}',
     unicode: true,
@@ -843,6 +891,31 @@ class ProxyChainItem {
     torCircuits: TorCircuit.parse(json),
   );
   final List<TorCircuit> torCircuits;
+
+  /// The circuit in use, or the last one that was.
+  TorCircuit? get torCircuit =>
+      torCircuits.where((c) => c.attached).firstOrNull ??
+      torCircuits.firstOrNull;
+
+  /// Whether both routes run over the same relays.
+  bool sameCircuit(ProxyChainItem? other) {
+    String path(ProxyChainItem? item) =>
+        item?.torCircuit?.relays.map((r) => r.ip).join(' ') ?? '';
+    return path(this) == path(other);
+  }
+
+  /// This Tor result with the circuits that [live] runs over now.
+  ProxyChainItem withCircuitsOf(ProxyChainItem live) => ProxyChainItem(
+    index: index,
+    label: label,
+    hop: hop,
+    torMethod: torMethod,
+    torCircuits: live.torCircuits,
+    hopDelayMs: hopDelayMs,
+    chainDelayMs: chainDelayMs,
+    speedBytesPerSec: speedBytesPerSec,
+    testedAt: testedAt,
+  );
 
   /// How Tor is reached: `direct`, `obfs4`, `webtunnel` or `snowflake`.
   /// Empty until a scan has picked one.
@@ -998,7 +1071,6 @@ class ProxyChainItem {
     this.relays = const [],
     this.relayPicked = false,
     this.country = '',
-    this.countryMeasured = false,
     RouteServer? server,
     required this.hopDelayMs,
     required this.chainDelayMs,
@@ -1025,22 +1097,19 @@ class ProxyChainItem {
             );
     }
     if (isTor) {
-      final circuit =
-          torCircuits.where((c) => c.attached).firstOrNull ??
-          torCircuits.firstOrNull;
-      final entry = circuit?.relays.firstOrNull;
-      return entry == null
+      final relays = torCircuit?.relays ?? const [];
+      return relays.isEmpty
           ? const RouteServer()
           : RouteServer(
-              country: entry.country,
-              address: entry.ip,
-              details: ['${circuit!.relays.length} relays'],
+              country: relays.first.country,
+              path: [for (final relay in relays) relay.country],
+              address: relays.first.ip,
             );
     }
     if (hasHelper) return _server ?? const RouteServer();
     if (isFragment) {
       return RouteServer(
-        country: kExitCountry,
+        country: country,
         address: hop.address,
         details: [
           [
@@ -1053,11 +1122,7 @@ class ProxyChainItem {
     final protocol = _protocolNames[hop.protocol.toLowerCase()] ?? hop.protocol;
     final transport = hop.transportLabel;
     return RouteServer(
-      country: isCdn
-          ? kExitCountry
-          : country.isNotEmpty
-          ? country
-          : _countryOfFlag(hop.remark),
+      country: country.isNotEmpty ? country : countryOfFlag(hop.remark),
       address: hop.address,
       details: [
         [
@@ -1068,20 +1133,15 @@ class ProxyChainItem {
     );
   }
 
-  /// Two letters, for a bridge: where its traffic comes out.
+  /// Two letters, for a bridge, CDN or Fragment route: where the address of
+  /// [hop] is. Its traffic can come out somewhere else.
   final String country;
 
-  /// The core asked through the bridge. Otherwise [country] is a guess from
-  /// its address or name.
-  final bool countryMeasured;
-
-  /// This bridge with the country the core found for it.
-  ProxyChainItem withCountryOf(ProxyChainItem found) => ProxyChainItem(
+  ProxyChainItem withCountry(String country) => ProxyChainItem(
     index: index,
     label: label,
     hop: hop,
-    country: found.country,
-    countryMeasured: found.countryMeasured,
+    country: country,
     hopDelayMs: hopDelayMs,
     chainDelayMs: chainDelayMs,
     speedBytesPerSec: speedBytesPerSec,
@@ -1158,13 +1218,11 @@ class ProxyChainItem {
       speedBytesPerSec: (json['speedBytesPerSec'] as num?)?.toInt() ?? 0,
       testedAt: (json['testedAt'] as num?)?.toInt() ?? 0,
       country: (json['country'] as String?) ?? '',
-      countryMeasured: json['countryMeasured'] == true,
     );
   }
 
   Map<String, dynamic> toJson() => {
     if (country.isNotEmpty) 'country': country,
-    if (countryMeasured) 'countryMeasured': true,
     'index': index,
     'label': label,
     'hop': hop.toJson(),
@@ -1350,12 +1408,16 @@ class ScanProgress {
 
 /// The Psiphon server a connection runs over. [ip] is empty until it is known.
 class PsiphonRoute {
-  const PsiphonRoute(this.transport, this.ip);
+  const PsiphonRoute(this.transport, this.ip, {this.country = ''});
 
   final String transport;
   final String ip;
 
+  /// Two letters: where [ip] is.
+  final String country;
+
   RouteServer get server => RouteServer(
+    country: country,
     address: ip,
     details: [
       if (transport.isNotEmpty)
@@ -1433,6 +1495,7 @@ class EngineStatus {
         final Map<String, dynamic> r => WarpRoute(
           r['variant'] as String? ?? '',
           r['endpoint'] as String? ?? '',
+          country: r['country'] as String? ?? '',
         ),
         _ => null,
       },
@@ -1440,6 +1503,7 @@ class EngineStatus {
         final Map<String, dynamic> r => PsiphonRoute(
           r['transport'] as String? ?? '',
           r['ip'] as String? ?? '',
+          country: r['country'] as String? ?? '',
         ),
         _ => null,
       },

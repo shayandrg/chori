@@ -16,36 +16,93 @@ Future<void> showRouteShareDialog(
   required String mainConfigUri,
   required String dnsServer,
 }) {
+  final endpoint = item.hop.endpointLabel;
   return showDialog<void>(
     context: context,
-    builder: (_) => RouteShareDialog(
-      item: item,
-      client: client,
-      mainConfigUri: mainConfigUri,
-      dnsServer: dnsServer,
+    builder: (_) => ShareDialog(
+      title: item.label,
+      subtitle: item.isCdn
+          ? '${item.hop.protocol.toUpperCase()} · $endpoint'
+          : item.isFragment
+          ? 'Fragment · $endpoint'
+          : 'Bridge chain · $endpoint',
+      load: () => client.exportRoute(
+        item: item,
+        mainConfigUri: mainConfigUri,
+        direct: item.isCdn || item.isFragment,
+        dnsServer: dnsServer,
+      ),
     ),
   );
 }
 
-class RouteShareDialog extends StatefulWidget {
-  const RouteShareDialog({
-    super.key,
-    required this.item,
-    required this.client,
-    required this.mainConfigUri,
-    required this.dnsServer,
-  });
-
-  final ProxyChainItem item;
-  final CoreClient client;
-  final String mainConfigUri;
-  final String dnsServer;
-
-  @override
-  State<RouteShareDialog> createState() => _RouteShareDialogState();
+/// Shares the proxy that chori opens at [ip] with devices on the same network.
+Future<void> showLanShareDialog(
+  BuildContext context, {
+  required CoreClient client,
+  required String ip,
+  required int port,
+  required bool connected,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (_) => ShareDialog(
+      title: 'Share with LAN devices',
+      subtitle: '$ip:$port',
+      hint: connected
+          ? null
+          : 'Connect chori first, then scan with any v2ray client',
+      warning:
+          'If this IP changes, the config stops working. Set a static IP for '
+          'this device in your router.',
+      load: () => client.exportRoute(
+        item: ProxyChainItem(
+          index: 0,
+          label: 'LAN',
+          hop: ConfigNode(
+            id: 'lan',
+            protocol: 'socks',
+            remark: 'LAN',
+            address: ip,
+            port: port,
+            rawUri: '',
+          ),
+          hopDelayMs: 0,
+          chainDelayMs: 0,
+          testedAt: 0,
+        ),
+        mainConfigUri: '',
+        direct: true,
+      ),
+    ),
+  );
 }
 
-class _RouteShareDialogState extends State<RouteShareDialog> {
+class ShareDialog extends StatefulWidget {
+  const ShareDialog({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.load,
+    this.hint,
+    this.warning,
+  });
+
+  final String title;
+  final String subtitle;
+  final Future<ExportResult> Function() load;
+
+  /// Replaces the line under the QR code.
+  final String? hint;
+
+  /// What can break the config later.
+  final String? warning;
+
+  @override
+  State<ShareDialog> createState() => _ShareDialogState();
+}
+
+class _ShareDialogState extends State<ShareDialog> {
   ExportResult? _result;
   QrMatrix? _qr;
   String? _error;
@@ -65,14 +122,8 @@ class _RouteShareDialogState extends State<RouteShareDialog> {
   }
 
   Future<void> _load() async {
-    final bool isDirect = widget.item.isCdn || widget.item.isFragment;
     try {
-      final res = await widget.client.exportRoute(
-        item: widget.item,
-        mainConfigUri: widget.mainConfigUri,
-        direct: isDirect,
-        dnsServer: widget.dnsServer,
-      );
+      final res = await widget.load();
       if (!mounted) return;
       final String qrPayload =
           res.shareUri.isNotEmpty ? res.shareUri : res.xrayJson;
@@ -108,15 +159,11 @@ class _RouteShareDialogState extends State<RouteShareDialog> {
     final textTheme = Theme.of(context).textTheme;
     final res = _result;
     final bool hasUri = res != null && res.shareUri.isNotEmpty;
-    final String subtitle = widget.item.isCdn
-        ? '${widget.item.hop.protocol.toUpperCase()} · ${widget.item.hop.endpointLabel}'
-        : widget.item.isFragment
-            ? 'Fragment · ${widget.item.hop.endpointLabel}'
-            : 'Bridge chain · ${widget.item.hop.endpointLabel}';
-
     final bool isDense = _qr != null && _qr!.size > 77;
 
-    final String hint = hasUri
+    final String hint = widget.hint != null
+        ? widget.hint!
+        : hasUri
         ? 'Scan with any v2ray client'
         : _qr != null
             ? '2-hop Xray JSON · use Copy JSON for V2Box'
@@ -144,7 +191,7 @@ class _RouteShareDialogState extends State<RouteShareDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.item.label,
+                          widget.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: textTheme.titleMedium?.copyWith(
@@ -154,7 +201,7 @@ class _RouteShareDialogState extends State<RouteShareDialog> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          subtitle,
+                          widget.subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: choriMono(textTheme.bodySmall)
@@ -243,6 +290,22 @@ class _RouteShareDialogState extends State<RouteShareDialog> {
             res.note,
             textAlign: TextAlign.center,
             style: textTheme.bodySmall?.copyWith(color: p.warning),
+          ),
+        ],
+        if (widget.warning case final warning?) ...[
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_amber_rounded, size: 16, color: p.warning),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  warning,
+                  style: textTheme.bodySmall?.copyWith(color: p.warning),
+                ),
+              ),
+            ],
           ),
         ],
         const SizedBox(height: 16),

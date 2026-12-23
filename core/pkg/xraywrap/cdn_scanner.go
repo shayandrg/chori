@@ -381,6 +381,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 						ChainDelayMs:     cand.delayMs,
 						SpeedBytesPerSec: bps,
 						TestedAt:         time.Now().UnixMilli(),
+						Country:          entryCountry(ctx, cand.node, cand.resolvedIP),
 					}
 					s.mu.Lock()
 					s.items = append(s.items, item)

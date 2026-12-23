@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 
+/// The relays of one Tor circuit: the one in use, or the last one that was.
 class TorCircuitDialog extends StatefulWidget {
   const TorCircuitDialog({
     super.key,
@@ -11,8 +12,10 @@ class TorCircuitDialog extends StatefulWidget {
     this.load,
   });
 
-  final List<TorCircuit> snapshot;
+  final TorCircuit? snapshot;
   final String destination;
+
+  /// Asks for the circuits of a running Tor, the one in use first.
   final Future<List<TorCircuit>> Function()? load;
 
   @override
@@ -20,8 +23,7 @@ class TorCircuitDialog extends StatefulWidget {
 }
 
 class _TorCircuitDialogState extends State<TorCircuitDialog> {
-  late List<TorCircuit> paths = widget.snapshot;
-  int index = 0;
+  late TorCircuit? path = widget.snapshot;
   bool loading = false;
   bool live = false;
 
@@ -37,13 +39,12 @@ class _TorCircuitDialogState extends State<TorCircuitDialog> {
     try {
       current = await widget.load!();
     } catch (_) {
-      // The core may be switching routes. Keep the labelled scan snapshot.
+      // The core may be switching routes. Keep the last known circuit.
     }
     if (!mounted) return;
     setState(() {
       live = current.isNotEmpty;
-      paths = live ? current : widget.snapshot;
-      index = 0;
+      path = current.firstOrNull ?? widget.snapshot;
       loading = false;
     });
   }
@@ -52,16 +53,12 @@ class _TorCircuitDialogState extends State<TorCircuitDialog> {
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final text = Theme.of(context).textTheme;
-    final path = paths.isEmpty ? null : paths[index];
+    final relays = path?.relays;
     final source = loading
-        ? 'Checking circuits...'
-        : !live
-        ? 'At scan time'
-        : path!.attached
+        ? 'Checking circuit...'
+        : live
         ? 'In use'
-        : path.linked
-        ? 'Linked path'
-        : 'Built';
+        : 'Last used';
 
     Widget node(
       String title, {
@@ -171,46 +168,23 @@ class _TorCircuitDialogState extends State<TorCircuitDialog> {
                   ),
                 ],
               ),
-              if (path != null) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        source,
-                        style: text.bodySmall?.copyWith(
-                          color: live && path.attached
-                              ? p.success
-                              : p.subtleInk,
-                        ),
-                      ),
+              if (relays != null) ...[
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    source,
+                    style: text.bodySmall?.copyWith(
+                      color: live && !loading ? p.success : p.subtleInk,
                     ),
-                    if (paths.length > 1) ...[
-                      IconButton(
-                        tooltip: 'Previous path',
-                        onPressed: () =>
-                            setState(() => index = (index - 1) % paths.length),
-                        icon: const Icon(Icons.chevron_left_rounded),
-                      ),
-                      Text(
-                        '${index + 1} / ${paths.length}',
-                        style: choriMono(text.bodySmall),
-                      ),
-                      IconButton(
-                        tooltip: 'Next path',
-                        onPressed: () =>
-                            setState(() => index = (index + 1) % paths.length),
-                        icon: const Icon(Icons.chevron_right_rounded),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 8),
                 node('You', icon: Icons.computer_rounded),
-                for (final (i, relay) in path.relays.indexed)
+                for (final (i, relay) in relays.indexed)
                   node(
                     i == 0
                         ? 'Guard'
-                        : i == path.relays.length - 1
+                        : i == relays.length - 1
                         ? 'Exit relay'
                         : 'Middle relay',
                     relay: relay,

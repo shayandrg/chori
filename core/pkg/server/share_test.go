@@ -107,6 +107,18 @@ func TestExportEndpointDirectURIAndJSON(t *testing.T) {
 		t.Fatalf("expected classic fragment JSON, got %q", frag.XrayJSON)
 	}
 
+	lan := postExport(model.ExportRequest{
+		Label:  "LAN",
+		Direct: true,
+		Hop:    model.ConfigNode{ID: "lan", Protocol: "socks", Address: "192.168.1.20", Port: 2020},
+	})
+	if lan.ShareURI != "socks://192.168.1.20:2020#chori%20-%20LAN" {
+		t.Fatalf("got %q", lan.ShareURI)
+	}
+	if !strings.Contains(lan.XrayJSON, `"address":"192.168.1.20"`) {
+		t.Fatalf("the LAN address is missing in %q", lan.XrayJSON)
+	}
+
 	bridge := postExport(model.ExportRequest{
 		Label:         "Bridge 1",
 		Direct:        false,
