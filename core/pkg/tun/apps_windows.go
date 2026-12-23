@@ -155,10 +155,16 @@ const folderSearch = 20 * time.Second
 // searchFolders blocks the programs in selected folders.
 func (a *appSet) searchFolders(stop <-chan struct{}) {
 	deadline := time.Now().Add(folderSearch)
+	searched := map[string]bool{}
 	for _, p := range a.patterns {
 		if !strings.HasSuffix(p, `\`) {
 			continue
 		}
+		// Both names of a folder are patterns.
+		if p = realPath(p); searched[strings.ToLower(p)] {
+			continue
+		}
+		searched[strings.ToLower(p)] = true
 		_ = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
 			select {
 			case <-stop:

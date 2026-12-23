@@ -78,7 +78,7 @@ func TestAppSetFindsProgramsAgain(t *testing.T) {
 	var inFolder []string
 	a := newAppSet([]string{dir + "/"}, "", func(p string) error { inFolder = append(inFolder, p); return nil })
 	a.searchFolders(nil)
-	if len(inFolder) != 1 || !strings.EqualFold(inFolder[0], exe) {
+	if len(inFolder) != 1 || !strings.EqualFold(inFolder[0], realPath(exe)) {
 		t.Fatalf("in the folder: %q", inFolder)
 	}
 
