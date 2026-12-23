@@ -111,15 +111,13 @@ func TestWanMiniport(t *testing.T) {
 		}
 	}
 
-	var found []string
-	for guid, component := range adapterComponents() {
-		if kind := wanMiniport(`\DEVICE\`+guid, map[string]string{guid: component}); kind != "" {
-			found = append(found, kind)
-		}
+	// Windows Server may have no WAN miniports, so look for any network card.
+	interfaces, err := systemInterfaces()
+	if err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(found)
-	t.Logf("on this PC: %v", found)
-	if len(found) == 0 {
-		t.Error("Windows always has WAN miniports, but none was found")
+	installed := adapterComponents()
+	if !slices.ContainsFunc(interfaces, func(i systemInterface) bool { return installed[i.guid] != "" }) {
+		t.Errorf("no driver found for any of %+v in %v", interfaces, installed)
 	}
 }
