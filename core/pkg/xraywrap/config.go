@@ -126,6 +126,15 @@ func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, res
 		return nil, err
 	}
 
+	if node.Protocol == "hysteria" && dialerProxy == "" {
+		// Keep the real endpoint for certificate validation while giving each
+		// transport configuration a distinct Xray client cache key.
+		if tls, ok := stream["tlsSettings"].(map[string]interface{}); ok && tls["serverName"] == nil {
+			tls["serverName"] = node.Address
+		}
+		settings["address"] = hysteriaAlias(dialAddr, node, sockMark, bindIface)
+		stream["sockopt"].(map[string]interface{})["domainStrategy"] = "ForceIP"
+	}
 	ob := map[string]interface{}{
 		"tag":            tag,
 		"protocol":       protoName,

@@ -445,9 +445,7 @@ func parseHysteria2(uri string) (model.ConfigNode, string, bool) {
 	}
 	q := u.Query()
 	opener := ""
-	// fm holds Xray's finalmask. Every STUN message has these four bytes, the
-	// magic cookie, near its start.
-	if strings.Contains(strings.ToLower(q.Get("fm")), "2112a442") {
+	if hasSTUNMask(q.Get("fm")) {
 		opener = model.OpenerSTUN
 	}
 	node := model.ConfigNode{
@@ -504,7 +502,48 @@ func sanitizeRemark(remark, host string, port int) string {
 	return clean
 }
 
+// Accept only a complete STUN binding request, never arbitrary noise containing the cookie.
+func hasSTUNMask(raw string) bool {
+	var fm struct {
+		UDP []struct {
+			Type     string
+			Settings struct {
+				Noise []struct{ Type, Packet string }
+			}
+		}
+	}
+	if raw == "" || json.Unmarshal([]byte(raw), &fm) != nil {
+		return false
+	}
+	for _, mask := range fm.UDP {
+		if mask.Type != "noise" {
+			continue
+		}
+		for _, packet := range mask.Settings.Noise {
+			value := strings.ToLower(strings.TrimSpace(packet.Packet))
+			switch packet.Type {
+			case "exp":
+				if value == "<b 000100002112a442><r 12>" {
+					return true
+				}
+			case "hex":
+				if len(value) == 40 && strings.HasPrefix(value, "000100002112a442") {
+					if _, err := hex.DecodeString(value); err == nil {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func canonicalKey(n *model.ConfigNode) string {
+	suffix := ""
+	if n.Protocol == "hysteria" && (n.Opener != "" || n.CertSHA256 != "" || n.ALPN != "") {
+		b, _ := json.Marshal([]string{n.Opener, n.CertSHA256, n.ALPN})
+		suffix = "|" + string(b)
+	}
 	return strings.Join([]string{
 		n.Protocol,
 		strings.ToLower(n.Address),
@@ -520,7 +559,7 @@ func canonicalKey(n *model.ConfigNode) string {
 		n.PublicKey,
 		n.ShortID,
 		n.ServiceName,
-	}, "|")
+	}, "|") + suffix
 }
 
 func nodeHash(n *model.ConfigNode) string {

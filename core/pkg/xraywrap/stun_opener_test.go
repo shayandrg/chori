@@ -81,9 +81,9 @@ func TestSTUNOpenerPassesFilter(t *testing.T) {
 	}
 	defer prober.Close()
 
+	port := startSTUNFilter(t, server)
 	for _, opener := range []string{"", model.OpenerSTUN} {
-		// Xray keeps one client for each address, so each try has its own.
-		ob, err := BuildOutboundDetour(hysteriaNode(startSTUNFilter(t, server), pin, opener), "hop", "", "", 0, "")
+		ob, err := BuildOutboundDetour(hysteriaNode(port, pin, opener), "hop", "", "", 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,4 +215,44 @@ func startSTUNFilter(t *testing.T, server *net.UDPAddr) int {
 		}
 	}()
 	return front.LocalAddr().(*net.UDPAddr).Port
+}
+
+func TestHysteriaAutomaticSTUNSameDestination(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer page.Close()
+	server, pin := startHysteriaServer(t)
+	node := hysteriaNode(startSTUNFilter(t, server), pin, "")
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		chunk := make([]byte, 32768)
+		for i := 0; i < 256; i++ {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer download.Close()
+	p, err := NewProberWithURLs(page.URL, download.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	var stats hyStats
+	delay, ob, err := stats.probe(t.Context(), p, &node, "", 3*time.Second)
+	if err != nil || delay <= 0 || node.Opener != model.OpenerSTUN || stats.successes.Load() != 1 {
+		t.Fatalf("fallback failed: %v %s", err, stats.summary())
+	}
+	again, _, ok := parser.ParseURI(node.RawURI)
+	if !ok || again.Opener != node.Opener || again.ID != node.ID || again.CertSHA256 != pin {
+		t.Fatal("retry did not preserve the working settings")
+	}
+	speed, err := p.MeasureOutboundSpeed(t.Context(), ob, 5*time.Second)
+	if err != nil || speed <= 0 {
+		t.Fatalf("download via fallback failed: %v", err)
+	}
+	t.Logf("local delay %d ms, download %d B/s", delay, speed)
+	node.CertSHA256 = ""
+	_, _, err = stats.probe(t.Context(), p, &node, "", 3*time.Second)
+	if err == nil || stats.retries.Load() != 1 || stats.cert.Load() != 1 {
+		t.Fatalf("untrusted certificate was not reported: %v %s", err, stats.summary())
+	}
 }
