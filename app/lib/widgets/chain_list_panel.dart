@@ -1468,6 +1468,7 @@ class _RouteRow extends StatelessWidget {
                         FlagText(
                           detail,
                           country: server.country,
+                          cloudflare: server.cloudflare,
                           path: server.path,
                           style: textTheme.bodySmall?.copyWith(
                             fontSize: 12,

@@ -403,8 +403,6 @@ class TorRelay {
 
   final String ip;
   final String country;
-
-  String get flag => countryFlag(country);
 }
 
 /// The ways to run WARP, by the name the core gives each.
@@ -423,7 +421,7 @@ class WarpRoute {
   /// The Cloudflare gateway, as `ip:port`.
   final String endpoint;
 
-  /// Two letters: where the gateway's address is.
+  /// Two letters: where the gateway's datacenter is.
   final String country;
 
   RouteServer get server {
@@ -431,6 +429,7 @@ class WarpRoute {
     if (colon < 0) return RouteServer(country: country, address: endpoint);
     return RouteServer(
       country: country,
+      cloudflare: true,
       address: endpoint.substring(0, colon).replaceAll(RegExp(r'[\[\]]'), ''),
       details: [
         switch (variant) {
@@ -513,13 +512,14 @@ class WarpTests {
       );
 
   /// These tests with the country of each gateway, by its IP.
-  WarpTests withCountries(Map<String, String> countries) => WarpTests(
+  WarpTests withPlaces(Map<String, Place> places) => WarpTests(
     results: {
       for (final MapEntry(key: variant, value: r) in results.entries)
         variant: WarpResult(
           endpoint: r.endpoint,
           country:
-              countries[WarpRoute(variant, r.endpoint).server.address] ??
+              places[WarpRoute(variant, r.endpoint).server.address]
+                  ?.knownCountry ??
               r.country,
           speedBytesPerSec: r.speedBytesPerSec,
           error: r.error,
@@ -535,17 +535,21 @@ class WarpTests {
   int get testedAt =>
       results.values.fold(0, (last, r) => r.testedAt > last ? r.testedAt : last);
 
+  /// The gateway that [variant] had in its last test.
+  RouteServer? server(String variant) {
+    final r = results[variant];
+    return r == null
+        ? null
+        : WarpRoute(variant, r.endpoint, country: r.country).server;
+  }
+
   /// The variants that carried traffic, as routes.
   List<ProxyChainItem> get working => [
     for (final e in results.entries)
       if (e.value.speedBytesPerSec > 0)
         ProxyChainItem.warpRoute(
           e.key,
-          server: WarpRoute(
-            e.key,
-            e.value.endpoint,
-            country: e.value.country,
-          ).server,
+          server: server(e.key),
           speedBytesPerSec: e.value.speedBytesPerSec,
           testedAt: e.value.testedAt,
         ),
@@ -832,17 +836,35 @@ class VpnGateTests {
   };
 }
 
+/// Where an address leads.
+class Place {
+  const Place({this.country = '', this.cloudflare = false});
+
+  /// Two letters, or empty when it is unknown.
+  final String country;
+
+  /// Cloudflare has the same addresses in all its datacenters. [country] is the
+  /// one of the datacenter that answers this device.
+  final bool cloudflare;
+
+  String? get knownCountry => country.isEmpty ? null : country;
+}
+
 /// The server a route goes through, shown under the route's name.
 class RouteServer {
   const RouteServer({
     this.country = '',
+    this.cloudflare = false,
     this.path = const [],
     this.address = '',
     this.details = const [],
   });
 
-  /// Two letters: where [address] is.
+  /// Two letters: where [address] leads.
   final String country;
+
+  /// Whether [address] is one of Cloudflare's.
+  final bool cloudflare;
 
   /// The countries that traffic passes, [country] first. Empty for a route
   /// that has just the one.
@@ -1071,6 +1093,7 @@ class ProxyChainItem {
     this.relays = const [],
     this.relayPicked = false,
     this.country = '',
+    this.cloudflare = false,
     RouteServer? server,
     required this.hopDelayMs,
     required this.chainDelayMs,
@@ -1110,6 +1133,7 @@ class ProxyChainItem {
     if (isFragment) {
       return RouteServer(
         country: country,
+        cloudflare: cloudflare,
         address: hop.address,
         details: [
           [
@@ -1123,6 +1147,7 @@ class ProxyChainItem {
     final transport = hop.transportLabel;
     return RouteServer(
       country: country.isNotEmpty ? country : countryOfFlag(hop.remark),
+      cloudflare: cloudflare,
       address: hop.address,
       details: [
         [
@@ -1134,14 +1159,18 @@ class ProxyChainItem {
   }
 
   /// Two letters, for a bridge, CDN or Fragment route: where the address of
-  /// [hop] is. Its traffic can come out somewhere else.
+  /// [hop] leads. Its traffic can come out somewhere else.
   final String country;
 
-  ProxyChainItem withCountry(String country) => ProxyChainItem(
+  /// Whether the address of [hop] is one of Cloudflare's.
+  final bool cloudflare;
+
+  ProxyChainItem withPlace(Place place) => ProxyChainItem(
     index: index,
     label: label,
     hop: hop,
-    country: country,
+    country: place.country,
+    cloudflare: place.cloudflare,
     hopDelayMs: hopDelayMs,
     chainDelayMs: chainDelayMs,
     speedBytesPerSec: speedBytesPerSec,
@@ -1218,11 +1247,13 @@ class ProxyChainItem {
       speedBytesPerSec: (json['speedBytesPerSec'] as num?)?.toInt() ?? 0,
       testedAt: (json['testedAt'] as num?)?.toInt() ?? 0,
       country: (json['country'] as String?) ?? '',
+      cloudflare: json['cloudflare'] == true,
     );
   }
 
   Map<String, dynamic> toJson() => {
     if (country.isNotEmpty) 'country': country,
+    if (cloudflare) 'cloudflare': true,
     'index': index,
     'label': label,
     'hop': hop.toJson(),
@@ -1408,16 +1439,25 @@ class ScanProgress {
 
 /// The Psiphon server a connection runs over. [ip] is empty until it is known.
 class PsiphonRoute {
-  const PsiphonRoute(this.transport, this.ip, {this.country = ''});
+  const PsiphonRoute(
+    this.transport,
+    this.ip, {
+    this.country = '',
+    this.cloudflare = false,
+  });
 
   final String transport;
   final String ip;
 
-  /// Two letters: where [ip] is.
+  /// Two letters: where [ip] leads.
   final String country;
+
+  /// Whether [ip] is one of Cloudflare's.
+  final bool cloudflare;
 
   RouteServer get server => RouteServer(
     country: country,
+    cloudflare: cloudflare,
     address: ip,
     details: [
       if (transport.isNotEmpty)
@@ -1504,6 +1544,7 @@ class EngineStatus {
           r['transport'] as String? ?? '',
           r['ip'] as String? ?? '',
           country: r['country'] as String? ?? '',
+          cloudflare: r['cloudflare'] == true,
         ),
         _ => null,
       },

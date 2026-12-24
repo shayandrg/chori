@@ -453,7 +453,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				prober.MaybeRecycle()
 				if err == nil && speedBps > 0 {
 					speedHealthy.Add(1)
-					country := entryCountry(scanCtx, cand.node, cand.resolvedIP)
+					place := entryPlace(scanCtx, cand.node, cand.resolvedIP)
 
 					var addedItem *model.ProxyChainItem
 					var updatedSnapshot []model.ProxyChainItem
@@ -482,7 +482,8 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 							ChainDelayMs:     cand.chainDelayMs,
 							SpeedBytesPerSec: speedBps,
 							TestedAt:         time.Now().UnixMilli(),
-							Country:          country,
+							Country:          place.Country,
+							Cloudflare:       place.Cloudflare,
 						}
 						s.chains = append(s.chains, item)
 						sortChainsBestFirst(s.chains)

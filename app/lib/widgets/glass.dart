@@ -495,6 +495,7 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
     this.mono = false,
     this.icon,
     this.country = '',
+    this.cloudflare = false,
     this.danger = false,
   });
 
@@ -516,6 +517,9 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
 
   /// Puts this country's flag before [subtitle].
   final String country;
+
+  /// Puts Cloudflare's logo before the flag.
+  final bool cloudflare;
 
   /// Draws the row in the danger color, for an action that removes something.
   final bool danger;
@@ -630,6 +634,7 @@ class GlassMenuRow extends StatelessWidget {
     this.subtitle,
     this.icon,
     this.country = '',
+    this.cloudflare = false,
     this.hint,
     this.trailing,
     this.labelTrailing,
@@ -649,6 +654,9 @@ class GlassMenuRow extends StatelessWidget {
 
   /// Puts this country's flag before [subtitle].
   final String country;
+
+  /// Puts Cloudflare's logo before the flag.
+  final bool cloudflare;
   final String? hint;
   final Widget? trailing;
   final Widget? labelTrailing;
@@ -742,7 +750,12 @@ class GlassMenuRow extends StatelessWidget {
                         ),
                       if (subtitle case final String sub) ...[
                         const SizedBox(height: 2),
-                        FlagText(sub, country: country, style: subtitleStyle),
+                        FlagText(
+                          sub,
+                          country: country,
+                          cloudflare: cloudflare,
+                          style: subtitleStyle,
+                        ),
                       ],
                     ],
                   ),
@@ -783,6 +796,7 @@ class _GlassMenuRow<T> extends StatelessWidget {
       subtitle: option.subtitle,
       icon: option.icon,
       country: option.country,
+      cloudflare: option.cloudflare,
       danger: option.danger,
       hint: option.hint,
       trailing: option.trailing,

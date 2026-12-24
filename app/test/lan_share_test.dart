@@ -171,11 +171,11 @@ void main() {
           testedAt: 1,
         ),
       },
-    ).withCountries({'162.159.198.218': 'US'});
+    ).withPlaces(const {'162.159.198.218': Place(country: 'AM')});
     final restored = WarpTests(
       results: WarpResult.parse(jsonDecode(jsonEncode(tests.toJson()))),
     );
-    expect(restored.working.single.server.country, 'US');
+    expect(restored.working.single.server.country, 'AM');
     expect(restored.working.single.server.address, '162.159.198.218');
 
     final psiphon = EngineStatus.fromJson(const {

@@ -16,4 +16,8 @@ icon grid.
   The water under the bridge is left out.
   https://iconoven.com/icons
 
+The Cloudflare logo beside a flag is drawn by the app, not by this font. It is
+`devicon:cloudflare`, Devicon, MIT.
+https://github.com/devicons/devicon/blob/master/LICENSE
+
 The logos are trademarks of their owners.

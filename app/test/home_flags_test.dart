@@ -6,6 +6,7 @@ import 'package:chori_connect/models/models.dart';
 import 'package:chori_connect/theme/app_theme.dart';
 import 'package:chori_connect/widgets/connection_deck.dart';
 import 'package:chori_connect/widgets/country_flag.dart';
+import 'package:chori_connect/widgets/route_icons.dart';
 
 void main() {
   // Without its font a flag is twice as wide as on a real screen.
@@ -48,7 +49,7 @@ void main() {
             chains: const [],
             mainConfigUri: config,
             homeCountry: home,
-            customExitCountry: customExit,
+            customExit: Place(country: customExit),
             busyConnecting: false,
             connectError: '',
             onModeChanged: (_) {},
@@ -125,6 +126,25 @@ void main() {
     expect(flag.bottom, greaterThan(icon.bottom));
     expect(flag.left, greaterThan(icon.center.dx));
     expect(flag.top, greaterThan(icon.center.dy));
+  });
+
+  testWidgets('Only a route over Cloudflare has its logo, left of the flag', (
+    tester,
+  ) async {
+    await flags(tester, chain: bridge);
+    expect(find.byType(CloudflareLogo), findsNothing);
+
+    await flags(
+      tester,
+      chain: bridge.withPlace(const Place(country: 'AM', cloudflare: true)),
+    );
+    final logo = tester.getRect(find.byType(CloudflareLogo));
+    final flag = tester.getRect(find.byType(CountryFlag).at(1));
+    final icon = tester.getRect(find.byKey(const ValueKey('route_method_icon')));
+    expect(logo.right, lessThan(flag.left));
+    expect(logo.center.dy, closeTo(flag.center.dy, 1));
+    expect(logo.top, greaterThan(icon.bottom - 1));
+    expect(flag.right, greaterThan(icon.right));
   });
 
   testWidgets('WARP and Psiphon show the gateway that is in use', (

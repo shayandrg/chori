@@ -365,8 +365,11 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 		alive := testErr == nil && speedBps > 0
 		updated := it
 		updated.TestedAt = time.Now().UnixMilli()
-		if country := entryCountry(ctx, it.Hop, resolvedIP); country != "" {
-			updated.Country = country
+		if place := entryPlace(ctx, it.Hop, resolvedIP); place != (Place{}) {
+			updated.Cloudflare = place.Cloudflare
+			if place.Country != "" {
+				updated.Country = place.Country
+			}
 		}
 		if alive {
 			speedHealthy.Add(1)

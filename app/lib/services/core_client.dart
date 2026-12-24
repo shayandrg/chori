@@ -244,16 +244,24 @@ class CoreClient {
     await _request('POST', '/api/routes/forget', body: {'id': id});
   }
 
-  /// The two-letter country of each of [addresses], IPs or host names, that is
-  /// known.
-  Future<Map<String, String>> countriesOf(Iterable<String> addresses) async {
+  /// Where each of [addresses], IPs or host names, leads. Unknown ones are left
+  /// out.
+  Future<Map<String, Place>> placesOf(Iterable<String> addresses) async {
     final json = await _request(
       'POST',
       '/api/countries',
       timeout: const Duration(minutes: 1),
       body: {'addresses': addresses.toList()},
     );
-    return Map<String, String>.from(json['countries'] as Map);
+    final countries = json['countries'] as Map<String, dynamic>;
+    final cloudflare = (json['cloudflare'] as List?) ?? const [];
+    return {
+      for (final address in {...countries.keys, ...cloudflare.cast<String>()})
+        address: Place(
+          country: countries[address] as String? ?? '',
+          cloudflare: cloudflare.contains(address),
+        ),
+    };
   }
 
   Future<ExportResult> exportRoute({

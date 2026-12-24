@@ -748,6 +748,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 			if num <= 0 {
 				num = 99 + int(healthyCount)
 			}
+			place := entryPlace(ctx, cand.node, cand.resolvedIP)
 			item := model.ProxyChainItem{
 				Index:            num,
 				Label:            label,
@@ -756,7 +757,8 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 				ChainDelayMs:     cand.delayMs,
 				SpeedBytesPerSec: bps,
 				TestedAt:         time.Now().UnixMilli(),
-				Country:          entryCountry(ctx, cand.node, cand.resolvedIP),
+				Country:          place.Country,
+				Cloudflare:       place.Cloudflare,
 			}
 			s.mu.Lock()
 			s.items = append(s.items, item)

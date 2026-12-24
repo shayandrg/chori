@@ -91,7 +91,7 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"countries": s.Engine.Countries(r.Context(), req.Addresses)})
+		writeJSON(w, http.StatusOK, newCountriesReply(s.Engine.Places(r.Context(), req.Addresses)))
 	}))
 	mux.HandleFunc("POST /api/routes/forget", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

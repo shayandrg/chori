@@ -2520,6 +2520,7 @@ void main() {
               ..write(
                 jsonEncode({
                   'countries': {'198.51.100.9': 'KZ'},
+                  'cloudflare': ['198.51.100.9'],
                 }),
               )
               ..close();
@@ -2634,6 +2635,8 @@ void main() {
         expect(persisted.savedBridges.map((c) => c.hop.id).toList(), ['b2']);
         expect(persisted.savedBridges.single.country, 'UA');
         expect(persisted.bridges.first.country, 'KZ');
+        expect(persisted.bridges.first.cloudflare, isTrue);
+        expect(persisted.savedBridges.single.cloudflare, isFalse);
         expect(find.text('Saved'), findsOneWidget);
         expect(
           tester.getTopLeft(find.text('Bridge 2')).dy,

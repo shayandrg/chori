@@ -19,11 +19,13 @@ ProxyChainItem _route(
   String network = 'ws',
   String remark = '',
   String country = '',
+  bool cloudflare = false,
   Map<String, dynamic> rawJson = const {},
 }) => ProxyChainItem(
   index: 1,
   label: label,
   country: country,
+  cloudflare: cloudflare,
   hop: ConfigNode(
     id: id,
     protocol: protocol,
@@ -86,6 +88,7 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
             'Fragment 105',
             '104.18.139.67',
             country: 'US',
+            cloudflare: true,
             rawJson: const {
               'fragment': {'layer': 'tls', 'tlsMode': 'record_48'},
             },
@@ -210,6 +213,11 @@ void main() {
         expect(info.text, server, reason: '$page $key');
         expect(info.country, _countries[key] ?? '', reason: '$page $key');
         expect(info.path, key == 'tor' ? ['FR', 'US', 'DE'] : isEmpty);
+        expect(
+          info.cloudflare,
+          ['fragment', 'warp'].contains(key),
+          reason: '$page $key',
+        );
         expect(
           tester.getTopLeft(line).dy,
           greaterThan(tester.getTopLeft(title).dy),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../theme/app_theme.dart';
+import 'country_flag.dart';
 
 /// The relays of one Tor circuit: the one in use, or the last one that was.
 class TorCircuitDialog extends StatefulWidget {
@@ -116,13 +117,7 @@ class _TorCircuitDialogState extends State<TorCircuitDialog> {
             ),
           ),
           if (relay != null && relay.country.isNotEmpty) ...[
-            Text(
-              relay.flag,
-              style: const TextStyle(
-                fontFamily: 'TorCountryFlags',
-                fontSize: 18,
-              ),
-            ),
+            CountryFlag(relay.country),
             const SizedBox(width: 6),
             Text(
               relay.country,

@@ -338,11 +338,19 @@ func TestConnectingTakesOverFromAWarpTest(t *testing.T) {
 }
 
 func TestWarpRouteCountryIsItsGateway(t *testing.T) {
+	eng := New()
 	for endpoint, want := range map[string]string{
-		"162.159.198.218:443": "US", "192.0.2.77:443": "", "": "",
+		"193.0.6.139:443": "NL", "192.0.2.77:443": "", "": "",
 	} {
-		if got := warpRoute("h2", endpoint); got.Country != want || got.Endpoint != endpoint {
+		eng.status.WarpRoute = &model.WarpRoute{Variant: "h2", Endpoint: endpoint}
+		eng.publishWarpCountry()
+		if got := eng.Status().WarpRoute; got.Country != want || got.Endpoint != endpoint {
 			t.Errorf("%q: %+v", endpoint, got)
 		}
+	}
+	eng.status.WarpRoute = nil
+	eng.publishWarpCountry()
+	if got := eng.Status().WarpRoute; got != nil {
+		t.Errorf("without WARP: %+v", got)
 	}
 }

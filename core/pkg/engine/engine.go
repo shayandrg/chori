@@ -527,7 +527,12 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	}
 
 	var nextWarp *warpclient.Client
-	defer func() { e.settleWarp(nextWarp, result, connectErr) }()
+	defer func() {
+		e.settleWarp(nextWarp, result, connectErr)
+		if connectErr == nil {
+			result.WarpRoute = e.Status().WarpRoute
+		}
+	}()
 	var nextPsiphon *psiphonclient.Client
 	defer func() {
 		e.psiphon.settle(nextPsiphon, result, connectErr)

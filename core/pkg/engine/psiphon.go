@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
-	"github.com/choriconnect/chori-core/pkg/ipcountry"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/psiphonclient"
 	"github.com/choriconnect/chori-core/pkg/tun"
@@ -161,7 +160,8 @@ func (e *Engine) publishPsiphonRoute() {
 	var route *model.PsiphonRoute
 	if c := e.psiphon.inUse(); c != nil && e.status.Connected && e.status.ActiveChainID == psiphonID {
 		ip := c.IP()
-		route = &model.PsiphonRoute{Transport: c.Protocol(), IP: ip, Country: ipcountry.Of(ip)}
+		place := e.placeOf(ip, e.publishPsiphonRoute)
+		route = &model.PsiphonRoute{Transport: c.Protocol(), IP: ip, Country: place.Country, Cloudflare: place.Cloudflare}
 	}
 	old := e.status.PsiphonRoute
 	changed := (old == nil) != (route == nil) || old != nil && *old != *route

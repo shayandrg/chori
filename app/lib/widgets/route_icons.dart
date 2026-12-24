@@ -28,6 +28,107 @@ extension RouteModeIcon on RouteMode {
   };
 }
 
+/// Cloudflare's logo in its own colors, Iconify `devicon:cloudflare` without the
+/// empty space around it.
+class CloudflareLogo extends StatelessWidget {
+  const CloudflareLogo({super.key, required this.width});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Cloudflare',
+    image: true,
+    child: CustomPaint(
+      size: Size(width, width * _CloudflarePainter.heightPerWidth),
+      painter: const _CloudflarePainter(),
+    ),
+  );
+}
+
+class _CloudflarePainter extends CustomPainter {
+  const _CloudflarePainter();
+
+  static const bounds = Rect.fromLTRB(2, 35.9, 126, 92.1);
+  static const heightPerWidth = (92.1 - 35.9) / (126 - 2);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / bounds.width);
+    canvas.translate(-bounds.left, -bounds.top);
+
+    final gap = Path()
+      ..moveTo(115.679, 69.288)
+      ..relativeLineTo(-15.591, -8.94)
+      ..relativeLineTo(-2.689, -1.163)
+      ..relativeLineTo(-63.781, 0.436)
+      ..relativeLineTo(0, 32.381)
+      ..relativeLineTo(82.061, 0)
+      ..close();
+    canvas.drawPath(gap, Paint()..color = const Color(0xFFFFFFFF));
+
+    final cloud = Path()
+      ..moveTo(87.295, 89.022)
+      ..relativeCubicTo(0.763, -2.617, 0.472, -5.015, -0.8, -6.796)
+      ..relativeCubicTo(-1.163, -1.635, -3.125, -2.58, -5.488, -2.689)
+      ..relativeLineTo(-44.737, -0.581)
+      ..relativeCubicTo(-0.291, 0, -0.545, -0.145, -0.691, -0.363)
+      ..relativeCubicTo(-0.146, -0.218, -0.182, -0.509, -0.109, -0.8)
+      ..relativeCubicTo(0.145, -0.436, 0.581, -0.763, 1.054, -0.8)
+      ..relativeLineTo(45.137, -0.581)
+      ..relativeCubicTo(5.342, -0.254, 11.157, -4.579, 13.192, -9.885)
+      ..relativeLineTo(2.58, -6.723)
+      ..relativeCubicTo(0.109, -0.291, 0.145, -0.581, 0.073, -0.872)
+      ..relativeCubicTo(-2.906, -13.158, -14.644, -22.97, -28.672, -22.97)
+      ..relativeCubicTo(-12.938, 0, -23.913, 8.359, -27.838, 19.952)
+      ..relativeArcToPoint(
+        const Offset(-9.267, -2.58),
+        radius: const Radius.circular(13.35),
+        clockwise: false,
+      )
+      ..relativeCubicTo(-6.215, 0.618, -11.193, 5.597, -11.811, 11.811)
+      ..relativeCubicTo(-0.145, 1.599, -0.036, 3.162, 0.327, 4.615)
+      ..cubicTo(10.104, 70.051, 2, 78.337, 2, 88.549)
+      ..relativeCubicTo(0, 0.909, 0.073, 1.817, 0.182, 2.726)
+      ..relativeArcToPoint(
+        const Offset(0.872, 0.763),
+        radius: const Radius.circular(0.895),
+        clockwise: false,
+      )
+      ..relativeLineTo(82.57, 0)
+      ..relativeCubicTo(0.472, 0, 0.909, -0.327, 1.054, -0.8)
+      ..close();
+    canvas.drawPath(cloud, Paint()..color = const Color(0xFFF38020));
+
+    final smallCloud = Path()
+      ..moveTo(101.542, 60.275)
+      ..relativeCubicTo(-0.4, 0, -0.836, 0, -1.236, 0.036)
+      ..relativeCubicTo(-0.291, 0, -0.545, 0.218, -0.654, 0.509)
+      ..relativeLineTo(-1.744, 6.069)
+      ..relativeCubicTo(-0.763, 2.617, -0.472, 5.015, 0.8, 6.796)
+      ..relativeCubicTo(1.163, 1.635, 3.125, 2.58, 5.488, 2.689)
+      ..relativeLineTo(9.522, 0.581)
+      ..relativeCubicTo(0.291, 0, 0.545, 0.145, 0.691, 0.363)
+      ..relativeCubicTo(0.146, 0.218, 0.182, 0.545, 0.109, 0.8)
+      ..relativeCubicTo(-0.145, 0.436, -0.581, 0.763, -1.054, 0.8)
+      ..relativeLineTo(-9.924, 0.582)
+      ..relativeCubicTo(-5.379, 0.254, -11.157, 4.579, -13.192, 9.885)
+      ..relativeLineTo(-0.727, 1.853)
+      ..relativeCubicTo(-0.145, 0.363, 0.109, 0.727, 0.509, 0.727)
+      ..relativeLineTo(34.089, 0)
+      ..relativeCubicTo(0.4, 0, 0.763, -0.254, 0.872, -0.654)
+      ..relativeCubicTo(0.581, -2.108, 0.909, -4.325, 0.909, -6.614)
+      ..relativeCubicTo(0, -13.447, -10.975, -24.422, -24.458, -24.422)
+      ..close();
+    canvas.drawPath(smallCloud, Paint()..color = const Color(0xFFFAAE40));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_CloudflarePainter oldDelegate) => false;
+}
+
 /// Vector icon matching Iconify `uix-sharp:auto-route`.
 class AutoRouteIcon extends StatelessWidget {
   const AutoRouteIcon({super.key, required this.size, required this.color});

@@ -919,7 +919,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Two letters: where this device is online without a route, and where the
   /// server of a custom config is.
   String _homeCountry = '';
-  String _customExitCountry = '';
+  Place _customExit = const Place();
 
   bool _askingHomeCountry = false;
 
@@ -943,18 +943,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         MainConfigPreset.custom) {
       return;
     }
-    var country = '';
+    Place? place;
     try {
-      country = (await _client!.countriesOf([address]))[address] ?? '';
+      place = (await _client!.placesOf([address]))[address];
     } catch (_) {
       // An old flag would be wrong for a new server.
     }
-    if (mounted) setState(() => _customExitCountry = country);
+    if (mounted) setState(() => _customExit = place ?? const Place());
   }
 
-  /// Fills in where the address of each known route is. A scan does it for the
-  /// routes it finds.
+  /// Some routes have no country yet, because nobody answered.
+  bool _countriesMissing = false;
+
+  /// Fills in where the address of each known route leads. A scan does it for
+  /// the routes it finds.
   Future<void> _findCountries() async {
+    _countriesMissing = false;
     final lists = [
       _savedChains,
       _chains,
@@ -968,13 +972,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (final c in _warpTests.working) c.server.address,
     }..remove('');
     if (asked.isEmpty) return;
-    final Map<String, String> found;
+    final Map<String, Place> found;
     try {
-      found = await _client!.countriesOf(asked);
+      found = await _client!.placesOf(asked);
     } catch (_) {
+      _countriesMissing = true;
       return;
     }
     if (!mounted) return;
+    _countriesMissing = found.values.any((place) => place.country.isEmpty);
     // A host name that no longer exists has only the flag in a bridge's name.
     final named = {
       for (final c in lists.expand((l) => l))
@@ -983,9 +989,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     };
     ProxyChainItem update(ProxyChainItem c) {
       final address = c.hop.address;
-      return asked.contains(address)
-          ? c.withCountry(found[address] ?? named[address] ?? '')
-          : c;
+      if (!asked.contains(address)) return c;
+      final place = found[address];
+      return c.withPlace(
+        Place(
+          country: place?.knownCountry ?? named[address] ?? c.country,
+          cloudflare: place?.cloudflare ?? c.cloudflare,
+        ),
+      );
     }
 
     setState(() {
@@ -995,7 +1006,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (_selectedChain case final c?) _selectedChain = update(c);
       if (_selectedCdn case final c?) _selectedCdn = update(c);
       if (_selectedFragment case final c?) _selectedFragment = update(c);
-      _warpTests = _warpTests.withCountries(found);
+      _warpTests = _warpTests.withPlaces(found);
       _invalidateAllListCaches();
     });
     _persistState();
@@ -2524,7 +2535,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.activeHopAddr != st.activeHopAddr ||
         _status.vpnGateRelay?.id != st.vpnGateRelay?.id ||
         _status.warpRoute?.endpoint != st.warpRoute?.endpoint ||
+        _status.warpRoute?.country != st.warpRoute?.country ||
         _status.psiphonRoute?.ip != st.psiphonRoute?.ip ||
+        _status.psiphonRoute?.country != st.psiphonRoute?.country ||
         !(st.torResult ?? ProxyChainItem.tor).sameCircuit(_status.torResult) ||
         _status.socksPort != st.socksPort ||
         _status.httpPort != st.httpPort ||
@@ -2537,6 +2550,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _keepLastCircuit(st);
     if (structuralChange && _homeCountry.isEmpty && _client != null) {
       unawaited(_findHomeCountry());
+    }
+    if (structuralChange && _countriesMissing && _client != null) {
+      unawaited(_findCountries());
     }
     // Android restores a dropped VPN with the same route and settings.
     if (!st.connected && !droppedToLock) {
@@ -4735,7 +4751,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               selectedVpnGateRelay: _status.vpnGateRelay ?? _vpnGateRelay,
               mainConfigUri: _settings.mainConfigUri,
               homeCountry: _homeCountry,
-              customExitCountry: _customExitCountry,
+              customExit: _customExit,
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
               busyConnecting: _busyConnecting,

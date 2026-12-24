@@ -3,3 +3,6 @@ table.bin.gz holds the IPv4 countries of the IPFire Location database
 Tor. License: CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
 
 Rebuild it after a Tor update with "go generate ./pkg/ipcountry".
+
+colos.txt lists Cloudflare's datacenters by country, from the public status
+page https://www.cloudflarestatus.com

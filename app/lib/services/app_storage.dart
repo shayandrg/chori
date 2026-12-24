@@ -313,10 +313,15 @@ class AppStateData {
   }
 
   factory AppStateData.fromJson(Map<String, dynamic> json) {
+    final version = (json['version'] as num?)?.toInt() ?? 1;
+    // Before version 3 every address of Cloudflare was in the US.
+    Map<String, dynamic> withoutOldCountry(Map<String, dynamic> route) =>
+        version < 3 ? ({...route}..remove('country')) : route;
     List<ProxyChainItem> parseItems(dynamic raw) {
       return raw is List
           ? raw
                 .whereType<Map<String, dynamic>>()
+                .map(withoutOldCountry)
                 .map(ProxyChainItem.fromJson)
                 .toList()
           : <ProxyChainItem>[];
@@ -327,7 +332,7 @@ class AppStateData {
         ? AppSettingsData.fromJson(rawSettings)
         : const AppSettingsData();
     // Version 1 files contain the old shared links. Drop them.
-    final isOld = ((json['version'] as num?)?.toInt() ?? 1) < 2;
+    final isOld = version < 2;
     return AppStateData(
       settings: isOld
           ? settings.copyWith(mainConfigUri: kDefaultMainConfigUri)
@@ -359,7 +364,12 @@ class AppStateData {
       torResult: json['torResult'] is Map<String, dynamic>
           ? ProxyChainItem.torResult(json['torResult'] as Map<String, dynamic>)
           : null,
-      warpTests: WarpTests(results: WarpResult.parse(json['warpResults'])),
+      warpTests: WarpTests(
+        results: WarpResult.parse([
+          for (final r in (json['warpResults'] as List?) ?? const [])
+            if (r is Map<String, dynamic>) withoutOldCountry(r),
+        ]),
+      ),
       warpVariant: warpVariantNames.containsKey(json['warpVariant'])
           ? json['warpVariant'] as String
           : '',
@@ -370,7 +380,7 @@ class AppStateData {
   }
 
   Map<String, dynamic> toJson() => {
-    'version': 2,
+    'version': 3,
     'settings': settings.toJson(),
     'bridges': bridges.map((b) => b.toJson()).toList(),
     'savedBridges': savedBridges.map((b) => b.toJson()).toList(),

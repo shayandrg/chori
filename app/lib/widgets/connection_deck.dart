@@ -47,7 +47,7 @@ class ConnectionDeck extends StatelessWidget {
     this.selectedVpnGateRelay,
     this.mainConfigUri = kDefaultMainConfigUri,
     this.homeCountry = '',
-    this.customExitCountry = '',
+    this.customExit = const Place(),
     this.proxyPort = 2020,
     this.allowLan = true,
     required this.busyConnecting,
@@ -111,7 +111,7 @@ class ConnectionDeck extends StatelessWidget {
   final String homeCountry;
 
   /// Where the server of a custom config is.
-  final String customExitCountry;
+  final Place customExit;
   final int proxyPort;
   final bool allowLan;
   final bool busyConnecting;
@@ -377,19 +377,18 @@ class ConnectionDeck extends StatelessWidget {
     final exitPreset = effectiveIsCdn || effectiveIsFragment
         ? MainConfigPreset.cloudflare
         : MainConfigPreset.fromUri(mainConfigUri);
-    final String exitCountry = exitPreset == MainConfigPreset.custom
-        ? customExitCountry
-        : exitPreset.country;
+    final exitPlace = exitPreset == MainConfigPreset.custom
+        ? customExit
+        : Place(country: exitPreset.country);
     // The core only knows the gateway of WARP and Psiphon once they run.
-    final String routeCountry = switch (activeTarget) {
-      null => '',
+    final RouteServer? routeServer = switch (activeTarget) {
+      null => null,
       ProxyChainItem(isWarp: true) =>
-        (isConnected ? status.warpRoute?.country : null) ??
-            warpTests.results[selectedWarpVariant]?.country ??
-            '',
+        (isConnected ? status.warpRoute?.server : null) ??
+            warpTests.server(selectedWarpVariant),
       ProxyChainItem(isPsiphon: true) =>
-        (isConnected ? status.psiphonRoute?.country : null) ?? '',
-      _ => activeTarget.server.country,
+        isConnected ? status.psiphonRoute?.server : null,
+      _ => activeTarget.server,
     };
 
     final bool showError =
@@ -556,8 +555,11 @@ class ConnectionDeck extends StatelessWidget {
                             selectedRouteId: selectedRouteId,
                             configLabel: exitLabel,
                             homeCountry: homeCountry,
-                            routeCountry: routeCountry,
-                            exitCountry: exitCountry,
+                            route: Place(
+                              country: routeServer?.country ?? '',
+                              cloudflare: routeServer?.cloudflare ?? false,
+                            ),
+                            exit: exitPlace,
                             boxSize: schemaBoxSize,
                             iconSize: schemaIconSize,
                             onSelectChain: onSelectChain,
@@ -1706,6 +1708,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
         subtitleMono: true,
         icon: mode.icon,
         country: item.server.country,
+        cloudflare: item.server.cloudflare,
         mono: true,
         selected: isSelected,
         showCheck: false,
@@ -2126,6 +2129,7 @@ List<GlassMenuItem<String>> _buildRouteMenuOptions({
       selected: c.hop.id == selectedRouteId,
       mono: true,
       country: c.server.country,
+      cloudflare: c.server.cloudflare,
       icon: mode.icon,
       trailing: isSaved
           ? Icon(Icons.bookmark_rounded, size: 16, color: accentColor)
@@ -2378,8 +2382,8 @@ class _SchemaRoutePath extends StatelessWidget {
     required this.selectedRouteId,
     required this.configLabel,
     this.homeCountry = '',
-    this.routeCountry = '',
-    this.exitCountry = '',
+    this.route = const Place(),
+    this.exit = const Place(),
     this.boxSize = 52.0,
     this.iconSize = 28.0,
     required this.onSelectChain,
@@ -2404,8 +2408,8 @@ class _SchemaRoutePath extends StatelessWidget {
   final String? selectedRouteId;
   final String configLabel;
   final String homeCountry;
-  final String routeCountry;
-  final String exitCountry;
+  final Place route;
+  final Place exit;
   final double boxSize;
   final double iconSize;
   final ValueChanged<ProxyChainItem>? onSelectChain;
@@ -2690,7 +2694,7 @@ class _SchemaRoutePath extends StatelessWidget {
                     size: boxSize,
                     iconSize: iconSize,
                     iconColor: nodeIconColor,
-                    country: homeCountry,
+                    place: Place(country: homeCountry),
                     child: isMobileDevice
                         ? Icon(
                             isTabletDevice
@@ -2728,7 +2732,7 @@ class _SchemaRoutePath extends StatelessWidget {
                   size: boxSize,
                   iconSize: iconSize,
                   iconColor: routeIconColor,
-                  country: routeCountry,
+                  place: route,
                   child: Icon(
                     method.icon,
                     key: const ValueKey('route_method_icon'),
@@ -2821,7 +2825,7 @@ class _SchemaRoutePath extends StatelessWidget {
                     size: boxSize,
                     iconSize: iconSize,
                     iconColor: nodeIconColor,
-                    country: exitCountry,
+                    place: exit,
                     child: _InternetServerIcon(
                       key: const ValueKey('server_internet_icon'),
                       size: iconSize,
@@ -2870,7 +2874,7 @@ class _SchemaIconBox extends StatelessWidget {
     this.icon,
     this.child,
     required this.iconColor,
-    this.country = '',
+    this.place = const Place(),
     this.size = 52.0,
     this.iconSize = 28.0,
   }) : assert(icon != null || child != null);
@@ -2879,8 +2883,9 @@ class _SchemaIconBox extends StatelessWidget {
   final Widget? child;
   final Color iconColor;
 
-  /// Its flag sits on the bottom right corner.
-  final String country;
+  /// Its flag sits on the bottom right corner, after Cloudflare's logo if the
+  /// address is one of theirs.
+  final Place place;
   final double size;
   final double iconSize;
 
@@ -2903,7 +2908,15 @@ class _SchemaIconBox extends StatelessWidget {
           Positioned(
             right: -4,
             bottom: -3,
-            child: CountryFlag(country, size: size * 0.34),
+            child: Row(
+              children: [
+                if (place.cloudflare) ...[
+                  CloudflareLogo(width: size * 0.4),
+                  const SizedBox(width: 2),
+                ],
+                CountryFlag(place.country, size: size * 0.34),
+              ],
+            ),
           ),
         ],
       ),

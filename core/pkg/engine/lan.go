@@ -30,9 +30,22 @@ func (e *Engine) LanIP() string {
 	return privateIPv4(addrs)
 }
 
-// Countries finds where each address is, an IP or a host name.
-func (e *Engine) Countries(ctx context.Context, addresses []string) map[string]string {
-	return xraywrap.Countries(ctx, addresses, e.tunMgr.PhysicalInterfaceIndex(), e.tunMgr.DirectSocketMark())
+// Places finds where each address leads, an IP or a host name.
+func (e *Engine) Places(ctx context.Context, addresses []string) map[string]xraywrap.Place {
+	return xraywrap.Places(ctx, addresses, e.tunMgr.PhysicalInterfaceIndex(), e.tunMgr.DirectSocketMark())
+}
+
+// placeOf is what is known now about where ip leads. If Cloudflare has to be
+// asked, that happens in the background and then again is called.
+func (e *Engine) placeOf(ip string, again func()) xraywrap.Place {
+	place, known := xraywrap.KnownPlace(ip)
+	if !known {
+		go func() {
+			xraywrap.PlaceOf(context.Background(), ip, e.tunMgr.PhysicalInterfaceIndex(), e.tunMgr.DirectSocketMark())
+			again()
+		}()
+	}
+	return place
 }
 
 // HomeCountry is where this device is online without a route.

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
-	"github.com/choriconnect/chori-core/pkg/ipcountry"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/warpclient"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
@@ -70,14 +69,26 @@ func (e *Engine) prepareWarp(ctx context.Context, req *model.ConnectRequest) (*w
 		}
 	}
 	req.Hop = warpNode(client)
-	route := warpRoute(client.Variant, client.Endpoint())
-	req.WarpRoute = &route
+	req.WarpRoute = &model.WarpRoute{Variant: client.Variant, Endpoint: client.Endpoint()}
 	return client, nil
 }
 
-func warpRoute(variant, endpoint string) model.WarpRoute {
-	ip, _, _ := net.SplitHostPort(endpoint)
-	return model.WarpRoute{Variant: variant, Endpoint: endpoint, Country: ipcountry.Of(ip)}
+// publishWarpCountry puts where the gateway in use is into the status.
+func (e *Engine) publishWarpCountry() {
+	e.mu.Lock()
+	route := e.status.WarpRoute
+	if route == nil {
+		e.mu.Unlock()
+		return
+	}
+	ip, _, _ := net.SplitHostPort(route.Endpoint)
+	next := *route
+	next.Country = e.placeOf(ip, e.publishWarpCountry).Country
+	e.status.WarpRoute = &next
+	e.mu.Unlock()
+	if next != *route {
+		e.broadcast(model.EventEnvelope{Type: "status", Payload: e.Status()})
+	}
 }
 
 func warpNode(client *warpclient.Client) model.ConfigNode {
@@ -104,7 +115,9 @@ func (e *Engine) settleWarp(next *warpclient.Client, st model.EngineStatus, err 
 	}
 	if !inUse {
 		e.stopWarp()
+		return
 	}
+	e.publishWarpCountry()
 }
 
 func (e *Engine) stopWarp() {
@@ -181,7 +194,9 @@ func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]mo
 			defer started.Stop()
 			client = started
 		}
-		result.WarpRoute = warpRoute(variant, client.Endpoint())
+		result.Endpoint = client.Endpoint()
+		ip, _, _ := net.SplitHostPort(result.Endpoint)
+		result.Country = xraywrap.PlaceOf(ctx, ip, e.tunMgr.PhysicalInterfaceIndex(), e.tunMgr.DirectSocketMark()).Country
 		// Two downloads at once would halve both speeds.
 		measuring.Lock()
 		defer measuring.Unlock()

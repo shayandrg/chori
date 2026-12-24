@@ -1392,16 +1392,16 @@ void main() {
         final row = find.byKey(
           const ValueKey('route_row_managed-vpngate_slow.opengw.net/sstp'),
         );
-        expect(
-          [
-            for (final text in tester.widgetList<Text>(
-              find.descendant(of: row, matching: find.byType(Text)),
-            ))
-              text.textSpan?.toPlainText(includeSemanticsLabels: false) ??
-                  text.data,
-          ],
-          ['slow', '${countryFlag('JP')}  203.0.113.2 · SSTP', '195.3 KB/s'],
+        final line = tester.widget<FlagText>(
+          find.descendant(of: row, matching: find.byType(FlagText)),
         );
+        expect((line.country, line.text), ('JP', '203.0.113.2 · SSTP'));
+        for (final text in ['slow', '195.3 KB/s']) {
+          expect(
+            find.descendant(of: row, matching: find.text(text)),
+            findsOneWidget,
+          );
+        }
         expect(core.connects, isEmpty);
 
         await tester.tap(row);

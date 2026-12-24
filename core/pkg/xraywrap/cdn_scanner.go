@@ -373,6 +373,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 					if idx <= 0 {
 						idx = int(healthyCount)
 					}
+					place := entryPlace(ctx, cand.node, cand.resolvedIP)
 					item := model.ProxyChainItem{
 						Index:            idx,
 						Label:            label,
@@ -381,7 +382,8 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 						ChainDelayMs:     cand.delayMs,
 						SpeedBytesPerSec: bps,
 						TestedAt:         time.Now().UnixMilli(),
-						Country:          entryCountry(ctx, cand.node, cand.resolvedIP),
+						Country:          place.Country,
+						Cloudflare:       place.Cloudflare,
 					}
 					s.mu.Lock()
 					s.items = append(s.items, item)
