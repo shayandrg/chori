@@ -438,21 +438,33 @@ func parseHysteria2(uri string) (model.ConfigNode, string, bool) {
 	}
 	auth := ""
 	if u.User != nil {
-		auth = u.User.String()
+		auth = u.User.Username()
+		if p, ok := u.User.Password(); ok {
+			auth += ":" + p
+		}
 	}
 	q := u.Query()
+	opener := ""
+	// fm holds Xray's finalmask. Every STUN message has these four bytes, the
+	// magic cookie, near its start.
+	if strings.Contains(strings.ToLower(q.Get("fm")), "2112a442") {
+		opener = model.OpenerSTUN
+	}
 	node := model.ConfigNode{
-		Protocol: "hysteria",
-		Remark:   sanitizeRemark(u.Fragment, u.Hostname(), port),
-		Address:  u.Hostname(),
-		Port:     port,
-		RawURI:   uri,
-		Password: auth,
-		Network:  "hysteria",
-		TLS:      "tls",
-		SNI:      q.Get("sni"),
-		Insecure: isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")),
-		Extra:    q.Get("obfs") + "|" + q.Get("obfs-password"),
+		Protocol:   "hysteria",
+		Remark:     sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Address:    u.Hostname(),
+		Port:       port,
+		RawURI:     uri,
+		Password:   auth,
+		Network:    "hysteria",
+		TLS:        "tls",
+		SNI:        q.Get("sni"),
+		ALPN:       q.Get("alpn"),
+		Insecure:   isTruthy(q.Get("insecure")) || isTruthy(q.Get("allowInsecure")),
+		CertSHA256: firstNonEmpty(q.Get("pinSHA256"), q.Get("pcs")),
+		Opener:     opener,
+		Extra:      q.Get("obfs") + "|" + q.Get("obfs-password"),
 	}
 	node.ID = nodeHash(&node)
 	return node, "", true

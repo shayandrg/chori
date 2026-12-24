@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"net/url"
 	"testing"
 
 	"github.com/choriconnect/chori-core/pkg/model"
@@ -76,5 +77,25 @@ invalid://broken
 	}
 	if escNode.Network != "ws" || escNode.TLS != "tls" || escNode.SNI != "cdn.example.com" {
 		t.Fatalf("expected unescaped query params, got net=%s tls=%s sni=%s", escNode.Network, escNode.TLS, escNode.SNI)
+	}
+}
+
+func TestParseHysteria2(t *testing.T) {
+	const pin = "0011223344556677889900112233445566778899001122334455667788990011"
+	// The mask as other clients write it, with a type this Xray does not know.
+	fm := url.QueryEscape(`{"udp":[{"type":"noise","settings":{"noise":[{"type":"exp","packet":"<b 000100002112A442><r 12>"}]}}]}`)
+	node, reason, ok := ParseURI("hy2://user:p%40ss@203.0.113.5:443?sni=example.com&alpn=h3&pinSHA256=" + pin + "&fm=" + fm + "#NL")
+	if !ok {
+		t.Fatalf("parse failed: %s", reason)
+	}
+	if node.Password != "user:p@ss" || node.CertSHA256 != pin || node.ALPN != "h3" || node.Opener != model.OpenerSTUN {
+		t.Fatalf("got %+v", node)
+	}
+
+	for _, query := range []string{"", "&fm=" + url.QueryEscape(`{"udp":[{"type":"noise","settings":{"noise":[{"rand":"10-20"}]}}]}`)} {
+		node, _, ok = ParseURI("hysteria2://secret@203.0.113.5:443?sni=example.com" + query)
+		if !ok || node.Opener != "" || node.CertSHA256 != "" || node.Password != "secret" {
+			t.Fatalf("%q: got %+v", query, node)
+		}
 	}
 }

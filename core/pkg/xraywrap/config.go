@@ -232,6 +232,10 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 			"auth":    node.Password,
 		}
 		stream["hysteriaSettings"] = hs
+		// Behind another proxy the network does not see how the flow starts.
+		if node.Opener == model.OpenerSTUN && dialerProxy == "" {
+			stream["finalmask"] = stunOpener()
+		}
 	}
 
 	sec := strings.ToLower(strings.TrimSpace(node.TLS))
@@ -252,6 +256,7 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 		if node.Fingerprint != "" {
 			tlsCfg["fingerprint"] = node.Fingerprint
 		}
+		pinCertificate(tlsCfg, node)
 		stream["tlsSettings"] = tlsCfg
 	case "reality":
 		stream["security"] = "reality"
