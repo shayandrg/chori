@@ -158,9 +158,6 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 		q := make(url.Values)
 		setIfNonEmpty(q, "sni", node.SNI)
 		setIfNonEmpty(q, "alpn", node.ALPN)
-		if node.Insecure {
-			q.Set("insecure", "1")
-		}
 		setIfNonEmpty(q, "pinSHA256", node.CertSHA256)
 		if node.Opener == model.OpenerSTUN {
 			fm, err := json.Marshal(stunOpener())
@@ -169,7 +166,7 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 			}
 			q.Set("fm", string(fm))
 		}
-		base := "hysteria2://" + url.PathEscape(node.Password) + "@" + hostPort
+		base := "hysteria2://" + url.User(node.Password).String() + "@" + hostPort
 		if len(q) > 0 {
 			base += "?" + encodeShareQuery(q)
 		}

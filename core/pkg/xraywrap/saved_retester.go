@@ -251,6 +251,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 	}
 	dnsCache := resolveHostnamesBatch(ctx, nodes, 16, 2000*time.Millisecond)
 
+	var stats hyStats
 	var pingChecked, pingHealthy, speedChecked, speedHealthy atomic.Int64
 
 	r.emitProgress(cb, startTime, func(p *model.ScanProgress) {
@@ -335,13 +336,15 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 				}
 			}
 		} else {
-			hopOb, bErr := BuildOutboundDetour(it.Hop, "hop", "", resolvedIP, 0, "")
+			originalID := it.Hop.ID
+			delay, hopOb, bErr := stats.probe(ctx, pingProber, &it.Hop, resolvedIP, pingTimeout)
+			it.Hop.ID = originalID // The UI replaces saved items by ID.
 			if bErr != nil {
 				testErr = bErr
 				pingChecked.Add(1)
 				speedChecked.Add(1)
 			} else {
-				hopDelay, testErr = pingProber.MeasureRealDelay(ctx, hopOb, pingTimeout)
+				hopDelay, testErr = delay, nil
 				pingChecked.Add(1)
 				if testErr == nil && hopDelay > 0 {
 					pingHealthy.Add(1)
@@ -414,6 +417,6 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 		p.PingHealthy = int(pingHealthy.Load())
 		p.SpeedChecked = int(speedChecked.Load())
 		p.SpeedHealthy = int(speedHealthy.Load())
-		p.Message = fmt.Sprintf("Re-tested %d/%d working saved items", speedHealthy.Load(), len(req.Items))
+		p.Message = fmt.Sprintf("Re-tested %d/%d working saved items", speedHealthy.Load(), len(req.Items)) + stats.summary()
 	})
 }

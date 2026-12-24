@@ -174,6 +174,12 @@ func (r *sharedDialerRegistry) Select(selectors []string) []string {
 }
 
 func (r *sharedDialerRegistry) LookupIP(domain string, option dns.IPOption) ([]net.IP, uint32, error) {
+	if target, ok := hysteriaTargets.Load(domain); ok {
+		domain = target.(string)
+		if ip := net.ParseIP(domain); ip != nil {
+			return []net.IP{ip}, 0, nil
+		}
+	}
 	r.mu.RLock()
 	dc := r.tunnelDNS
 	if dc == nil {

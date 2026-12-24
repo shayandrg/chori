@@ -35,6 +35,9 @@ func stunOpener() map[string]interface{} {
 // pinCertificate accepts only the certificate the link names. Xray no longer
 // has allowInsecure, so this is the way to use a self-signed one.
 func pinCertificate(tlsCfg map[string]interface{}, node model.ConfigNode) {
+	if node.Protocol == "hysteria" {
+		delete(tlsCfg, "allowInsecure")
+	}
 	if node.CertSHA256 != "" {
 		tlsCfg["pinnedPeerCertSha256"] = node.CertSHA256
 		delete(tlsCfg, "allowInsecure")
