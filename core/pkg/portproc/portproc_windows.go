@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -341,61 +340,25 @@ func lookupProcessInfo(pid uint32, snapNames map[uint32]string) (name string, ex
 	return name, exePath
 }
 
-func listRunningProcesses() ([]model.RunningProcess, error) {
+// Running lists the programs that run on this PC, except this one.
+func Running() ([]Process, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer windows.CloseHandle(snap)
 
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	if err := windows.Process32First(snap, &entry); err != nil {
-		return nil, err
-	}
-
-	selfPID := uint32(os.Getpid())
-	type procAcc struct {
-		name    string
-		exePath string
-		count   int
-	}
-	byKey := make(map[string]*procAcc)
-	for {
+	var out []Process
+	self := uint32(os.Getpid())
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err = windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
 		pid := entry.ProcessID
-		rawName := strings.TrimSpace(windows.UTF16ToString(entry.ExeFile[:]))
-		if pid > 4 && pid != selfPID && rawName != "" {
-			key := strings.ToLower(rawName)
-			acc, exists := byKey[key]
-			if !exists {
-				name, exePath := lookupProcessInfo(pid, map[uint32]string{pid: rawName})
-				if name == "" {
-					name = rawName
-				}
-				byKey[key] = &procAcc{
-					name:    name,
-					exePath: filepath.ToSlash(exePath),
-					count:   1,
-				}
-			} else {
-				acc.count++
-			}
+		name := strings.TrimSpace(windows.UTF16ToString(entry.ExeFile[:]))
+		if pid <= 4 || pid == self || name == "" {
+			continue
 		}
-		if err := windows.Process32Next(snap, &entry); err != nil {
-			break
-		}
+		name, path := lookupProcessInfo(pid, map[uint32]string{pid: name})
+		out = append(out, Process{PID: int(pid), Parent: int(entry.ParentProcessID), Name: name, Path: path})
 	}
-
-	out := make([]model.RunningProcess, 0, len(byKey))
-	for _, acc := range byKey {
-		out = append(out, model.RunningProcess{
-			Name:    acc.name,
-			ExePath: acc.exePath,
-			Count:   acc.count,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
-	})
 	return out, nil
 }

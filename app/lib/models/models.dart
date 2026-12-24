@@ -2222,19 +2222,42 @@ class RunningProcess {
     required this.name,
     this.label = '',
     this.exePath = '',
+    this.icon = '',
     this.count = 1,
+    this.group = '',
+    this.helpers = const [],
   });
 
   final String name;
   final String label;
   final String exePath;
+
+  /// Where the icon is, when it is not in the program.
+  final String icon;
+
+  /// How many of it run. A closed app has 0.
   final int count;
+
+  /// 'open', 'recent', 'system', 'background', or empty for the rest.
+  final String group;
+
+  String get shownName => label.isEmpty ? name : label;
+
+  /// Programs with other names that selecting this one covers too.
+  final List<RunningProcess> helpers;
 
   factory RunningProcess.fromJson(Map<String, dynamic> json) {
     return RunningProcess(
       name: (json['name'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
       exePath: (json['exePath'] as String?) ?? '',
+      icon: (json['icon'] as String?) ?? '',
       count: (json['count'] as num?)?.toInt() ?? 1,
+      group: (json['group'] as String?) ?? '',
+      helpers: [
+        for (final helper in (json['helpers'] as List?) ?? const [])
+          if (helper is Map<String, dynamic>) RunningProcess.fromJson(helper),
+      ],
     );
   }
 }

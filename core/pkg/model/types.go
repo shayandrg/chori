@@ -284,12 +284,26 @@ type GeoDataStatus struct {
 	Providers       []GeoSourceOption `json:"providers,omitempty"`
 }
 
-// RunningProcess describes a desktop OS process available for per-app routing selection.
+// RunningProcess describes a desktop program available for per-app routing selection.
 type RunningProcess struct {
 	Name    string `json:"name"`
+	Label   string `json:"label,omitempty"` // what people call it, for an installed app
 	ExePath string `json:"exePath,omitempty"`
-	Count   int    `json:"count"`
+	Icon    string `json:"icon,omitempty"`  // where the icon is, if not in the program
+	Count   int    `json:"count"`           // 0 when it is closed
+	Group   string `json:"group,omitempty"` // one of the groups below, or "" for the other apps
+
+	// Helpers are programs with other names that a selection of this one covers.
+	Helpers []RunningProcess `json:"helpers,omitempty"`
 }
+
+// Groups of apps in the list to select from. Only Windows knows them.
+const (
+	AppOpen       = "open"
+	AppRecent     = "recent"
+	AppSystem     = "system"     // comes with Windows, open or not
+	AppBackground = "background" // runs, but nobody opened it as an app
+)
 
 // EngineStatus describes the active connection and system privilege state.
 type EngineStatus struct {

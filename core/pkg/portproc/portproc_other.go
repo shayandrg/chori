@@ -20,6 +20,6 @@ func isAccessDenied(err error) bool {
 	return false
 }
 
-func listRunningProcesses() ([]model.RunningProcess, error) {
+func Running() ([]Process, error) {
 	return nil, nil
 }

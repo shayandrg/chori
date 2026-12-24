@@ -1,12 +1,17 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
+	"github.com/choriconnect/chori-core/pkg/portproc"
 )
 
 func TestEngineConnectDefaultsToIranDirectAndRebuildsOnRoutingChange(t *testing.T) {
@@ -100,16 +105,28 @@ func TestEngineConnectDefaultsToIranDirectAndRebuildsOnRoutingChange(t *testing.
 	}
 }
 
-func TestEngineListRunningProcesses(t *testing.T) {
-	t.Setenv("CHORI_DATA_DIR", t.TempDir())
+func TestEngineListApps(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CHORI_DATA_DIR", dir)
+	// Without saved apps the first list can take half a minute on a busy PC.
+	closed := filepath.Join(dir, "closed-test.exe")
+	saved, _ := json.Marshal([]portproc.App{{Label: "Closed", Path: closed}})
+	for path, data := range map[string][]byte{closed: nil, filepath.Join(dir, portproc.SavedAppsFile): saved} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	eng := New()
 	defer eng.Close()
 
-	procs, err := eng.ListRunningProcesses()
+	apps, err := eng.ListApps()
 	if err != nil {
-		t.Fatalf("ListRunningProcesses failed: %v", err)
+		t.Fatalf("ListApps failed: %v", err)
 	}
-	if len(procs) == 0 {
+	if !slices.ContainsFunc(apps, func(p model.RunningProcess) bool { return p.Count > 0 }) {
 		t.Fatal("expected at least one running process on desktop OS")
+	}
+	if !slices.ContainsFunc(apps, func(p model.RunningProcess) bool { return p.Count == 0 }) {
+		t.Fatal("expected an app that is closed")
 	}
 }

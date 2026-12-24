@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -192,61 +191,42 @@ func isAccessDenied(err error) bool {
 	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
 }
 
-func listRunningProcesses() ([]model.RunningProcess, error) {
+// Running lists the programs that run on this PC, except this one.
+func Running() ([]Process, error) {
 	procDirs, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
-	selfPID := os.Getpid()
-	type procAcc struct {
-		name    string
-		exePath string
-		count   int
-	}
-	byKey := make(map[string]*procAcc)
+	var out []Process
+	self := os.Getpid()
 	for _, d := range procDirs {
-		if !d.IsDir() {
-			continue
-		}
 		pid, err := strconv.Atoi(d.Name())
-		if err != nil || pid <= 1 || pid == selfPID {
+		if err != nil || !d.IsDir() || pid <= 1 || pid == self {
 			continue
 		}
-		exePath, _ := os.Readlink(filepath.Join("/proc", d.Name(), "exe"))
-		name := ""
-		if exePath != "" {
-			name = filepath.Base(exePath)
-		}
-		if name == "" {
+		path, _ := os.Readlink(filepath.Join("/proc", d.Name(), "exe"))
+		name := filepath.Base(path)
+		if path == "" {
 			name = readLinuxProcName(pid)
 		}
 		if name == "" || strings.HasPrefix(name, "PID ") {
 			continue
 		}
-		key := strings.ToLower(name)
-		if acc, ok := byKey[key]; ok {
-			acc.count++
-			if acc.exePath == "" && exePath != "" {
-				acc.exePath = exePath
-			}
-			continue
-		}
-		byKey[key] = &procAcc{
-			name:    name,
-			exePath: exePath,
-			count:   1,
-		}
+		out = append(out, Process{PID: pid, Parent: parentOf(pid), Name: name, Path: path})
 	}
-	out := make([]model.RunningProcess, 0, len(byKey))
-	for _, acc := range byKey {
-		out = append(out, model.RunningProcess{
-			Name:    acc.name,
-			ExePath: acc.exePath,
-			Count:   acc.count,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
-	})
 	return out, nil
+}
+
+func parentOf(pid int) int {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0
+	}
+	// "pid (name) state parent", where the name may hold spaces and brackets.
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	if len(fields) < 2 {
+		return 0
+	}
+	parent, _ := strconv.Atoi(fields[1])
+	return parent
 }

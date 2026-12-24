@@ -1,5 +1,11 @@
 package tun
 
+import (
+	"path/filepath"
+
+	"github.com/choriconnect/chori-core/pkg/geodata"
+)
+
 // Manager handles platform-specific system-wide tunnel capture, routing, DNS redirection, and privilege checks.
 type Manager interface {
 	IsElevated() bool
@@ -40,4 +46,9 @@ type AppSelector interface {
 	SelectApps(apps *[]string)
 	// SelectedOnly reports whether a block covers the selected apps only.
 	SelectedOnly() bool
+}
+
+// SelectionMemory is the file that keeps where the selected apps are.
+func SelectionMemory() string {
+	return filepath.Join(filepath.Dir(geodata.DefaultDataDir()), "selected-apps.json")
 }

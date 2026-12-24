@@ -517,7 +517,12 @@ class CoreClient {
   }
 
   Future<List<RunningProcess>> listRunningProcesses() async {
-    final json = await _request('GET', '/api/processes');
+    // The first list of installed apps can take a while on a slow disk.
+    final json = await _request(
+      'GET',
+      '/api/processes',
+      timeout: const Duration(seconds: 40),
+    );
     final raw = json['processes'];
     if (raw is! List) return const [];
     return raw

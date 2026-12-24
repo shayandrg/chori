@@ -24,25 +24,6 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(tray, null));
   }
 
-  testWidgets('Only grid view puts available icons first', (tester) async {
-    mockIcons(tester);
-    await tester.pumpWidget(MaterialApp(
-      theme: ChoriTheme.build(Brightness.dark),
-      home: ProcessPickerDialog(onFetchProcesses: () async => const [
-        RunningProcess(name: 'blank.exe'),
-        RunningProcess(name: 'notes.exe'),
-      ]),
-    ));
-    await tester.pumpAndSettle();
-    expect(tester.getCenter(find.byTooltip('notes.exe')).dx,
-        lessThan(tester.getCenter(find.byTooltip('blank.exe')).dx));
-    await tester.tap(find.byTooltip('List view'));
-    await tester.pumpAndSettle();
-    expect(tester.getCenter(find.text('blank.exe')).dy,
-        lessThan(tester.getCenter(find.text('notes.exe')).dy));
-  });
-
-
   testWidgets('Compact picker keeps search separate from custom app names', (tester) async {
     mockIcons(tester);
     tester.view.physicalSize = const Size(360, 640);
@@ -62,7 +43,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    expect(find.byType(GridView), findsOneWidget);
+    expect(find.byType(SliverGrid), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'music');
     await tester.pumpAndSettle();
     expect(find.text('No apps found'), findsOneWidget);
@@ -104,13 +85,366 @@ void main() {
       onFetchProcesses: fetch,
     );
     await show(box);
-    expect(requests.last, name);
     expect(find.byType(Image), findsOneWidget);
+    final asked = requests.length;
     await show(ProcessPickerDialog(onFetchProcesses: fetch));
+    expect(find.byType(Image), findsOneWidget);
     await show(box);
     expect(find.byType(Image), findsOneWidget);
-    expect(requests.length, 3);
+    expect(requests.length, asked);
   }, skip: !Platform.isWindows);
+
+  testWidgets('A closed app keeps its icon', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(tray, (call) async => const [
+      r'C:\Closed\closed-test.exe',
+      r'shell:AppsFolder\Store_1!App',
+    ].contains(call.arguments) ? png : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(tray, null));
+    var found = const <RunningProcess>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: Scaffold(body: SelectedAppsBox(
+        apps: const ['closed-test.exe', 'store-test.exe', 'gone-test.exe'],
+        onChanged: (_) {},
+        onFetchProcesses: () async => found,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNothing);
+    // The core answers late.
+    found = const [
+      RunningProcess(name: 'closed-test.exe', exePath: 'C:/Closed/closed-test.exe', count: 0),
+      RunningProcess(
+        name: 'Store-Test.exe',
+        exePath: 'C:/Store/store-test.exe',
+        icon: r'shell:AppsFolder\Store_1!App',
+        count: 0,
+      ),
+    ];
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNWidgets(2));
+    expect(find.text('G'), findsOneWidget);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('Picker keeps the order of the core and names closed apps', (tester) async {
+    mockIcons(tester);
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: ProcessPickerDialog(onFetchProcesses: () async => const [
+        RunningProcess(name: 'olk.exe', label: 'Outlook', exePath: 'C:/Mail/olk.exe', group: 'open'),
+        RunningProcess(name: 'zed.exe', label: 'Zed Mail', exePath: 'C:/Zed/zed.exe', count: 0, group: 'recent'),
+        RunningProcess(
+          name: 'code.exe',
+          label: 'Code Editor',
+          exePath: 'C:/Code/code.exe',
+          count: 0,
+          helpers: [
+            RunningProcess(name: 'tray.exe', label: 'Code Tray', count: 0),
+            RunningProcess(name: 'lsp.exe', count: 0),
+          ],
+        ),
+        RunningProcess(name: 'tray.exe', label: 'Code Tray', count: 0),
+        RunningProcess(name: 'lsp.exe', count: 0),
+        RunningProcess(name: 'agent.exe', exePath: 'C:/Agent/agent.exe'),
+        RunningProcess(name: 'audiodg.exe'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+    final tips = [
+      for (final tip in tester.widgetList<Tooltip>(find.descendant(
+        of: find.byType(SliverGrid),
+        matching: find.byType(Tooltip),
+      )))
+        if (!tip.message!.startsWith('Also')) tip.message,
+    ];
+    expect(tips, [
+      'Outlook\nolk.exe',
+      'Zed Mail\nzed.exe',
+      'Code Editor\ncode.exe',
+      'Code Tray\ntray.exe',
+      'agent.exe',
+      'audiodg.exe',
+    ]);
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top('Open'), lessThan(top('Recently used')));
+    expect(top('Recently used'), lessThan(top('Other apps')));
+    expect(tester.getCenter(find.byTooltip('Zed Mail\nzed.exe')).dy,
+        allOf(greaterThan(top('Recently used')), lessThan(top('Other apps'))));
+    // An app comes first when its name matches, not only its folder.
+    await tester.enterText(find.byType(TextField).first, 'agent');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('agent.exe'), findsOneWidget);
+    expect(find.text('Other apps'), findsNothing);
+    expect(find.byTooltip('Outlook\nolk.exe'), findsNothing);
+    await tester.enterText(find.byType(TextField).first, 'mail');
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.byTooltip('Zed Mail\nzed.exe')).dx,
+        lessThan(tester.getCenter(find.byTooltip('Outlook\nolk.exe')).dx));
+    await tester.tap(find.byTooltip('List view'));
+    await tester.enterText(find.byType(TextField).first, '');
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(find.text('Outlook')).dy,
+        lessThan(tester.getCenter(find.text('Code Editor')).dy));
+    await tester.enterText(find.byType(TextField).first, 'outl');
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(find.text('Outlook'), findsOneWidget);
+    expect(find.text('olk.exe'), findsOneWidget);
+    await tester.tap(find.text('Outlook'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add (1)'), findsOneWidget);
+  });
+
+  testWidgets('System apps show only when asked for, in their own section', (tester) async {
+    mockIcons(tester);
+    tester.view.physicalSize = const Size(433, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: ProcessPickerDialog(onFetchProcesses: () async => const [
+        RunningProcess(name: 'chat.exe', label: 'Chat', group: 'open'),
+        RunningProcess(name: 'mail.exe', label: 'Mail', count: 0),
+        RunningProcess(name: 'tool.exe', exePath: 'C:/Kit/tool.exe'),
+        RunningProcess(
+          name: 'explorer.exe',
+          label: 'Files',
+          group: 'system',
+          helpers: [RunningProcess(name: 'tool.exe', exePath: 'C:/Kit/tool.exe')],
+        ),
+        RunningProcess(name: 'time.exe', label: 'Clock', count: 0, group: 'system'),
+        RunningProcess(name: 'daemon.exe', group: 'background'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+    final box = find.byKey(const ValueKey('show_system_apps'));
+    expect(tester.widget<CheckboxListTile>(box).value, isFalse);
+    expect(find.text('Clock'), findsNothing);
+    expect(find.text('System apps'), findsNothing);
+    expect(find.text('daemon'), findsNothing);
+    // The hidden app that brings it along must not hide it too.
+    expect(find.text('tool'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'clock');
+    await tester.pumpAndSettle();
+    expect(find.text('Only hidden apps match'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'nothing');
+    await tester.pumpAndSettle();
+    expect(find.text('No apps found'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '');
+
+    await tester.tap(box);
+    await tester.pumpAndSettle();
+    double top(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(top('Other apps'), lessThan(top('System apps')));
+    expect(top('Mail'), lessThan(top('System apps')));
+    expect(top('Files'), greaterThan(top('System apps')));
+    await tester.scrollUntilVisible(find.text('daemon'), 40, scrollable: find.descendant(
+        of: find.byType(CustomScrollView), matching: find.byType(Scrollable)));
+    await tester.pumpAndSettle();
+    expect(top('Background programs'), greaterThan(top('Clock')));
+    expect(top('daemon'), greaterThan(top('Background programs')));
+    await tester.tap(find.text('Clock'));
+    await tester.pumpAndSettle();
+    await tester.tap(box);
+    await tester.pumpAndSettle();
+    expect(find.text('Files'), findsNothing);
+    expect(find.text('Clock'), findsOneWidget); // it is selected
+    expect(find.text('Add (1)'), findsOneWidget);
+  });
+
+  testWidgets('Long app names keep every square the same size', (tester) async {
+    mockIcons(tester);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    const names = [
+      'Ed',
+      'Application Verifier (X64), Application Verifier (WOW), Windows PowerShell (x86)',
+      'averyveryveryveryverylongnamewithoutanyspaceinit',
+    ];
+    for (final (width, scale) in [(360.0, 1.0), (433.0, 1.0), (433.0, 2.0)]) {
+      tester.view.physicalSize = Size(width, 740);
+      await tester.pumpWidget(MaterialApp(
+        key: UniqueKey(),
+        theme: ChoriTheme.build(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: ProcessPickerDialog(onFetchProcesses: () async => [
+          for (final (i, name) in names.indexed)
+            RunningProcess(name: '$i.exe', label: name, helpers: const [RunningProcess(name: 'h.exe')]),
+          const RunningProcess(name: 'Tool.EXE'),
+        ]),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Tool'), findsOneWidget);
+      final squares = [
+        for (final (i, name) in names.indexed) tester.getRect(find.byTooltip('$name\n$i.exe')),
+      ];
+      for (final (i, name) in names.indexed) {
+        expect(squares[i].width, moreOrLessEquals(squares.first.width));
+        expect(squares[i].height, moreOrLessEquals(squares.first.height));
+        final text = tester.getRect(find.text(name));
+        expect(squares[i].inflate(0.01).expandToInclude(text), squares[i].inflate(0.01));
+        // The circle must not cover the name.
+        final circle = tester.getRect(find.descendant(
+            of: find.byTooltip('$name\n$i.exe'), matching: find.byTooltip('Also includes h.exe')));
+        expect(circle.bottom, lessThanOrEqualTo(text.top));
+      }
+
+      // Only a name that does not fit slides, and only under the mouse.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(squares.first.center);
+      await tester.pumpAndSettle();
+      expect(find.text(names.first), findsOneWidget);
+      await mouse.moveTo(squares[1].center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final slides = find.text(names[1]);
+      expect(slides, findsNWidgets(2));
+      final start = tester.getRect(slides.first);
+      expect(start.left, moreOrLessEquals(squares[1].left + 6, epsilon: 0.1));
+      expect(start.height, lessThan(20 * scale));
+      await tester.pump(const Duration(seconds: 2));
+      expect(tester.getRect(slides.first).left, lessThan(start.left - 50));
+      final tip = tester.getRect(find.text('${names[1]}\n1.exe'));
+      expect(tip.overlaps(squares[1]), isFalse);
+      expect(tester.takeException(), isNull);
+      await mouse.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(slides, findsOneWidget);
+      await mouse.removePointer();
+    }
+  });
+
+  testWidgets('Names stay still when the system wants no motion', (tester) async {
+    mockIcons(tester);
+    const name = 'An app with a name that is much too long for its square';
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        child: child!,
+      ),
+      home: ProcessPickerDialog(
+          onFetchProcesses: () async => const [RunningProcess(name: 'a.exe', label: name)]),
+    ));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(find.text(name)));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsOneWidget);
+    await mouse.removePointer();
+  });
+
+  const server = RunningProcess(
+    name: 'language_server.exe',
+    exePath: 'C:/Programs/antigravity/resources/bin/language_server.exe',
+  );
+  const editor = RunningProcess(
+    name: 'Antigravity.exe',
+    exePath: 'C:/Programs/antigravity/Antigravity.exe',
+    helpers: [
+      server,
+      RunningProcess(name: 'crash.exe', exePath: 'C:/Programs/antigravity/crash.exe'),
+    ],
+  );
+
+  testWidgets('Picker shows helpers on their app instead of on their own', (tester) async {
+    mockIcons(tester);
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.dark),
+      home: ProcessPickerDialog(onFetchProcesses: () async => const [
+        editor,
+        RunningProcess(name: 'crash.exe', exePath: 'C:/Programs/antigravity/crash.exe'),
+        server,
+        RunningProcess(name: 'notes.exe'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+    final grid = find.byType(SliverGrid);
+    Finder tile(String name) => find.descendant(of: grid, matching: find.byTooltip(name));
+    expect(tile('Antigravity.exe'), findsOneWidget);
+    expect(tile('notes.exe'), findsOneWidget);
+    expect(tile('language_server.exe'), findsNothing);
+    expect(find.text('+2'), findsOneWidget);
+
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Included with Antigravity.exe'), findsOneWidget);
+    expect(find.text('language_server.exe'), findsOneWidget);
+    expect(find.text(Platform.isWindows ? r'resources\bin' : 'resources/bin'), findsOneWidget);
+    expect(find.text('Same folder'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Included with Antigravity.exe'), findsNothing);
+    expect(find.text('Add'), findsOneWidget, reason: 'the badge selected the app');
+
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, 'antigravity');
+    await tester.pumpAndSettle();
+    expect(tile('Antigravity.exe'), findsOneWidget);
+    expect(tile('language_server.exe'), findsNothing);
+    await tester.enterText(search, 'language');
+    await tester.pumpAndSettle();
+    expect(tile('Antigravity.exe'), findsOneWidget);
+    expect(tile('language_server.exe'), findsOneWidget);
+    await tester.enterText(search, '');
+    await tester.tap(find.byTooltip('List view'));
+    await tester.pumpAndSettle();
+    expect(find.text('+2'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  }, skip: Platform.isAndroid);
+
+  testWidgets('Selected apps keep showing what comes with them', (tester) async {
+    mockIcons(tester);
+    var running = const <RunningProcess>[];
+    await tester.pumpWidget(MaterialApp(
+      theme: ChoriTheme.build(Brightness.light),
+      home: Scaffold(body: SelectedAppsBox(
+        apps: const ['antigravity', 'notes.exe'],
+        onChanged: (_) {},
+        onFetchProcesses: () async => running,
+      )),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('+2'), findsNothing);
+    // The core answers late.
+    running = const [editor, server, RunningProcess(name: 'notes.exe')];
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('+2'), findsOneWidget);
+    // The app closes, and its helpers with it.
+    running = const [
+      RunningProcess(name: 'Antigravity.exe', exePath: 'C:/Programs/antigravity/Antigravity.exe', count: 0),
+      RunningProcess(name: 'notes.exe'),
+    ];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    expect(find.text('language_server.exe'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Helpers of a running program are read', () {
+    final app = RunningProcess.fromJson(const {
+      'name': 'Antigravity.exe',
+      'label': 'Antigravity',
+      'icon': 'shell:x',
+      'count': 0,
+      'helpers': [{'name': 'language_server.exe', 'exePath': 'C:/a/b.exe', 'count': 1}],
+    });
+    expect([app.shownName, app.icon, app.count], ['Antigravity', 'shell:x', 0]);
+    expect(app.helpers.single.name, 'language_server.exe');
+    expect(RunningProcess.fromJson(const {'name': 'a.exe'}).helpers, isEmpty);
+  });
 
   testWidgets('Selected apps shortcut adds, deduplicates and removes apps', (tester) async {
     mockIcons(tester);
@@ -145,7 +479,7 @@ void main() {
     await tester.tap(add);
     await tester.pumpAndSettle();
     await tester.tap(find.descendant(
-      of: find.byType(GridView), matching: find.byTooltip('chat.exe'),
+      of: find.byType(SliverGrid), matching: find.byTooltip('chat.exe'),
     ));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add (1)'));
@@ -160,7 +494,7 @@ void main() {
     await tester.tap(add);
     await tester.pumpAndSettle();
     await tester.tap(find.descendant(
-      of: find.byType(GridView), matching: find.byTooltip('chat.exe'),
+      of: find.byType(SliverGrid), matching: find.byTooltip('chat.exe'),
     ));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('List view'));

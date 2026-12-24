@@ -468,7 +468,7 @@ func (s *Server) handleGeoDataUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProcesses(w http.ResponseWriter, r *http.Request) {
-	procs, err := s.Engine.ListRunningProcesses()
+	procs, err := s.Engine.ListApps()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

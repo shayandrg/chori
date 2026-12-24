@@ -526,6 +526,14 @@ class GlassMenuHeading<T> extends GlassMenuItem<T> {
   final String label;
 }
 
+/// A row that only tells something and cannot be chosen.
+class GlassMenuNote<T> extends GlassMenuItem<T> {
+  const GlassMenuNote({required this.label, this.subtitle, this.leading});
+  final String label;
+  final String? subtitle;
+  final Widget? leading;
+}
+
 class GlassMenuGap<T> extends GlassMenuItem<T> {
   const GlassMenuGap();
 }
@@ -550,6 +558,8 @@ class GlassMenu<T> extends PopupMenuEntry<T> {
     12,
     (h, item) => switch (item) {
       GlassMenuOption<T>(:final subtitle) =>
+        h + (subtitle == null ? _rowHeight : _twoLineHeight),
+      GlassMenuNote<T>(:final subtitle) =>
         h + (subtitle == null ? _rowHeight : _twoLineHeight),
       GlassMenuGap<T>() => h + _gapHeight,
       GlassMenuHeading<T>() => h + _headingHeight,
@@ -582,6 +592,7 @@ class _GlassMenuState<T> extends State<GlassMenu<T>> {
           for (final item in widget.items)
             switch (item) {
               GlassMenuOption<T>() => _GlassMenuRow<T>(option: item),
+              GlassMenuNote<T>() => _GlassMenuNoteRow(note: item),
               GlassMenuHeading<T>(:final label) => Semantics(
                 header: true,
                 child: Container(
@@ -781,6 +792,56 @@ class _GlassMenuRow<T> extends StatelessWidget {
       onTap: option.enabled
           ? () => Navigator.of(context).pop<T>(option.value)
           : null,
+    );
+  }
+}
+
+class _GlassMenuNoteRow extends StatelessWidget {
+  const _GlassMenuNoteRow({required this.note});
+
+  final GlassMenuNote<Object?> note;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      height: note.subtitle == null
+          ? GlassMenu._rowHeight
+          : GlassMenu._twoLineHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          if (note.leading case final Widget leading) ...[
+            leading,
+            const SizedBox(width: 12),
+          ],
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  note.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.bodyMedium,
+                ),
+                if (note.subtitle case final String subtitle) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: glassSecondaryInk(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "app_icons.h"
 #include "status_badge.h"
 #include "win32_window.h"
 #include "window_placement.h"
@@ -74,6 +75,8 @@ class FlutterWindow : public Win32Window {
   // Channel for managing Windows Run-at-Startup registry registration.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       startup_channel_;
+
+  std::unique_ptr<AppIcons> app_icons_;
 
   HICON tray_icon_ = nullptr;
   ITaskbarList3* taskbar_ = nullptr;

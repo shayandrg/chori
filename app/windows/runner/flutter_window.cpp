@@ -4,10 +4,6 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <shellapi.h>
-#include <wincodec.h>
-#include <tlhelp32.h>
-#include <wrl/client.h>
-#pragma comment(lib, "windowscodecs.lib")
 
 #include <optional>
 #include <vector>
@@ -20,6 +16,7 @@ namespace {
 
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kTrayIconCallbackMessage = WM_APP + 100;
+constexpr UINT kAppIconsMessage = WM_APP + 101;
 constexpr UINT_PTR kQuitFallbackTimerId = 2001;
 constexpr UINT_PTR kSaveWindowStateTimerId = 2002;
 constexpr UINT_PTR kPromoteTrayTimerId = 2003;
@@ -32,69 +29,6 @@ constexpr UINT kCmdModeTun = 1004;
 constexpr UINT kCmdSelectedApps = 1007;
 constexpr UINT kCmdQuit = 1005;
 constexpr UINT kCmdResetWindowPosition = 1006;
-
-// Resolve a saved executable name after restarting the UI.
-std::wstring RunningPath(const std::wstring& name) {
-  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) return {};
-  PROCESSENTRY32W entry{};
-  entry.dwSize = sizeof(entry);
-  std::wstring path;
-  for (BOOL ok = Process32FirstW(snapshot, &entry); ok;
-       ok = Process32NextW(snapshot, &entry)) {
-    if (_wcsicmp(entry.szExeFile, name.c_str()) != 0) continue;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
-                                 entry.th32ProcessID);
-    if (!process) continue;
-    wchar_t buffer[MAX_PATH];
-    DWORD size = MAX_PATH;
-    if (QueryFullProcessImageNameW(process, 0, buffer, &size)) {
-      path.assign(buffer, size);
-    }
-    CloseHandle(process);
-    if (!path.empty()) break;
-  }
-  CloseHandle(snapshot);
-  return path;
-}
-
-std::vector<uint8_t> AppIcon(std::wstring path) {
-  if (path.find_first_of(L"/\\") == std::wstring::npos) path = RunningPath(path);
-  if (path.size() < 3 || path[1] != L':' ||
-      GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) return {};
-  SHFILEINFOW info{};
-  if (!SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info),
-                      SHGFI_ICON | SHGFI_LARGEICON)) return {};
-  // WIC preserves the shell icon's alpha channel and legacy mask.
-  using Microsoft::WRL::ComPtr;
-  ComPtr<IWICImagingFactory> factory;
-  ComPtr<IWICBitmap> bitmap;
-  const bool loaded =
-      SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
-      SUCCEEDED(factory->CreateBitmapFromHICON(info.hIcon, &bitmap));
-  DestroyIcon(info.hIcon);
-  if (!loaded) return {};
-
-  ComPtr<IStream> stream;
-  ComPtr<IWICBitmapEncoder> encoder;
-  ComPtr<IWICBitmapFrameEncode> frame;
-  STATSTG stat{};
-  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
-      FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
-      FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
-      FAILED(encoder->CreateNewFrame(&frame, nullptr)) ||
-      FAILED(frame->Initialize(nullptr)) ||
-      FAILED(frame->WriteSource(bitmap.Get(), nullptr)) ||
-      FAILED(frame->Commit()) || FAILED(encoder->Commit()) ||
-      FAILED(stream->Stat(&stat, STATFLAG_NONAME)) ||
-      FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) {
-    return {};
-  }
-  std::vector<uint8_t> bytes(stat.cbSize.LowPart);
-  if (stream->Read(bytes.data(), stat.cbSize.LowPart, nullptr) != S_OK) return {};
-  return bytes;
-}
 
 UINT GetMonitorDpi(HMONITOR monitor) {
   if (!monitor) {
@@ -341,6 +275,7 @@ void FlutterWindow::OnDestroy() {
     ::DestroyIcon(tray_icon_);
     tray_icon_ = nullptr;
   }
+  app_icons_.reset();
   tray_channel_.reset();
   startup_channel_.reset();
 
@@ -364,9 +299,15 @@ void FlutterWindow::SetupTrayChannel() {
                  result) {
         if (call.method_name() == "appIcon") {
           const auto* name = std::get_if<std::string>(call.arguments());
-          auto icon = name ? AppIcon(Utf16FromUtf8(*name)) : std::vector<uint8_t>{};
-          if (icon.empty()) result->Success();
-          else result->Success(flutter::EncodableValue(icon));
+          if (!name) {
+            result->Success();
+            return;
+          }
+          if (!app_icons_) {
+            app_icons_ =
+                std::make_unique<AppIcons>(GetHandle(), kAppIconsMessage);
+          }
+          app_icons_->Load(Utf16FromUtf8(*name), std::move(result));
           return;
         }
         if (call.method_name() == "syncState") {
@@ -990,6 +931,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+
+    case kAppIconsMessage:
+      if (app_icons_) {
+        app_icons_->Deliver();
+      }
+      return 0;
 
     case kTrayIconCallbackMessage: {
       UINT event_msg = LOWORD(lparam);

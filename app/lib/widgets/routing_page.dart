@@ -1968,7 +1968,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                                     Icons.search_rounded,
                                     size: 16,
                                   ),
-                                  label: Text(Platform.isAndroid ? 'Pick App' : 'Pick Running App'),
+                                  label: const Text('Pick App'),
                                 ),
                               ),
                               const SizedBox(height: 10),

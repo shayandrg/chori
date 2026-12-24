@@ -11,12 +11,13 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/choriconnect/chori-core/pkg/portproc"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 // appSet is the user's selection. The user picks names, but the firewall needs
-// the path of each program.
+// the path of each program, also of those that an app brings along.
 type appSet struct {
 	selection []string
 	patterns  []string // lower case: "name.exe", `c:\full\path.exe` or `c:\folder\`
@@ -76,10 +77,62 @@ func (a *appSet) fits(path string) bool {
 	})
 }
 
+// belongs reports whether the program at path was selected, or comes along with
+// an app that was. Once it does, it does for the whole session.
+func (a *appSet) belongs(path string) bool {
+	a.mu.Lock()
+	known := a.known[strings.ToLower(path)]
+	a.mu.Unlock()
+	return known || a.matches(path) || a.isHelper(path)
+}
+
+// isHelper looks on the disk and not only at what runs, so that a helper is
+// recognized by its first connection.
+func (a *appSet) isHelper(path string) bool {
+	path = realPath(path)
+	for i, folder := range portproc.AppFolders(path) {
+		if a.hasApp(folder) && (i > 0 || a.startedBy(path)) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasApp reports whether a selected app is in the folder.
+func (a *appSet) hasApp(folder string) bool {
+	return slices.ContainsFunc(a.patterns, func(p string) bool {
+		switch {
+		case strings.HasSuffix(p, `\`):
+			return false
+		case strings.Contains(p, `\`):
+			return strings.EqualFold(filepath.Dir(p), folder) && isFile(p)
+		}
+		return isFile(filepath.Join(folder, p))
+	})
+}
+
+// startedBy reports whether a selected app in the same folder started path.
+func (a *appSet) startedBy(path string) bool {
+	procs, err := portproc.Running()
+	if err != nil {
+		return false
+	}
+	byID := make(map[int]portproc.Process, len(procs))
+	for _, p := range procs {
+		byID[p.PID] = p
+	}
+	folder, name := filepath.Dir(path), filepath.Base(path)
+	return slices.ContainsFunc(procs, func(p portproc.Process) bool {
+		return strings.EqualFold(p.Name, name) && strings.EqualFold(realPath(p.Path), path) && portproc.StartedBy(byID, p, func(q portproc.Process) bool {
+			return a.matches(q.Path) && strings.EqualFold(filepath.Dir(realPath(q.Path)), folder)
+		})
+	})
+}
+
 // Selected implements winvpn.Apps. A program that was not known yet is blocked
 // outside the tunnel before its first connection goes through.
 func (a *appSet) Selected(path string) (bool, error) {
-	if !a.matches(path) {
+	if !a.belongs(path) {
 		return false, nil
 	}
 	a.mu.Lock()
@@ -107,7 +160,7 @@ func (a *appSet) find() []string {
 	have := map[string]bool{}
 	add := func(path string) {
 		key := strings.ToLower(path)
-		if !have[key] && a.matches(path) && isFile(path) {
+		if !have[key] && a.belongs(path) && isFile(path) {
 			have[key] = true
 			found = append(found, path)
 		}
@@ -123,6 +176,14 @@ func (a *appSet) find() []string {
 	}
 	for _, path := range a.remembered() {
 		add(path)
+	}
+	// An app that was picked while closed is blocked before it ever starts.
+	if a.memory != "" {
+		for _, app := range portproc.SavedApps(filepath.Join(filepath.Dir(a.memory), portproc.SavedAppsFile)) {
+			if a.matches(app.Path) {
+				add(app.Path)
+			}
+		}
 	}
 	for _, path := range a.started() {
 		add(path)

@@ -82,12 +82,6 @@ func FreePort(req model.PortFreeRequest, isPortFree func(port int, allowLan bool
 	return res
 }
 
-// ListRunningProcesses returns unique running desktop processes sorted by name
-// for per-app VPN routing selection.
-func ListRunningProcesses() ([]model.RunningProcess, error) {
-	return listRunningProcesses()
-}
-
 func isSelfOrParent(pid int) bool {
 	if pid <= 0 {
 		return false

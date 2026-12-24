@@ -161,8 +161,8 @@ func (e *Engine) UpdateGeoData(ctx context.Context) (model.GeoDataStatus, error)
 	return e.geoMgr.UpdateNow(ctx, e.geodataDownloadHints())
 }
 
-func (e *Engine) ListRunningProcesses() ([]model.RunningProcess, error) {
-	return portproc.ListRunningProcesses()
+func (e *Engine) ListApps() ([]model.RunningProcess, error) {
+	return portproc.ListApps(knownPrograms(), memoryFile(portproc.SavedAppsFile))
 }
 
 func (e *Engine) ValidateRouting(routingCfg *model.RoutingConfig, mode model.TunnelMode) error {
@@ -787,7 +787,11 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	}
 
 	e.geoMgr.ConfigureXrayAssetEnv()
-	cfgBytes, err := xraywrap.BuildRuntimeConfigJSONWithGeo(req, mainNode, hopIP, sockMark, bindIface, e.geoMgr)
+	built := req
+	if req.Mode == model.ModeTun {
+		built.Routing = rulesWithHelpers(req.Routing)
+	}
+	cfgBytes, err := xraywrap.BuildRuntimeConfigJSONWithGeo(built, mainNode, hopIP, sockMark, bindIface, e.geoMgr)
 	if err != nil {
 		return setFailureStatus(err)
 	}

@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/choriconnect/chori-core/pkg/geodata"
 	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/choriconnect/chori-core/pkg/winvpn"
 	"github.com/xtls/xray-core/core"
@@ -108,7 +106,7 @@ func (m *windowsTunManager) lock() (winvpn.Apps, error) {
 		m.setApps(nil)
 		return nil, nil
 	}
-	apps = newAppSet(*selection, selectionMemory(), m.gate.block)
+	apps = newAppSet(*selection, SelectionMemory(), m.gate.block)
 	blocked, err := m.gate.closeSelected(apps.find())
 	if err != nil {
 		return nil, err
@@ -122,10 +120,6 @@ func (m *windowsTunManager) setApps(apps *appSet) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.apps, m.locked = apps, true
-}
-
-func selectionMemory() string {
-	return filepath.Join(filepath.Dir(geodata.DefaultDataDir()), "selected-apps.json")
 }
 
 // unlock lets apps use the card.

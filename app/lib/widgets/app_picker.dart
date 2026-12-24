@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -43,6 +45,7 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
 
   final _custom = TextEditingController();
   bool _grid = true;
+  bool _showSystem = false;
 
   Set<String> get _result => {
     ..._selected,
@@ -57,9 +60,15 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
     if (!_selected.add(name)) _selected.remove(name);
   });
 
+  /// In the order of the core: open apps, the last used, the rest, and
+  /// then what the checkbox shows.
   List<RunningProcess> _all = const [];
-  List<RunningProcess> _gridApps = const [];
-  final _icons = <RunningProcess, Future<Uint8List?>>{};
+
+  /// Programs that come along with another app in the list.
+  Set<String> _helpers = const {};
+
+  static bool _ofSystem(RunningProcess app) =>
+      app.group == 'system' || app.group == 'background';
   bool _loading = true;
   String _error = '';
 
@@ -84,23 +93,7 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
     try {
       final list = await widget.onFetchProcesses();
       if (!mounted) return;
-      // Resolve in small batches so native lookups don't flood the UI thread.
-      _icons.clear();
-      final withIcons = <RunningProcess>[];
-      final withoutIcons = <RunningProcess>[];
-      for (var start = 0; start < list.length; start += 12) {
-        final batch = list.skip(start).take(12);
-        for (final app in batch) {
-          _icons[app] = _AppIcon.load(app.name, app.exePath);
-        }
-        for (final app in batch) {
-          final bytes = await _icons[app]!;
-          (bytes == null ? withoutIcons : withIcons).add(app);
-        }
-        if (!mounted) return;
-      }
       setState(() {
-        _gridApps = [...withIcons, ...withoutIcons];
         _all = list;
         _loading = false;
       });
@@ -113,22 +106,115 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
     }
   }
 
+  static const _groups = {
+    'open': 'Open',
+    'recent': 'Recently used',
+    '': 'Other apps',
+    'system': 'System apps',
+    'background': 'Background programs',
+  };
+
+  static bool _named(RunningProcess app, String q) =>
+      app.name.toLowerCase().contains(q) || app.label.toLowerCase().contains(q);
+
+  /// A helper is listed under its app, and on its own only when the search
+  /// names it.
+  bool _shows(RunningProcess app, String q) {
+    if (_helpers.contains(app.name)) return q.isNotEmpty && _named(app, q);
+    return _named(app, q) ||
+        app.exePath.toLowerCase().contains(q) ||
+        app.helpers.any((helper) => _named(helper, q));
+  }
+
+  Widget _tiles(List<RunningProcess> apps) => SliverGrid.builder(
+    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+      maxCrossAxisExtent: 92,
+      mainAxisExtent: _AppSquare.namedHeight(context),
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+    ),
+    itemCount: apps.length,
+    itemBuilder: (_, i) {
+      final app = apps[i];
+      return _AppSquare(
+        key: ValueKey(app.name),
+        label: app.label.isEmpty ? app.name : '${app.label}\n${app.name}',
+        name: app.label.isEmpty
+            ? app.name.replaceFirst(RegExp(r'\.exe$', caseSensitive: false), '')
+            : app.label,
+        selected: _selected.contains(app.name),
+        onTap: () => _toggle(app.name),
+        badge: _HelperBadge.of(app),
+        child: _AppIcon.of(app, size: 40),
+      );
+    },
+  );
+
+  Widget _rows(List<RunningProcess> apps) => SliverList.builder(
+    itemCount: apps.length,
+    itemBuilder: (context, i) {
+      final app = apps[i];
+      final detail = app.label.isEmpty ? app.exePath : app.name;
+      return CheckboxListTile(
+        key: ValueKey(app.name),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        secondary: _AppIcon.of(app),
+        dense: true,
+        value: _selected.contains(app.name),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(
+                app.shownName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (_HelperBadge.of(app) case final Widget badge) ...[
+              const SizedBox(width: 4),
+              badge,
+            ],
+          ],
+        ),
+        subtitle: detail.isEmpty
+            ? null
+            : Text(
+                detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: ChoriTheme.paletteOf(context).subtleInk),
+              ),
+        onChanged: (_) => _toggle(app.name),
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
 
     final q = _searchCtrl.text.trim().toLowerCase();
-    final apps = _grid ? _gridApps : _all;
-    final filtered = q.isEmpty
-        ? apps
-        : apps
-              .where(
-                (item) =>
-                    item.name.toLowerCase().contains(q) ||
-                    item.label.toLowerCase().contains(q) ||
-                    item.exePath.toLowerCase().contains(q),
-              )
-              .toList();
+    // A selected app stays in sight.
+    final apps = [
+      for (final app in _all)
+        if (_showSystem || !_ofSystem(app) || _selected.contains(app.name)) app,
+    ];
+    _helpers = _helperNames(apps);
+    final found = apps.where((app) => _shows(app, q));
+    // Every Store app has "Microsoft" or "WindowsApps" in its folder.
+    final filtered = [
+      ...found.where((app) => _named(app, q)),
+      ...found.where((app) => !_named(app, q)),
+    ];
+
+    // Search results have their own order, and only Windows knows the groups.
+    final sections = q.isNotEmpty || filtered.every((app) => app.group.isEmpty)
+        ? [('', filtered)]
+        : [
+            for (final MapEntry(key: group, value: title) in _groups.entries)
+              (title, [...filtered.where((app) => app.group == group)]),
+          ];
 
     final count = _result.length;
     return _AppDialog(
@@ -187,7 +273,28 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
                     ),
                     onChanged: (_) => setState(() {}),
                   ),
-                  const SizedBox(height: 12),
+                  if (_all.any(_ofSystem))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: CheckboxListTile(
+                        key: const ValueKey('show_system_apps'),
+                        value: _showSystem,
+                        onChanged: (value) =>
+                            setState(() => _showSystem = value!),
+                        title: const Text('Show system apps'),
+                        controlAffinity: ListTileControlAffinity.leading,
+                        contentPadding: EdgeInsets.zero,
+                        horizontalTitleGap: 4,
+                        minTileHeight: 32,
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    )
+                  else
+                    const SizedBox(height: 12),
                   Expanded(
                     child: _loading
                         ? const Center(child: CircularProgressIndicator())
@@ -201,64 +308,29 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
                             ),
                           )
                         : filtered.isEmpty
-                        ? const Center(child: Text('No apps found'))
-                        : _grid
-                        ? GridView.builder(
-                            primary: false,
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 64,
-                                  mainAxisSpacing: 8,
-                                  crossAxisSpacing: 8,
-                                ),
-                            itemCount: filtered.length,
-                            itemBuilder: (_, i) {
-                              final app = filtered[i];
-                              return _AppSquare(
-                                label: app.label.isEmpty ? app.name : app.label,
-                                selected: _selected.contains(app.name),
-                                onTap: () => _toggle(app.name),
-                                child: _AppIcon(app.name, icon: _icons[app]),
-                              );
-                            },
+                        ? Center(
+                            child: Text(
+                              _all.any((app) => _shows(app, q))
+                                  ? 'Only hidden apps match'
+                                  : 'No apps found',
+                            ),
                           )
-                        : ListView.builder(
+                        : CustomScrollView(
+                            key: ValueKey(_grid),
                             primary: false,
-                            itemCount: filtered.length,
-                            itemBuilder: (_, i) {
-                              final app = filtered[i];
-                              final detail = app.label.isEmpty
-                                  ? app.exePath
-                                  : app.name;
-                              return CheckboxListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                ),
-                                secondary: _AppIcon(
-                                  app.name,
-                                  icon: _icons[app],
-                                ),
-                                dense: true,
-                                value: _selected.contains(app.name),
-                                title: Text(
-                                  app.label.isEmpty ? app.name : app.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: detail.isEmpty
-                                    ? null
-                                    : Text(
-                                        detail,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(color: p.subtleInk),
+                            slivers: [
+                              for (final (title, apps) in sections)
+                                if (apps.isNotEmpty) ...[
+                                  if (title.isNotEmpty)
+                                    SliverToBoxAdapter(
+                                      child: _GroupHeading(
+                                        title,
+                                        first: apps.first == filtered.first,
                                       ),
-                                onChanged: (_) => _toggle(app.name),
-                              );
-                            },
+                                    ),
+                                  _grid ? _tiles(apps) : _rows(apps),
+                                ],
+                            ],
                           ),
                   ),
                   Divider(height: 24, color: glassFillEdge(context)),
@@ -322,59 +394,391 @@ class _AppSurface extends StatelessWidget {
   );
 }
 
-class _AppSquare extends StatelessWidget {
-  const _AppSquare({
-    required this.label,
-    required this.child,
-    required this.onTap,
-    this.selected,
-  });
-  final String label;
-  final Widget child;
-  final VoidCallback? onTap;
-
-  final bool? selected;
+class _GroupHeading extends StatelessWidget {
+  const _GroupHeading(this.title, {required this.first});
+  final String title;
+  final bool first;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-    message: label,
-    child: Semantics(
-      selected: selected,
-      button: onTap != null,
-      child: _AppSurface(
-        radius: 12,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: onTap,
-          mouseCursor: onTap == null
-              ? SystemMouseCursors.basic
-              : SystemMouseCursors.click,
-          child: Stack(
-            fit: StackFit.expand,
-            alignment: Alignment.center,
-            children: [
-              if (selected == true)
-                const Positioned.fill(child: GlassLens(radius: 12)),
-              Center(child: child),
-              if (selected == true)
-                Positioned(
-                  top: 2,
-                  right: 2,
-                  child: Icon(
-                    Icons.check_circle_rounded,
-                    size: 16,
-                    color: ChoriTheme.paletteOf(context).accent,
-                  ),
-                ),
-            ],
-          ),
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(4, first ? 0 : 20, 4, 8),
+      child: Text(
+        title,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: glassSecondaryInk(context),
+          fontWeight: FontWeight.w600,
         ),
       ),
     ),
   );
 }
 
-class SelectedAppsBox extends StatelessWidget {
+class _AppSquare extends StatefulWidget {
+  const _AppSquare({
+    super.key,
+    required this.label,
+    required this.child,
+    required this.onTap,
+    this.name,
+    this.selected,
+    this.badge,
+  });
+  final String label;
+
+  /// Shown under an icon of 40. A long one ends in "…" and slides on hover.
+  final String? name;
+  final Widget child;
+  final VoidCallback? onTap;
+  final Widget? badge;
+
+  final bool? selected;
+
+  static const _nameSize = 11.0;
+  static const _nameLine = 1.25;
+
+  /// The same for every name, so that all squares line up.
+  static double namedHeight(BuildContext context) =>
+      64 +
+      (MediaQuery.textScalerOf(context).scale(_nameSize) * _nameLine)
+          .ceilToDouble();
+
+  @override
+  State<_AppSquare> createState() => _AppSquareState();
+}
+
+class _AppSquareState extends State<_AppSquare> {
+  bool _hover = false;
+  bool _focus = false;
+
+  Widget _named(BuildContext context, String name) => Padding(
+    padding: const EdgeInsets.fromLTRB(6, 10, 6, 8),
+    child: Column(
+      children: [
+        widget.child,
+        const SizedBox(height: 6),
+        Expanded(
+          child: _SlidingName(
+            name,
+            sliding: _hover || _focus,
+            style: Theme.of(context).textTheme.labelSmall!.copyWith(
+              color: ChoriTheme.paletteOf(context).ink,
+              fontSize: _AppSquare._nameSize,
+              height: _AppSquare._nameLine,
+              letterSpacing: 0,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final _AppSquare(:label, :child, :onTap, :name, :selected, :badge) = widget;
+    return Tooltip(
+      message: label,
+      // Below the square, where it does not cover the name.
+      verticalOffset: name == null
+          ? null
+          : _AppSquare.namedHeight(context) / 2 + 4,
+      waitDuration: name == null ? null : const Duration(seconds: 1),
+      child: Semantics(
+        selected: selected,
+        button: onTap != null,
+        child: _AppSurface(
+          radius: 12,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            onHover: (value) => setState(() => _hover = value),
+            onFocusChange: (value) => setState(() => _focus = value),
+            mouseCursor: onTap == null
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.click,
+            child: Stack(
+              fit: StackFit.expand,
+              alignment: Alignment.center,
+              children: [
+                if (selected == true)
+                  const Positioned.fill(child: GlassLens(radius: 12)),
+                if (name case final String name)
+                  _named(context, name)
+                else
+                  Center(child: child),
+                if (selected == true)
+                  Positioned(
+                    top: 2,
+                    right: 2,
+                    child: Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: ChoriTheme.paletteOf(context).accent,
+                    ),
+                  ),
+                if (badge case final Widget corner)
+                  Positioned(
+                    top: name == null ? null : 29,
+                    bottom: name == null ? 0 : null,
+                    right: 0,
+                    child: corner,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One line of text. While [sliding], a line that does not fit moves to the
+/// left and comes back in from the right.
+class _SlidingName extends StatelessWidget {
+  const _SlidingName(this.name, {required this.sliding, required this.style});
+  final String name;
+  final bool sliding;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      if (sliding && !MediaQuery.disableAnimationsOf(context)) {
+        final line = TextPainter(
+          text: TextSpan(text: name, style: style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        )..layout();
+        final width = line.width;
+        line.dispose();
+        if (width > bounds.maxWidth) {
+          return _Marquee(
+            key: ValueKey((name, width)),
+            width: width,
+            child: Text(name, maxLines: 1, softWrap: false, style: style),
+          );
+        }
+      }
+      return Text(
+        name,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: style,
+      );
+    },
+  );
+}
+
+class _Marquee extends StatefulWidget {
+  const _Marquee({super.key, required this.width, required this.child});
+  final double width;
+  final Widget child;
+
+  @override
+  State<_Marquee> createState() => _MarqueeState();
+}
+
+class _MarqueeState extends State<_Marquee>
+    with SingleTickerProviderStateMixin {
+  static const _gap = 28.0;
+  static const _rest = 500; // ms at the start of every round
+  static const _speed = 40; // pixels per second
+
+  late final double _way = widget.width + _gap;
+  late final int _travel = (_way / _speed * 1000).round();
+  late final AnimationController _round = AnimationController(
+    vsync: this,
+    duration: Duration(milliseconds: _rest + _travel),
+  )..repeat();
+  late final Animation<double> _shift = _round.drive(
+    Tween(
+      begin: 0.0,
+      end: -_way,
+    ).chain(CurveTween(curve: Interval(_rest / (_rest + _travel), 1))),
+  );
+
+  @override
+  void dispose() {
+    _round.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: OverflowBox(
+      alignment: AlignmentDirectional.topStart,
+      minWidth: 0,
+      maxWidth: double.infinity,
+      child: AnimatedBuilder(
+        animation: _shift,
+        builder: (_, child) =>
+            Transform.translate(offset: Offset(_shift.value, 0), child: child),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            widget.child,
+            const SizedBox(width: _gap),
+            ExcludeSemantics(child: widget.child),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// Names a selection the way the core compares it.
+String _appKey(String name) {
+  final key = name.toLowerCase();
+  return key.endsWith('.exe') ? key.substring(0, key.length - 4) : key;
+}
+
+/// Installed apps, and two programs that start each other, stay in the list.
+Set<String> _helperNames(List<RunningProcess> apps) {
+  final byName = {for (final app in apps) app.name: app};
+  return {
+    for (final app in apps)
+      for (final helper in app.helpers)
+        if (helper.label.isEmpty &&
+            !(byName[helper.name]?.helpers.any((h) => h.name == app.name) ??
+                false))
+          helper.name,
+  };
+}
+
+/// Counts the programs that come along with an app, and lists them on a tap.
+class _HelperBadge extends StatefulWidget {
+  const _HelperBadge(this.app);
+  final RunningProcess app;
+
+  static Widget? of(RunningProcess? app) =>
+      app == null || app.helpers.isEmpty ? null : _HelperBadge(app);
+
+  @override
+  State<_HelperBadge> createState() => _HelperBadgeState();
+}
+
+class _HelperBadgeState extends State<_HelperBadge> {
+  bool _hover = false;
+  bool _focus = false;
+
+  static String _folder(String path) {
+    final end = path.lastIndexOf('/');
+    return end < 0 ? '' : path.substring(0, end);
+  }
+
+  /// Where the helper is, seen from the app.
+  String _place(RunningProcess helper) {
+    final home = _folder(widget.app.exePath);
+    final folder = _folder(helper.exePath);
+    if (folder == home) return 'Same folder';
+    final place = folder.startsWith('$home/')
+        ? folder.substring(home.length + 1)
+        : folder;
+    return Platform.isWindows ? place.replaceAll('/', '\\') : place;
+  }
+
+  void _open() {
+    final app = widget.app;
+    final box = context.findRenderObject()! as RenderBox;
+    final overlay =
+        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final corner = box.localToGlobal(
+      box.size.bottomLeft(const Offset(0, 4)),
+      ancestor: overlay,
+    );
+    showMenu<void>(
+      context: context,
+      position: RelativeRect.fromSize(
+        corner & Size(box.size.width, 0),
+        overlay.size,
+      ),
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+      color: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.transparent,
+      elevation: 0,
+      menuPadding: EdgeInsets.zero,
+      shape: kGlassMenuShape,
+      items: [
+        GlassMenu<void>(
+          items: [
+            GlassMenuHeading('Included with ${app.shownName}'),
+            for (final helper in app.helpers)
+              GlassMenuNote(
+                label: helper.name,
+                subtitle: _place(helper),
+                leading: _AppIcon.of(helper),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final helpers = widget.app.helpers;
+    final message = helpers.length == 1
+        ? 'Also includes ${helpers.single.name}'
+        : 'Also includes ${helpers.length} programs';
+    return Tooltip(
+      message: message,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: message,
+        excludeSemantics: true,
+        onTap: _open,
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          onHover: (value) => setState(() => _hover = value),
+          onFocusChange: (value) => setState(() => _focus = value),
+          onTap: _open,
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 20),
+              height: 20,
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              decoration: ShapeDecoration(
+                color: _hover ? p.accent : p.recessed,
+                shape: StadiumBorder(
+                  side: BorderSide(
+                    color: _focus ? p.ink : p.subtleInk,
+                    width: _focus ? 2 : 1,
+                  ),
+                ),
+              ),
+              child: Center(
+                widthFactor: 1,
+                child: Text(
+                  '+${helpers.length}',
+                  textScaler: TextScaler.noScaling,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: _hover ? p.onAccent : p.ink,
+                    fontSize: 11,
+                    height: 1,
+                    letterSpacing: 0,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SelectedAppsBox extends StatefulWidget {
   const SelectedAppsBox({
     super.key,
     required this.apps,
@@ -388,14 +792,82 @@ class SelectedAppsBox extends StatelessWidget {
   final Future<List<RunningProcess>> Function() onFetchProcesses;
   final Widget? header;
 
+  @override
+  State<SelectedAppsBox> createState() => _SelectedAppsBoxState();
+}
+
+class _SelectedAppsBoxState extends State<SelectedAppsBox>
+    with WidgetsBindingObserver {
+  /// The last look at each app, which stays when the app closes.
+  final _seen = <String, RunningProcess>{};
+  Timer? _retry;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _look();
+  }
+
+  @override
+  void didUpdateWidget(SelectedAppsBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(widget.apps, oldWidget.apps)) _look();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _look();
+  }
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _look() async {
+    _retry?.cancel();
+    // An Android package already covers all of its processes.
+    if (Platform.isAndroid || Platform.isIOS || widget.apps.isEmpty) return;
+    var found = const <RunningProcess>[];
+    try {
+      found = await widget.onFetchProcesses();
+    } catch (_) {
+      // Only the badges and the icons of closed apps depend on this.
+    }
+    if (!mounted) return;
+    if (found.isEmpty) {
+      // The core may still be starting.
+      _retry?.cancel();
+      _retry = Timer(const Duration(seconds: 3), _look);
+      return;
+    }
+    setState(() {
+      for (final app in found) {
+        final before = _seen[_appKey(app.name)];
+        // Some helpers are only found while the app runs.
+        if (app.count == 0 &&
+            app.helpers.length < (before?.helpers.length ?? 0)) {
+          continue;
+        }
+        _seen[_appKey(app.name)] = app;
+      }
+    });
+  }
+
   Future<void> _add(BuildContext context) async {
     final added = await showDialog<List<String>>(
       context: context,
-      builder: (_) => ProcessPickerDialog(onFetchProcesses: onFetchProcesses),
+      builder: (_) =>
+          ProcessPickerDialog(onFetchProcesses: widget.onFetchProcesses),
     );
     if (!context.mounted || added == null) return;
-    final next = {...apps, ...added};
-    if (next.length != apps.length) onChanged?.call(next.toList());
+    final next = {...widget.apps, ...added};
+    if (next.length != widget.apps.length) {
+      widget.onChanged?.call(next.toList());
+    }
   }
 
   Future<void> _remove(BuildContext context, String name) async {
@@ -434,11 +906,12 @@ class SelectedAppsBox extends StatelessWidget {
       );
       if (!context.mounted || confirmed != true) return;
     }
-    onChanged?.call([...apps]..remove(name));
+    widget.onChanged?.call([...widget.apps]..remove(name));
   }
 
   @override
   Widget build(BuildContext context) {
+    final header = widget.header;
     final content = Padding(
       padding: header == null ? const EdgeInsets.all(10) : EdgeInsets.zero,
       child: Column(
@@ -463,10 +936,11 @@ class SelectedAppsBox extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    for (final name in apps)
+                    for (final name in widget.apps)
                       _AppTile(
                         key: ValueKey(name),
                         name: name,
+                        app: _seen[_appKey(name)],
                         onRemove: () => _remove(context, name),
                       ),
                     SizedBox.square(
@@ -492,9 +966,15 @@ class SelectedAppsBox extends StatelessWidget {
 }
 
 class _AppTile extends StatefulWidget {
-  const _AppTile({super.key, required this.name, required this.onRemove});
+  const _AppTile({
+    super.key,
+    required this.name,
+    required this.onRemove,
+    this.app,
+  });
   final String name;
   final VoidCallback onRemove;
+  final RunningProcess? app;
 
   @override
   State<_AppTile> createState() => _AppTileState();
@@ -514,10 +994,11 @@ class _AppTileState extends State<_AppTile> {
         child: _AppSquare(
           label: widget.name,
           onTap: mobile ? widget.onRemove : null,
+          badge: _HelperBadge.of(widget.app),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Center(child: _AppIcon(widget.name)),
+              Center(child: _AppIcon.of(widget.app, name: widget.name)),
               if (hover && !mobile)
                 Positioned(
                   top: 0,
@@ -543,30 +1024,36 @@ class _AppTileState extends State<_AppTile> {
 }
 
 class _AppIcon extends StatefulWidget {
-  const _AppIcon(this.name, {this.icon});
+  const _AppIcon(this.name, this.place, this.size);
+
+  /// Without a look at the app, Windows can still find a running one by [name].
+  factory _AppIcon.of(RunningProcess? app, {String? name, double size = 28}) {
+    final file = name ?? app!.name;
+    if (!Platform.isWindows || app == null) return _AppIcon(file, file, size);
+    if (app.icon.isNotEmpty) return _AppIcon(file, app.icon, size);
+    if (app.exePath.isEmpty) return _AppIcon(file, file, size);
+    // The core returns slash-separated paths. Windows shell APIs need backslashes.
+    return _AppIcon(file, app.exePath.replaceAll('/', '\\'), size);
+  }
+
   final String name;
-  final Future<Uint8List?>? icon;
+  final String place;
+  final double size;
+
+  /// By place, and by name for when only that is known.
   static final _cache = <String, Uint8List>{};
 
-  static Future<Uint8List?> load(String name, String path) async {
-    // The core returns slash-separated paths. Windows shell APIs need backslashes.
-    final key = Platform.isWindows
-        ? (path.isEmpty ? name : path).replaceAll('/', '\\')
-        : name;
-    final cached = _cache[key];
-    if (cached != null) return cached;
+  static Future<Uint8List?> _load(String name, String place) async {
     final channel = MethodChannel(
       Platform.isAndroid
           ? 'dev.choriconnect/bridge'
           : 'dev.choriconnect/desktop_tray',
     );
     try {
-      final bytes = await channel.invokeMethod<Uint8List>('appIcon', key);
+      final bytes = await channel.invokeMethod<Uint8List>('appIcon', place);
       if (bytes == null || bytes.isEmpty) return null;
-      // The picker knows the path, while saved rules only store the name.
-      if (_cache.length >= 512) _cache.clear();
-      _cache[key] = _cache[name] = bytes;
-      return bytes;
+      if (_cache.length >= 2048) _cache.clear();
+      return _cache[place] = _cache[name] = bytes;
     } on PlatformException {
       return null;
     } on MissingPluginException {
@@ -579,32 +1066,45 @@ class _AppIcon extends StatefulWidget {
 }
 
 class _AppIconState extends State<_AppIcon> {
-  late Future<Uint8List?> _icon = widget.icon ?? _AppIcon.load(widget.name, '');
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _find();
+  }
 
   @override
   void didUpdateWidget(_AppIcon oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.name != oldWidget.name || widget.icon != oldWidget.icon) {
-      _icon = widget.icon ?? _AppIcon.load(widget.name, '');
+    if (widget.name != oldWidget.name || widget.place != oldWidget.place) {
+      _find();
     }
+  }
+
+  Future<void> _find() async {
+    final _AppIcon(:name, :place) = widget;
+    _bytes = _AppIcon._cache[place] ?? _AppIcon._cache[name];
+    if (_bytes != null) return;
+    final bytes = await _AppIcon._load(name, place);
+    if (!mounted || bytes == null || widget.name != name) return;
+    setState(() => _bytes = bytes);
   }
 
   @override
   Widget build(BuildContext context) {
     final name = widget.name;
+    final bytes = _bytes;
     return SizedBox.square(
-      dimension: 28,
-      child: FutureBuilder<Uint8List?>(
-        future: _icon,
-        builder: (_, snapshot) => snapshot.hasData
-            ? Image.memory(snapshot.data!)
-            : Center(
-                child: Text(
-                  name.isEmpty ? '?' : name.characters.first.toUpperCase(),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
+      dimension: widget.size,
+      child: bytes != null
+          ? Image.memory(bytes)
+          : Center(
+              child: Text(
+                name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-      ),
+            ),
     );
   }
 }
