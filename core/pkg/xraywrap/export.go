@@ -161,6 +161,14 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 		if node.Insecure {
 			q.Set("insecure", "1")
 		}
+		setIfNonEmpty(q, "pinSHA256", node.CertSHA256)
+		if node.Opener == model.OpenerSTUN {
+			fm, err := json.Marshal(stunOpener())
+			if err != nil {
+				return "", err
+			}
+			q.Set("fm", string(fm))
+		}
 		base := "hysteria2://" + url.PathEscape(node.Password) + "@" + hostPort
 		if len(q) > 0 {
 			base += "?" + encodeShareQuery(q)
@@ -443,6 +451,9 @@ func buildClassicExportOutbound(node model.ConfigNode, tag string, dialerProxy s
 			"version": 2,
 			"auth":    node.Password,
 		}
+		if node.Opener == model.OpenerSTUN && dialerProxy == "" {
+			stream["finalmask"] = stunOpener()
+		}
 	}
 
 	sec := strings.ToLower(strings.TrimSpace(node.TLS))
@@ -463,6 +474,7 @@ func buildClassicExportOutbound(node model.ConfigNode, tag string, dialerProxy s
 		if node.Fingerprint != "" {
 			tlsCfg["fingerprint"] = node.Fingerprint
 		}
+		pinCertificate(tlsCfg, node)
 		stream["tlsSettings"] = tlsCfg
 	case "reality":
 		stream["security"] = "reality"
