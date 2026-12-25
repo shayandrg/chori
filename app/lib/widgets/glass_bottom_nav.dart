@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../services/tv_mode.dart';
 import '../theme/app_theme.dart';
 import 'glass.dart';
 import 'glass_segmented.dart';
@@ -37,6 +39,13 @@ class ChoriGlassBottomNav extends StatelessWidget {
     return _ConnectNavStatus.disconnected;
   }
 
+  /// Pages scroll on behind the bar, so to the arrow keys their hidden part is
+  /// below it. Without this, Down would leave the bar for something unseen.
+  static KeyEventResult _onKey(FocusNode _, KeyEvent event) =>
+      TvMode.active && event.logicalKey == LogicalKeyboardKey.arrowDown
+      ? KeyEventResult.handled
+      : KeyEventResult.ignored;
+
   @override
   Widget build(BuildContext context) {
     final ink2 = glassSecondaryInk(context);
@@ -54,47 +63,52 @@ class ChoriGlassBottomNav extends StatelessWidget {
         heightFactor: 1,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: kChoriContentMaxWidth),
-          child: GlassSegmented(
-            selected: currentIndex,
-            onChanged: onChanged,
-            surface: GlassSegmentedSurface.glass,
-            radius: 30,
-            padding: 6,
-            gap: _gap,
-            height: 60,
-            children: [
-              _NavItem(
-                key: const ValueKey('nav_scan'),
-                label: 'Routes',
-                iconBuilder: (color) => AutoRouteIcon(size: 18, color: color),
-                selected: currentIndex == 0,
-                idleColor: ink2,
-                isScanning: isScanning,
-                showScanningOverlay: true,
-                statusLabel: isScanning ? 'scanning' : '',
-                onTap: () => onChanged(0),
-              ),
-              _NavItem(
-                key: const ValueKey('nav_connect'),
-                label: 'Connect',
-                iconBuilder: (color) => _ConnectStatusIcon(
-                  status: connectStatus,
-                  defaultColor: color,
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _onKey,
+            child: GlassSegmented(
+              selected: currentIndex,
+              onChanged: onChanged,
+              surface: GlassSegmentedSurface.glass,
+              radius: 30,
+              padding: 6,
+              gap: _gap,
+              height: 60,
+              children: [
+                _NavItem(
+                  key: const ValueKey('nav_scan'),
+                  label: 'Routes',
+                  iconBuilder: (color) => AutoRouteIcon(size: 18, color: color),
+                  selected: currentIndex == 0,
+                  idleColor: ink2,
+                  isScanning: isScanning,
+                  showScanningOverlay: true,
+                  statusLabel: isScanning ? 'scanning' : '',
+                  onTap: () => onChanged(0),
                 ),
-                selected: currentIndex == 1,
-                idleColor: ink2,
-                statusLabel: connectStatusLabel,
-                onTap: () => onChanged(1),
-              ),
-              _NavItem(
-                key: const ValueKey('nav_settings'),
-                label: 'Settings',
-                icon: Icons.tune_rounded,
-                selected: currentIndex == 2,
-                idleColor: ink2,
-                onTap: () => onChanged(2),
-              ),
-            ],
+                _NavItem(
+                  key: const ValueKey('nav_connect'),
+                  label: 'Connect',
+                  iconBuilder: (color) => _ConnectStatusIcon(
+                    status: connectStatus,
+                    defaultColor: color,
+                  ),
+                  selected: currentIndex == 1,
+                  idleColor: ink2,
+                  statusLabel: connectStatusLabel,
+                  onTap: () => onChanged(1),
+                ),
+                _NavItem(
+                  key: const ValueKey('nav_settings'),
+                  label: 'Settings',
+                  icon: Icons.tune_rounded,
+                  selected: currentIndex == 2,
+                  idleColor: ink2,
+                  onTap: () => onChanged(2),
+                ),
+              ],
+            ),
           ),
         ),
       ),

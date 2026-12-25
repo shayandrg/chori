@@ -2,9 +2,12 @@ package dev.choriconnect.chori_connect
 
 import android.Manifest
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.graphics.Bitmap
@@ -14,6 +17,7 @@ import java.io.ByteArrayOutputStream
 import android.os.Build
 import android.provider.Settings
 import android.system.Os
+import android.view.View
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -47,6 +51,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler(null)
         retainedByVpn = ChoriVpnService.retainDetachedEngine(flutterEngine)
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Android outlines the whole app when a remote or keyboard is used.
+        if (Build.VERSION.SDK_INT >= 26) {
+            findViewById<View>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
+        }
     }
 
     override fun onResume() {
@@ -89,8 +101,13 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "listApps" -> bridgeExecutor.execute {
-                        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        val apps = packageManager.queryIntentActivities(intent, 0)
+                        // Many TV apps only have a TV launcher entry.
+                        val apps = listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
+                            .flatMap {
+                                packageManager.queryIntentActivities(
+                                    Intent(Intent.ACTION_MAIN).addCategory(it), 0
+                                )
+                            }
                             .filter { it.activityInfo.packageName != packageName }
                             .distinctBy { it.activityInfo.packageName }
                             .map { listOf(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
@@ -128,6 +145,12 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "isTv" -> result.success(isTv())
+
+                    "hasVpnSettings" -> result.success(
+                        Intent(Settings.ACTION_VPN_SETTINGS).resolveActivity(packageManager) != null
+                    )
+
                     "getFilesDir" -> result.success(filesDir.absolutePath)
 
                     "connectVpn" -> {
@@ -140,7 +163,14 @@ class MainActivity : FlutterActivity() {
                         if (prepIntent != null) {
                             pendingVpnResult = result
                             pendingRequestJson = reqJson
-                            startActivityForResult(prepIntent, VPN_REQ_CODE)
+                            try {
+                                startActivityForResult(prepIntent, VPN_REQ_CODE)
+                            } catch (_: ActivityNotFoundException) {
+                                // Some TV makers remove the VPN permission screen.
+                                pendingVpnResult = null
+                                pendingRequestJson = null
+                                result.error("VPN_ERR", "This device does not support VPN apps", null)
+                            }
                         } else {
                             startVpnServiceAndReply(reqJson, result)
                         }
@@ -201,6 +231,13 @@ class MainActivity : FlutterActivity() {
                 }
             }
     }
+
+    // Cheap TV boxes often leave out the TV flags but still have no touchscreen.
+    private fun isTv(): Boolean =
+        packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            getSystemService(UiModeManager::class.java).currentModeType ==
+            Configuration.UI_MODE_TYPE_TELEVISION ||
+            !packageManager.hasSystemFeature("android.hardware.faketouch")
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

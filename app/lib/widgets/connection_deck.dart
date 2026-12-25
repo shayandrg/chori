@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../models/models.dart';
+import '../services/tv_mode.dart';
 import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'glass.dart';
@@ -986,7 +987,10 @@ class _MainActionButton extends StatelessWidget {
             textStyle: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
-          onPressed: onPressed,
+          autofocus: TvMode.active,
+          // A disabled button loses focus, which would throw a remote user
+          // to another control each time they connect.
+          onPressed: onPressed ?? (TvMode.active ? () {} : null),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -2697,7 +2701,9 @@ class _SchemaRoutePath extends StatelessWidget {
                     place: Place(country: homeCountry),
                     child: isMobileDevice
                         ? Icon(
-                            isTabletDevice
+                            TvMode.active
+                                ? Icons.tv_rounded
+                                : isTabletDevice
                                 ? Icons.tablet_android_rounded
                                 : Icons.smartphone_rounded,
                             size: iconSize,

@@ -14,6 +14,7 @@ import 'services/daemon_launcher.dart';
 import 'services/desktop_tray.dart';
 import 'services/lan_ip.dart';
 import 'services/startup_service.dart';
+import 'services/tv_mode.dart';
 import 'services/update_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/activation_gate.dart';
@@ -26,10 +27,12 @@ import 'widgets/glass.dart';
 import 'widgets/glass_bottom_nav.dart';
 import 'widgets/route_share_dialog.dart';
 import 'widgets/routing_page.dart';
+import 'widgets/tv_remote.dart';
 import 'widgets/update_button.dart';
 
-void main(List<String> args) {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  await TvMode.detect();
   runApp(ChoriConnectApp(startInTray: args.contains('--startup')));
 }
 
@@ -83,6 +86,9 @@ class _ChoriConnectAppState extends State<ChoriConnectApp> {
       themeMode: ThemeMode.dark,
       theme: ChoriTheme.build(Brightness.dark),
       darkTheme: ChoriTheme.build(Brightness.dark),
+      builder: TvMode.active
+          ? (context, child) => TvRemote(child: child!)
+          : null,
       // Widget tests pass a fake client and skip the code screen.
       home: widget.clientOverride != null
           ? home
@@ -129,6 +135,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Center tab (index 1) is the main Connect page.
   int _currentTab = 1;
   bool _showingRouting = false;
+  final FocusNode _routingRowFocus = FocusNode();
 
   bool _initializing = true;
   bool _shuttingDown = false;
@@ -399,6 +406,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _routingRowFocus.dispose();
     _settingsEffectTimer?.cancel();
     _persistDebounceTimer?.cancel();
     _uiCoalesceTimer?.cancel();
@@ -4277,6 +4285,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _closeRoutingPage() {
+    if (!mounted) return;
+    setState(() => _showingRouting = false);
+    if (!TvMode.active) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _routingRowFocus.requestFocus();
+    });
+  }
+
   Future<void> _syncStartupSetting(bool enabled) async {
     try {
       await StartupService.instance.setEnabled(enabled);
@@ -4364,7 +4381,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final bool ready = !_initializing && !_shuttingDown && _initError.isEmpty;
+    final bool inRouting = _showingRouting && _currentTab == 2;
 
+    return PopScope(
+      canPop: !inRouting && (!TvMode.active || _currentTab == 1),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !mounted) return;
+        if (inRouting) {
+          _closeRoutingPage();
+        } else {
+          _changeTab(1);
+        }
+      },
+      child: _buildStage(ready),
+    );
+  }
+
+  void _changeTab(int idx) {
+    if (idx == 2 && _currentTab != 2) {
+      unawaited(_refreshAccountUsage());
+    }
+    final leavingSettings = _currentTab == 2 && idx != 2;
+    setState(() {
+      if (idx == 2 && _currentTab == 2 && _showingRouting) {
+        _showingRouting = false;
+      }
+      _currentTab = idx;
+    });
+    if (leavingSettings && (_settingsEffectTimer?.isActive ?? false)) {
+      _settingsEffectTimer?.cancel();
+      unawaited(_flushSettingsEffects());
+    }
+  }
+
+  Widget _buildStage(bool ready) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final mq = MediaQuery.of(context);
@@ -4416,23 +4466,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _savedProgress.running ||
                         _isFullScan ||
                         _isRetestingAll,
-                    onChanged: (idx) {
-                      if (idx == 2 && _currentTab != 2) {
-                        unawaited(_refreshAccountUsage());
-                      }
-                      final leavingSettings = _currentTab == 2 && idx != 2;
-                      setState(() {
-                        if (idx == 2 && _currentTab == 2 && _showingRouting) {
-                          _showingRouting = false;
-                        }
-                        _currentTab = idx;
-                      });
-                      if (leavingSettings &&
-                          (_settingsEffectTimer?.isActive ?? false)) {
-                        _settingsEffectTimer?.cancel();
-                        unawaited(_flushSettingsEffects());
-                      }
-                    },
+                    onChanged: _changeTab,
                   ),
                 )
               : null,
@@ -4798,45 +4832,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         // 2: Settings (Right) & Routing subpage
         RepaintBoundary(
           child: _showingRouting
-              ? PopScope(
-                  canPop: false,
-                  onPopInvokedWithResult: (didPop, _) {
-                    if (!didPop && mounted) {
-                      setState(() => _showingRouting = false);
-                    }
-                  },
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge([
-                      _geoStatusNotifier,
-                      _routingUiTick,
-                      _statusNotifier,
-                    ]),
-                    builder: (context, _) => RoutingPage(
-                      routing: _settings.routing,
-                      geoDataConfig: _settings.geoDataConfig,
-                      geoStatus: _geoStatusNotifier.value,
-                      currentMode: _selectedMode,
-                      lightStatus: _lightStatus,
-                      onBack: () => setState(() => _showingRouting = false),
-                      onRoutingChanged: (next) =>
-                          unawaited(_applyRoutingConfig(next)),
-                      onGeoConfigChanged: (next) =>
-                          unawaited(_applyGeoDataConfig(next)),
-                      onUpdateGeoNow: _updateGeoDataNow,
-                      onFetchProcesses: _fetchProcesses,
-                      selectedApps: _selectedApps,
-                      onSelectedAppsChanged: _updateSelectedApps,
-                      onSwitchToVpnMode: () async {
-                        await _onModeChanged(TunnelMode.tun);
-                      },
-                      onValidateRouting: (cfg) async {
-                        if (_client == null) return;
-                        await _client!.validateRouting(
-                          routing: cfg.forMode(_selectedMode, _selectedApps),
-                          mode: _selectedMode.transport,
-                        );
-                      },
-                    ),
+              ? ListenableBuilder(
+                  listenable: Listenable.merge([
+                    _geoStatusNotifier,
+                    _routingUiTick,
+                    _statusNotifier,
+                  ]),
+                  builder: (context, _) => RoutingPage(
+                    routing: _settings.routing,
+                    geoDataConfig: _settings.geoDataConfig,
+                    geoStatus: _geoStatusNotifier.value,
+                    currentMode: _selectedMode,
+                    lightStatus: _lightStatus,
+                    onBack: _closeRoutingPage,
+                    onRoutingChanged: (next) =>
+                        unawaited(_applyRoutingConfig(next)),
+                    onGeoConfigChanged: (next) =>
+                        unawaited(_applyGeoDataConfig(next)),
+                    onUpdateGeoNow: _updateGeoDataNow,
+                    onFetchProcesses: _fetchProcesses,
+                    selectedApps: _selectedApps,
+                    onSelectedAppsChanged: _updateSelectedApps,
+                    onSwitchToVpnMode: () async {
+                      await _onModeChanged(TunnelMode.tun);
+                    },
+                    onValidateRouting: (cfg) async {
+                      if (_client == null) return;
+                      await _client!.validateRouting(
+                        routing: cfg.forMode(_selectedMode, _selectedApps),
+                        mode: _selectedMode.transport,
+                      );
+                    },
                   ),
                 )
               : SafeArea(
@@ -4852,7 +4878,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     modeEnabled: !_busyConnecting,
                     showTunnelMode: _isMobile,
                     onOpenRouting: _openRoutingPage,
-                    vpnBlock: Platform.isAndroid
+                    routingFocus: _routingRowFocus,
+                    vpnBlock: Platform.isAndroid && TvMode.hasVpnSettings
                         ? VpnBlockSetting(
                             vpnRunning: _status.connected,
                             isOn: _launcher.isAndroidVpnBlockOn,
