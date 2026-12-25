@@ -61,6 +61,7 @@ class SettingsPage extends StatelessWidget {
     this.modeEnabled = true,
     this.showTunnelMode,
     this.onOpenRouting,
+    this.routingFocus,
     this.vpnBlock,
     this.onChangeCode,
     this.accountName,
@@ -81,6 +82,7 @@ class SettingsPage extends StatelessWidget {
   final bool modeEnabled;
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
+  final FocusNode? routingFocus;
 
   /// Android's own block for apps without the VPN, see [VpnBlockSetting].
   final Widget? vpnBlock;
@@ -124,6 +126,7 @@ class SettingsPage extends StatelessWidget {
       modeEnabled: modeEnabled,
       showTunnelMode: showTunnelMode,
       onOpenRouting: onOpenRouting,
+      routingFocus: routingFocus,
       vpnBlock: vpnBlock,
       onChangeCode: onChangeCode,
       accountName: accountName,
@@ -243,6 +246,7 @@ class _SettingsForm extends StatefulWidget {
     this.modeEnabled = true,
     this.showTunnelMode,
     this.onOpenRouting,
+    this.routingFocus,
     this.vpnBlock,
     this.onResetDefaults,
     this.onChangeCode,
@@ -284,6 +288,7 @@ class _SettingsForm extends StatefulWidget {
   final bool modeEnabled;
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
+  final FocusNode? routingFocus;
   final Widget? vpnBlock;
   final void Function(SourceSettingsResult result, {bool immediate}) onSubmit;
   final VoidCallback? onResetDefaults;
@@ -846,6 +851,7 @@ class _SettingsFormState extends State<_SettingsForm> {
               _PlainRow(
                 label: 'Rules & Geo Databases',
                 onTap: widget.onOpenRouting,
+                focusNode: widget.routingFocus,
                 trailing: Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Row(
@@ -1349,6 +1355,7 @@ class _PlainRow extends StatelessWidget {
     required this.trailing,
     this.note,
     this.onTap,
+    this.focusNode,
   });
 
   final String label;
@@ -1357,6 +1364,7 @@ class _PlainRow extends StatelessWidget {
   final String? note;
   final Widget trailing;
   final VoidCallback? onTap;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -1366,6 +1374,7 @@ class _PlainRow extends StatelessWidget {
       mouseCursor: onTap != null
           ? SystemMouseCursors.click
           : MouseCursor.defer,
+      focusNode: focusNode,
       onTap: onTap,
       child: Container(
         constraints: const BoxConstraints(minHeight: 52),
