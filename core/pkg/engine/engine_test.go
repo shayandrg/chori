@@ -287,6 +287,16 @@ func TestHotSwitchBetweenLocalAndSystemProxyKeepsInstanceAndPortOpen(t *testing.
 	}
 }
 
+// newQuietEngine does not download geodata by itself, so tests can count the
+// connections that a route gets.
+func newQuietEngine(t *testing.T) *Engine {
+	t.Helper()
+	t.Setenv("CHORI_DATA_DIR", t.TempDir())
+	eng := New()
+	eng.SetGeoDataConfig(model.GeoDataConfig{AutoUpdateHours: 0})
+	return eng
+}
+
 func startTestSocks5Server(t *testing.T, rewriteHost map[string]string, onConn func()) (int, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -406,7 +416,7 @@ func TestHotSwapBridgeRoutesTrafficThroughNewHop(t *testing.T) {
 
 	proxyPort := allocFreePort(t)
 
-	eng := New()
+	eng := newQuietEngine(t)
 	defer eng.Close()
 
 	_, err := eng.Connect(model.ConnectRequest{
@@ -490,7 +500,7 @@ func TestHotSwapWithKeepAliveAndProber(t *testing.T) {
 
 	proxyPort := allocFreePort(t)
 
-	eng := New()
+	eng := newQuietEngine(t)
 	defer eng.Close()
 
 	_, err := eng.Connect(model.ConnectRequest{
@@ -1282,7 +1292,7 @@ func TestDirectCdnConnectAndHotSwapWithBridge(t *testing.T) {
 	mainURI := fmt.Sprintf("socks://127.0.0.1:%d#MainExit", mainPort)
 	proxyPort := allocFreePort(t)
 
-	eng := New()
+	eng := newQuietEngine(t)
 	defer eng.Close()
 
 	// 1. Connect in Direct CDN mode (no MainConfigURI chaining)
@@ -1416,7 +1426,7 @@ func TestDirectFragmentConnectAndHotSwapBetweenTCPAndTLS(t *testing.T) {
 
 	proxyPort := allocFreePort(t)
 
-	eng := New()
+	eng := newQuietEngine(t)
 	defer eng.Close()
 
 	// 1. Connect via TLS-layer fragment node (Direct=true, wrapped freedom hop)
