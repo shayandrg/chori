@@ -17,6 +17,7 @@ mkdir -p "$CORE_DIR/build"
 go run ./cmd/fetch-aether android "$APP_DIR/android/app/src/main"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
 go run ./cmd/build-psiphon android "$APP_DIR/android/app/src/main"
+go run ./cmd/fetch-tor android "$APP_DIR/android/app/src/main"
 go mod download golang.org/x/sys
 XSYS_DIR="$(go list -m -f '{{.Dir}}' golang.org/x/sys)"
 XSYS_BUILD="$CORE_DIR/build/xsys"

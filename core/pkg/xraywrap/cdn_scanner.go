@@ -69,6 +69,12 @@ func (s *CdnScanner) Stop() {
 
 // Start launches the CDN scan asynchronously and returns immediately unless already running.
 func (s *CdnScanner) Start(parentCtx context.Context, req model.CdnScanRequest, cb ScanCallbacks) error {
+	return s.StartWithHints(parentCtx, req, FetchHints{}, cb)
+}
+
+// StartWithHints launches the CDN scan with direct-socket bypass hints so probes
+// stay outside an active TUN on Linux and Windows.
+func (s *CdnScanner) StartWithHints(parentCtx context.Context, req model.CdnScanRequest, hints FetchHints, cb ScanCallbacks) error {
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
@@ -85,7 +91,7 @@ func (s *CdnScanner) Start(parentCtx context.Context, req model.CdnScanRequest, 
 	}
 	s.mu.Unlock()
 
-	go s.run(ctx, req, cb)
+	go s.run(ctx, req, hints, cb)
 	return nil
 }
 
@@ -176,7 +182,7 @@ func buildCdnCandidates(req model.CdnScanRequest) ([]cdnCandidate, error) {
 	return out, nil
 }
 
-func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanCallbacks) {
+func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints FetchHints, cb ScanCallbacks) {
 	startTime := time.Now()
 	defer func() {
 		s.mu.Lock()
@@ -221,7 +227,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 		p.Message = fmt.Sprintf("Testing %d CDN addresses...", len(candidates))
 	})
 
-	dnsCache := resolveHostnamesBatch(ctx, nodes, 16, 2000*time.Millisecond)
+	dnsCache := resolveHostnamesBatchWithHints(ctx, nodes, 16, 2000*time.Millisecond, hints)
 	for i := range candidates {
 		candidates[i].resolvedIP = dnsCache[candidates[i].node.Address]
 	}
@@ -288,7 +294,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 				if ctx.Err() != nil {
 					return
 				}
-				ob, err := BuildOutboundDetour(cand.node, "cdn-ping", "", cand.resolvedIP, 0, "")
+				ob, err := BuildOutboundDetour(cand.node, "cdn-ping", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					pingChecked.Add(1)
 					continue
@@ -350,7 +356,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, cb ScanC
 				if ctx.Err() != nil {
 					return
 				}
-				ob, err := BuildOutboundDetour(cand.node, "cdn-speed", "", cand.resolvedIP, 0, "")
+				ob, err := BuildOutboundDetour(cand.node, "cdn-speed", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					speedChecked.Add(1)
 					continue

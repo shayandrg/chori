@@ -182,6 +182,8 @@ String? _readLinuxOsRelease() {
   return null;
 }
 
+bool get kTorSupported => Platform.isWindows || Platform.isAndroid;
+
 enum RouteMode {
   auto('auto', 'Auto', 'Automatically pick fastest CDN, Fragment, or Bridge'),
   cdn('cdn', 'CDN', 'Connect directly via Cloudflare or Fastly'),
@@ -218,7 +220,7 @@ enum RouteMode {
       'warp' => RouteMode.warp,
       'psiphon' => RouteMode.psiphon,
       'vpngate' => RouteMode.vpnGate,
-      'tor' when Platform.isWindows => RouteMode.tor,
+      'tor' when kTorSupported => RouteMode.tor,
       _ => RouteMode.auto,
     };
   }
@@ -693,6 +695,20 @@ class VpnGateTests {
   /// Bytes per second. A slower server does not count as working.
   static const minSpeed = 10 * 1024;
 
+  /// Default fastest servers kept when no custom limit is passed.
+  static const defaultMaxResults = 10;
+
+  static List<ProxyChainItem> _top(
+    Iterable<ProxyChainItem> items, {
+    int? maxResults,
+  }) {
+    final sorted = items.toList()..sort(compareBridgesFastest);
+    final limit = (maxResults != null && maxResults > 0) ? maxResults : null;
+    return limit != null && sorted.length > limit
+        ? sorted.sublist(0, limit)
+        : sorted;
+  }
+
   const VpnGateTests({
     this.working = const [],
     this.failed = const [],
@@ -718,9 +734,10 @@ class VpnGateTests {
   final String error;
   final int testedAt;
 
-  static VpnGateTests parse(dynamic json) => json is Map<String, dynamic>
+  static VpnGateTests parse(dynamic json, {int? maxResults}) =>
+      json is Map<String, dynamic>
       ? VpnGateTests(
-          working: [
+          working: _top([
             for (final r in json['results'] is List ? json['results'] : const [])
               if (VpnGateRelay.parse(r) case final VpnGateRelay relay
                   when (r['speedBytesPerSec'] as num? ?? 0) > minSpeed)
@@ -731,7 +748,7 @@ class VpnGateTests {
                       (r['speedBytesPerSec'] as num?)?.toInt() ?? 0,
                   testedAt: (r['testedAt'] as num?)?.toInt() ?? 0,
                 ),
-          ],
+          ], maxResults: maxResults),
           failed: [
             for (final r in json['failed'] is List ? json['failed'] : const [])
               if (VpnGateRelay.parse(r) case final VpnGateRelay relay)
@@ -753,8 +770,21 @@ class VpnGateTests {
     testedAt: testedAt,
   );
 
-  VpnGateTests update(VpnGateTests next) => VpnGateTests(
-    working: next.working.isEmpty ? working : next.working,
+  VpnGateTests limit(int maxResults) => VpnGateTests(
+    working: _top(working, maxResults: maxResults),
+    failed: failed,
+    checked: checked,
+    total: total,
+    stage: stage,
+    running: running,
+    error: error,
+    testedAt: testedAt,
+  );
+
+  VpnGateTests update(VpnGateTests next, {int? maxResults}) => VpnGateTests(
+    working: next.working.isEmpty
+        ? _top(working, maxResults: maxResults)
+        : _top(next.working, maxResults: maxResults),
     failed: next.working.isEmpty ? failed : const [],
     checked: next.checked,
     total: next.total,
@@ -764,11 +794,11 @@ class VpnGateTests {
   );
 
   /// A scan that ended early and found nothing keeps the earlier servers.
-  VpnGateTests finish(VpnGateTests next, int testedAt) =>
+  VpnGateTests finish(VpnGateTests next, int testedAt, {int? maxResults}) =>
       next.error.isNotEmpty && next.working.isEmpty
       ? stop(next.error)
       : VpnGateTests(
-          working: next.working,
+          working: _top(next.working, maxResults: maxResults),
           error: next.error,
           testedAt: testedAt,
         );
@@ -784,14 +814,16 @@ class VpnGateTests {
       ProxyChainItem.vpnGateRoute([relay], chainDelayMs: -1);
 
   /// The servers without the one that has [id], or with [newer] in its place.
-  VpnGateTests replace(String id, [ProxyChainItem? newer]) {
+  VpnGateTests replace(String id, [ProxyChainItem? newer, int? maxResults]) {
     List<ProxyChainItem> others(List<ProxyChainItem> items, bool here) => [
       for (final item in items)
         if (item.variant != id) item,
       if (here) ?newer,
     ];
-    final good = others(working, newer != null && !newer.failed)
-      ..sort(compareBridgesFastest);
+    final good = _top(
+      others(working, newer != null && !newer.failed),
+      maxResults: maxResults,
+    );
     final bad = others(failed, newer != null && newer.failed);
     return VpnGateTests(
       working: good,

@@ -19,6 +19,8 @@ type App struct {
 	Loose       bool   // the label may describe something else than the program
 	ID          string // what the launch history calls it
 	Used        bool   // only the launch history knows it
+	System      bool   // comes with the desktop, set on Linux
+	onlyFlags   bool   // started without a file or a name, set on Linux
 }
 
 // SavedAppsFile is the name of the file that keeps the installed apps.
@@ -53,7 +55,7 @@ func ListApps(known []string, memory string) ([]model.RunningProcess, error) {
 	procs = slices.DeleteFunc(procs, func(p Process) bool { return isChori(p.Name, p.Path, self) })
 	apps = slices.DeleteFunc(apps, func(a App) bool { return isChori(filepath.Base(a.Path), a.Path, self) })
 	list := groupByName(procs, apps)
-	sortByUse(list, procs, apps, uses, withWindow(), systemPrograms())
+	sortByUse(list, procs, apps, uses, withWindow(), systemPrograms(apps))
 	return list, nil
 }
 

@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,11 +19,22 @@ import (
 // bypassMark is on every socket that must reach the network outside the tunnel.
 const bypassMark = 255
 
+const commandTimeout = 3 * time.Second
+
 type linuxTunManager struct {
 	mu      sync.Mutex
 	tunName string
 	active  bool
 	guarded bool
+}
+
+// command gives a system tool a time limit, as Disconnect waits for it.
+func command(name string, args ...string) *exec.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	time.AfterFunc(commandTimeout, cancel)
+	return cmd
 }
 
 func New() Manager {
@@ -80,7 +93,7 @@ func (m *linuxTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsS
 		{"resolvectl", "domain", tunName, "~."},
 	}
 	for _, c := range cmds {
-		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+		if out, err := command(c[0], c[1:]...).CombinedOutput(); err != nil {
 			m.removeRoutesLocked()
 			return fmt.Errorf("%v: %w (%s)", c, err, strings.TrimSpace(string(out)))
 		}
@@ -143,7 +156,7 @@ func (m *linuxTunManager) setGuardLocked(tunIndex int) error {
 
 // runNft applies all the rules at once, or none of them.
 func runNft(rules string) error {
-	cmd := exec.Command("nft", "-f", "-")
+	cmd := command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
@@ -156,11 +169,11 @@ func (m *linuxTunManager) UpdateHopRoute(hopIP string) error {
 }
 
 func (m *linuxTunManager) removeRoutesLocked() {
-	_ = exec.Command("ip", "rule", "del", "not", "fwmark", strconv.Itoa(bypassMark), "lookup", "1001", "pref", "100").Run()
-	_ = exec.Command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
-	_ = exec.Command("ip", "route", "flush", "table", "1001").Run()
+	_ = command("ip", "rule", "del", "not", "fwmark", strconv.Itoa(bypassMark), "lookup", "1001", "pref", "100").Run()
+	_ = command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
+	_ = command("ip", "route", "flush", "table", "1001").Run()
 	if m.tunName != "" {
-		_ = exec.Command("resolvectl", "revert", m.tunName).Run()
+		_ = command("resolvectl", "revert", m.tunName).Run()
 	}
 	m.tunName = ""
 	m.active = false
@@ -199,7 +212,7 @@ func (m *linuxTunManager) Blocked() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.guarded {
-		m.guarded = exec.Command("nft", "list", "table", "inet", guardTable()).Run() == nil
+		m.guarded = command("nft", "list", "table", "inet", guardTable()).Run() == nil
 	}
 	return m.guarded && !m.active
 }

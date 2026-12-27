@@ -38,7 +38,7 @@ func NewCoreWithSharedDialer(cfg *core.Config) (*core.Instance, error) {
 	systemDialerInitMu.Lock()
 	defer systemDialerInitMu.Unlock()
 
-	inst, err := core.New(cfg)
+	inst, err := newCore(cfg)
 	registerDiagnosticLogHandler()
 	if err != nil {
 		internet.InitSystemDialer(globalDialerRegistry, globalDialerRegistry)

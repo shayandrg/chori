@@ -435,6 +435,42 @@ void main() {
     expect(find.textContaining('Always-on VPN'), findsNothing);
   });
 
+  testWidgets('Disconnecting never says Reconnecting', (tester) async {
+    for (final connected in [true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ChoriTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: ConnectionDeck(
+              status: EngineStatus(
+                mode: TunnelMode.tun,
+                connected: connected,
+                killSwitchLocked: !connected,
+              ),
+              progress: const ScanProgress(),
+              selectedChain: null,
+              selectedMode: TunnelMode.tun,
+              chains: const [],
+              busyConnecting: true,
+              disconnecting: true,
+              connectStage: '',
+              connectError: '',
+              onModeChanged: (_) {},
+              onToggleConnect: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Disconnecting'), findsNWidgets(2));
+      expect(find.text('Reconnecting'), findsNothing);
+      expect(find.text('Connecting'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('kill_switch_locked_banner')),
+        findsNothing,
+      );
+    }
+  });
+
   testWidgets('Switching routes does not look like a dropped VPN', (
     tester,
   ) async {

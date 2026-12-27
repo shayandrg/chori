@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -50,7 +48,7 @@ final _expected = {
   'warp': ('WARP HTTP/2', '162.159.198.218 · MASQUE TCP'),
   'psiphon': ('Psiphon', 'Through a CDN'),
   'vpnGate': ('vpn395594089', '203.0.113.5 · OpenVPN UDP'),
-  if (Platform.isWindows) 'tor': ('Tor direct', '203.0.113.8'),
+  if (kTorSupported) 'tor': ('Tor direct', '203.0.113.8'),
 };
 const _countries = {
   'fragment': 'US',
@@ -160,18 +158,33 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
       onToggleSaveChain: (c) => calls?.add('Save ${c.label}'),
       onToggleSaveCdn: (c) => calls?.add('Save ${c.label}'),
       onToggleSaveFragment: (c) => calls?.add('Save ${c.label}'),
-      onStartScan: () {},
-      onStartCdnScan: () {},
-      onStartFragmentScan: () {},
-      onTestWarp: () {},
-      onTestPsiphon: () {},
-      onTestVpnGate: () {},
-      onScanTor: () {},
-      onRetestAll: () {},
+      onStartScan: () => calls?.add('Scan Bridges'),
+      onStartCdnScan: () => calls?.add('Scan CDN'),
+      onStartFragmentScan: () => calls?.add('Scan Fragment'),
+      onTestWarp: () => calls?.add('Scan WARP'),
+      onTestPsiphon: () => calls?.add('Scan Psiphon'),
+      onTestVpnGate: () => calls?.add('Scan VPN Gate'),
+      onScanTor: () => calls?.add('Scan Tor'),
+      onRetestCdn: () => calls?.add('Re-test CDN'),
+      onRetestFragment: () => calls?.add('Re-test Fragment'),
+      onRetestBridges: () => calls?.add('Re-test Bridge'),
+      onRetestWarp: () => calls?.add('Re-test WARP'),
+      onRetestPsiphon: () => calls?.add('Re-test Psiphon'),
+      onRetestVpnGate: () => calls?.add('Re-test VPN Gate'),
+      onRetestTor: () => calls?.add('Re-test Tor'),
+      onRetestAll: () => calls?.add('Re-test all'),
+      onTestDirectSpeed: () => calls?.add('Re-test internet speed'),
+      onClearCdn: () => calls?.add('Clear CDN'),
+      onClearFragment: () => calls?.add('Clear Fragment'),
+      onClearBridges: () => calls?.add('Clear Bridge'),
+      onClearWarp: () => calls?.add('Clear WARP'),
+      onClearPsiphon: () => calls?.add('Clear Psiphon'),
+      onClearVpnGate: () => calls?.add('Clear VPN Gate'),
+      onClearTor: () => calls?.add('Clear Tor'),
       onShareItem: (c) => calls?.add('Share ${c.label}'),
       onRetestItem: (c) => calls?.add('Re-test ${c.label}'),
       onRemoveItem: (c) => calls?.add('Remove ${c.label}'),
-      onClearAll: () {},
+      onClearAll: () => calls?.add('Clear all'),
       onOpenImport: () {},
     ),
   ),
@@ -190,18 +203,29 @@ void main() {
     await tester.pumpWidget(_panel(scanned: true));
 
     Set<double>? speedEdges;
-    List<String?>? menu;
+    List<String?>? allMenu;
     for (final page in ['all', ..._expected.keys]) {
       await tester.tap(find.byKey(ValueKey('route_filter_$page')));
       await tester.pumpAndSettle();
 
-      final first = tester.widget<RouteSectionLabel>(
-        find.byType(RouteSectionLabel).first,
-      );
-      expect(first.text, 'Fastest', reason: page);
-      expect(first.onTap, isNotNull, reason: page);
+      expect(find.text('Fastest'), findsNothing, reason: page);
+      expect(find.text('In order found'), findsNothing, reason: page);
       expect(find.text('Scanned just now'), findsOneWidget, reason: page);
       expect(find.textContaining('Tested'), findsNothing, reason: page);
+      if (page == 'all') {
+        expect(find.byKey(const ValueKey('method_scan_button_all')), findsNothing);
+      } else {
+        expect(
+          find.byKey(ValueKey('method_scan_button_$page')),
+          findsOneWidget,
+          reason: page,
+        );
+        expect(
+          find.byKey(ValueKey('method_scan_menu_$page')),
+          findsOneWidget,
+          reason: page,
+        );
+      }
 
       final edges = <double>{};
       for (final MapEntry(:key, value: (name, server)) in _expected.entries) {
@@ -252,11 +276,25 @@ void main() {
         ))
           row.label,
       ];
-      menu ??= labels;
-      expect(labels, menu, reason: page);
-      expect(labels.last, 'Clear all');
+      allMenu ??= labels;
+      expect(labels, allMenu, reason: page);
+      expect(labels, ['Re-test all', 'Re-test internet speed', 'Clear all']);
       await tester.tapAt(const Offset(10, 890));
       await tester.pumpAndSettle();
+
+      if (page != 'all') {
+        await tester.tap(find.byKey(ValueKey('method_scan_menu_$page')));
+        await tester.pumpAndSettle();
+        final methodLabels = [
+          for (final row in tester.widgetList<GlassMenuRow>(
+            find.byType(GlassMenuRow),
+          ))
+            row.label,
+        ];
+        expect(methodLabels, ['Re-test', 'Clear'], reason: page);
+        await tester.tapAt(const Offset(10, 890));
+        await tester.pumpAndSettle();
+      }
     }
     expect(tester.takeException(), isNull);
   });
@@ -321,7 +359,7 @@ void main() {
       'cdn': ('No CDN routes yet', 'Scan CDN'),
       'bridge': ('No Bridge routes yet', 'Scan Bridges'),
       'vpnGate': ('No VPN Gate routes yet', 'Scan VPN Gate'),
-      if (Platform.isWindows) 'tor': ('No Tor routes yet', 'Scan Tor'),
+      if (kTorSupported) 'tor': ('No Tor routes yet', 'Scan Tor'),
     }.entries) {
       await tester.tap(find.byKey(ValueKey('route_filter_$page')));
       await tester.pumpAndSettle();
@@ -343,5 +381,96 @@ void main() {
       expect(rows(), findsNWidgets(count), reason: page);
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Only the button that started the scan shows Stop', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(420, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final stops = <String>[];
+
+    Widget build({bool fullScan = false, bool bridgeScan = false}) =>
+        MaterialApp(
+          theme: ChoriTheme.build(Brightness.dark),
+          home: Scaffold(
+            body: ChainListPanel(
+              chains: [
+                _route('hop-11', 'Bridge 11', '198.51.100.7'),
+              ],
+              cdnItems: [
+                _route('cdn-cf-1', 'Cloudflare 1', '192.0.2.38'),
+              ],
+              progress: ScanProgress(running: bridgeScan),
+              isFullScanning: fullScan,
+              selectedChain: null,
+              activeChainId: '',
+              sortMode: ChainSortMode.fastest,
+              onSortChanged: (_) {},
+              onSelectChain: (_) {},
+              onStartScan: () {},
+              onStartCdnScan: () {},
+              onStartFullScan: () {},
+              onStopScan: () => stops.add('bridge'),
+              onStopCdnScan: () => stops.add('cdn'),
+              onOpenImport: () {},
+            ),
+          ),
+        );
+
+    // Bridge scan started alone: Bridge button shows Stop; Scan all & CDN are disabled.
+    await tester.pumpWidget(build(bridgeScan: true));
+    await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('method_scan_stop_bridge')), findsOneWidget);
+    expect(find.byKey(const ValueKey('full_scan_stop_button')), findsNothing);
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('full_scan_button')))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('routes_more_menu')))
+          .onTap,
+      isNull,
+    );
+    await tester.tap(find.byKey(const ValueKey('method_scan_stop_bridge')));
+    expect(stops, ['bridge']);
+
+    await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('method_scan_stop_cdn')), findsNothing);
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('method_scan_button_cdn')))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('method_scan_menu_cdn')))
+          .onTap,
+      isNull,
+    );
+
+    // Full scan started: Scan all shows Stop; method buttons & arrows are disabled.
+    await tester.pumpWidget(build(fullScan: true));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('full_scan_stop_button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('method_scan_stop_cdn')), findsNothing);
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('method_scan_button_cdn')))
+          .onTap,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<InkWell>(find.byKey(const ValueKey('method_scan_menu_cdn')))
+          .onTap,
+      isNull,
+    );
   });
 }

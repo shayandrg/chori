@@ -441,7 +441,8 @@ void main() {
     for (final name in warpVariantNames.values) {
       expect(find.text(name), findsOneWidget);
     }
-    expect(find.text('Scan WARP'), findsNothing);
+    expect(find.text('Scan WARP'), findsOneWidget);
+    expect(find.byKey(const ValueKey('method_scan_button_warp')), findsOneWidget);
     expect(find.bySemanticsLabel('WARP, In use'), findsOneWidget);
     expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
     expect(find.byKey(const ValueKey('route_menu_managed-warp')), findsNothing);
@@ -813,15 +814,12 @@ void main() {
       ),
       active: 'hop-1',
       (core, until) async {
-        final button = find.byKey(const ValueKey('full_scan_button'));
+        final button = find.byKey(const ValueKey('method_scan_button_warp'));
         Future<void> testWarp() async {
-          await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 500));
-          await tester.tap(find.text('Scan WARP'));
+          await tester.tap(button);
           await tester.pump(const Duration(milliseconds: 500));
         }
-        final stop = find.byKey(const ValueKey('full_scan_stop_button'));
+        final stop = find.byKey(const ValueKey('method_scan_stop_warp'));
         Finder tile(String status) => find.byWidgetPredicate(
           (w) =>
               w is Semantics &&
@@ -937,6 +935,53 @@ void main() {
     );
   });
 
+  testWidgets('Clear all sets Auto and stays connected on the fastest saved route', (
+    tester,
+  ) async {
+    const tempFrag = ProxyChainItem(
+      index: 1,
+      label: 'Fragment 1',
+      hop: ConfigNode(
+        id: 'frag-temp',
+        protocol: 'vless',
+        remark: 'Fragment 1',
+        address: '192.0.2.20',
+        port: 443,
+        rawUri: '',
+      ),
+      hopDelayMs: 50,
+      chainDelayMs: 50,
+      speedBytesPerSec: 3 * 1024 * 1024,
+      testedAt: 1,
+    );
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.fragment,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        fragmentItems: [tempFrag],
+        selectedFragmentId: 'frag-temp',
+      ),
+      active: 'frag-temp',
+      (core, until) async {
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.text('Clear all'));
+        await until(() => core.active == 'hop-1');
+        expect(core.disconnects, 0);
+        expect(core.active, 'hop-1');
+        await tester.tap(find.text('Connect').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.text('Auto'), findsOneWidget);
+      },
+    );
+  });
+
   test('WARP results are saved, but not a skipped one', () {
     final tests = const WarpTests().update(
       WarpResult.parse([
@@ -995,12 +1040,12 @@ void main() {
           ...before,
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (kTorSupported) 'tor',
         ]);
         expect(core.active, 'hop-1');
 
         core.scans.clear();
-        for (final tab in ['warp', if (Platform.isWindows) 'tor']) {
+        for (final tab in ['warp', if (kTorSupported) 'tor']) {
           await tester.tap(find.byKey(ValueKey('route_filter_$tab')));
           await tester.pump(const Duration(milliseconds: 500));
           await tester.tap(rescan);
@@ -1067,7 +1112,7 @@ void main() {
     final button = find.byKey(const ValueKey('tor_circuit_button'));
 
     await show();
-    if (!Platform.isWindows) {
+    if (!kTorSupported) {
       expect(row, findsNothing);
       return;
     }
@@ -1182,7 +1227,7 @@ void main() {
           'warp',
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (kTorSupported) 'tor',
         ]);
         expect(core.active, 'hop-2');
       },
@@ -1228,8 +1273,93 @@ void main() {
           ...before,
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (kTorSupported) 'tor',
         ]);
+      },
+    );
+  });
+
+  testWidgets('Connect scan with no routes still scans every method', (
+    tester,
+  ) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.auto,
+        selectedMode: TunnelMode.localProxy,
+      ),
+      (core, until) async {
+        await until(() => powerSays('Scan and Connect'));
+        await tester.tap(power);
+        await until(() => core.scans.contains('warp') && core.testWaiting);
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.contains('psiphon') && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
+        if (kTorSupported) {
+          await until(() => core.scans.contains('tor'));
+        }
+        await until(
+          () => find
+              .textContaining('No working CDN, Fragment, Bridge, WARP')
+              .evaluate()
+              .isNotEmpty,
+        );
+        expect(core.scans, [
+          'direct',
+          'cdn',
+          'fragment',
+          'bridge',
+          'warp',
+          'psiphon',
+          'vpngate',
+          if (kTorSupported) 'tor',
+        ]);
+      },
+    );
+  });
+
+  testWidgets('Routes Scan all auto-connects when only saved routes exist', (
+    tester,
+  ) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.auto,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+      ),
+      (core, until) async {
+        await until(() => powerSays('Connect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('full_scan_button')));
+        await until(() => core.scans.contains('warp') && core.testWaiting);
+        core._emit('fragment_found', {
+          'index': 1,
+          'label': 'Fragment 1',
+          'hop': {
+            'id': 'frag-test-1',
+            'protocol': 'vless',
+            'remark': 'Fragment 1',
+            'address': '192.0.2.10',
+            'port': 443,
+            'rawUri': '',
+          },
+          'hopDelayMs': 100,
+          'chainDelayMs': 100,
+          'speedBytesPerSec': 2 * 1024 * 1024,
+          'testedAt': 1,
+        });
+        await until(() => core.active == 'frag-test-1');
+        expect(core.active, 'frag-test-1');
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.contains('psiphon') && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
+        await until(() => find.byKey(const ValueKey('full_scan_button')).evaluate().isNotEmpty);
       },
     );
   });
@@ -1340,6 +1470,36 @@ void main() {
     expect(stopped.working.length, 2);
   });
 
+  test('VPN Gate keeps only the fastest servers up to maxResults', () {
+    final raw = {
+      'results': [
+        for (var i = 1; i <= 14; i++)
+          {
+            'host': 's$i.opengw.net',
+            'ip': '192.0.2.$i',
+            'method': 'ssl',
+            'port': 443,
+            'delayMs': 50,
+            'speedBytesPerSec': i * 100000,
+            'testedAt': i,
+          },
+      ],
+      'checked': 14,
+      'total': 14,
+    };
+    final parsed = VpnGateTests.parse(raw, maxResults: VpnGateTests.defaultMaxResults);
+    expect(parsed.working, hasLength(VpnGateTests.defaultMaxResults));
+    expect(parsed.working.first.speedBytesPerSec, 14 * 100000);
+    expect(parsed.working.last.speedBytesPerSec, 5 * 100000);
+    expect(parsed.checked, 14);
+    expect(parsed.total, 14);
+
+    final custom = VpnGateTests.parse(raw, maxResults: 4);
+    expect(custom.working, hasLength(4));
+    expect(custom.working.first.speedBytesPerSec, 14 * 100000);
+    expect(custom.working.last.speedBytesPerSec, 11 * 100000);
+  });
+
   testWidgets('VPN Gate shows its scan and connects to the chosen server', (
     tester,
   ) async {
@@ -1386,7 +1546,7 @@ void main() {
           ],
         });
         await until(() => shows('fast'));
-        expect(shows('Fastest'), isTrue);
+        expect(shows('Fastest'), isFalse);
         expect(shows('Fastest server'), isFalse);
         expect(shows('crawling'), isFalse);
         final row = find.byKey(
@@ -1531,7 +1691,7 @@ void main() {
 
         await choose(slowId, 'Re-test');
         await until(() => core.testWaiting);
-        await tester.tap(find.byKey(const ValueKey('full_scan_stop_button')));
+        await tester.tap(find.byKey(const ValueKey('method_scan_stop_vpnGate')));
         await until(() => core.cancels == 1 && !shows('Re-testing slow'));
         expect(shows('context canceled'), isFalse);
         expect(shows('Not working'), isTrue);
@@ -1691,12 +1851,9 @@ void main() {
       ),
       active: 'hop-1',
       (core, until) async {
-        final button = find.byKey(const ValueKey('full_scan_button'));
+        final button = find.byKey(const ValueKey('method_scan_button_psiphon'));
         Future<void> testPsiphon() async {
-          await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 500));
-          await tester.tap(find.text('Scan Psiphon'));
+          await tester.tap(button);
           await tester.pump(const Duration(milliseconds: 500));
         }
         final row = find.byKey(const ValueKey('route_row_managed-psiphon'));
@@ -1722,7 +1879,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         expect(find.text('Not scanned yet'), findsOneWidget);
         expect(row, findsOneWidget);
-        expect(find.text('Scan Psiphon'), findsNothing);
+        expect(find.text('Scan Psiphon'), findsOneWidget);
+        expect(find.byKey(const ValueKey('method_scan_button_psiphon')), findsOneWidget);
         expect(find.byKey(const ValueKey('route_menu_managed-psiphon')), findsNothing);
 
         await testPsiphon();
@@ -1745,7 +1903,7 @@ void main() {
 
         await testPsiphon();
         await until(() => core.testWaiting);
-        await tester.tap(find.byKey(const ValueKey('full_scan_stop_button')));
+        await tester.tap(find.byKey(const ValueKey('method_scan_stop_psiphon')));
         await until(() => button.evaluate().isNotEmpty);
         expect(core.cancels, 1);
         expect(inRow('3.00 MB/s'), findsOneWidget);

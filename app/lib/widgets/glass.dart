@@ -954,6 +954,141 @@ class RouteSectionLabel extends StatelessWidget {
   }
 }
 
+/// Surface material for liquid glass buttons.
+enum GlassButtonSurface {
+  /// Bright refracting pill ([GlassLens]), used inside [Glass] panels and
+  /// for compact action pills.
+  lens,
+
+  /// Frosted floating glass ([Glass]) with backdrop blur, used over busy or
+  /// scrolling content.
+  glass,
+}
+
+/// Shared liquid glass shell used by [GlassButton] and `GlassSplitButton`.
+class GlassButtonShell extends StatelessWidget {
+  const GlassButtonShell({
+    super.key,
+    required this.child,
+    this.surface = GlassButtonSurface.lens,
+    this.radius = 10,
+    this.minHeight = 44,
+    this.shadow = false,
+  });
+
+  final Widget child;
+  final GlassButtonSurface surface;
+
+  /// Corner radius; defaults to `10` to match route rows and method tiles.
+  final double radius;
+  final double minHeight;
+  final bool shadow;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderRadius = BorderRadius.circular(radius);
+    final body = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: minHeight),
+      child: Material(type: MaterialType.transparency, child: child),
+    );
+    return switch (surface) {
+      GlassButtonSurface.glass => Glass(
+        radius: radius,
+        shadow: shadow,
+        child: body,
+      ),
+      GlassButtonSurface.lens => Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(child: GlassLens(radius: radius)),
+          ClipRRect(borderRadius: borderRadius, child: body),
+        ],
+      ),
+    };
+  }
+}
+
+/// Single-action liquid glass button matching the app's [GlassLens] and
+/// [Glass] surfaces.
+class GlassButton extends StatelessWidget {
+  const GlassButton({
+    super.key,
+    required this.label,
+    this.icon,
+    required this.onPressed,
+    this.surface = GlassButtonSurface.lens,
+    this.radius = 10,
+    this.minHeight = 44,
+    this.padding = const EdgeInsets.symmetric(horizontal: 18),
+    this.shadow = false,
+  });
+
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onPressed;
+  final GlassButtonSurface surface;
+  final double radius;
+  final double minHeight;
+  final EdgeInsetsGeometry padding;
+  final bool shadow;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final bool enabled = onPressed != null;
+    final bool compact = minHeight <= 34;
+    final double iconSize = compact ? 15 : 16;
+    final double gap = compact ? 5 : 6;
+    final Color fg = enabled ? p.ink : p.ink.withValues(alpha: 0.42);
+    final TextStyle? labelStyle = Theme.of(context).textTheme.labelLarge
+        ?.copyWith(
+          color: fg,
+          fontSize: compact ? 13 : null,
+          fontWeight: FontWeight.w500,
+        );
+
+    return GlassButtonShell(
+      surface: surface,
+      radius: radius,
+      minHeight: minHeight,
+      shadow: shadow,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        child: InkWell(
+          mouseCursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          overlayColor: glassOverlay(context),
+          onTap: onPressed,
+          child: Padding(
+            padding: padding,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon case final IconData leadingIcon) ...[
+                  Icon(leadingIcon, size: iconSize, color: fg),
+                  SizedBox(width: gap),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: labelStyle,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The brighter pill that marks the selected tab inside a glass bar.
 class GlassLens extends StatelessWidget {
   const GlassLens({super.key, this.radius = 24});

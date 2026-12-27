@@ -16,7 +16,6 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
-	"github.com/choriconnect/chori-core/pkg/realcard"
 )
 
 // FragmentSpec defines one TCP-layer or TLS-layer fragmentation strategy.
@@ -279,6 +278,11 @@ func (s *FragmentScanner) Stop() {
 
 // Start launches TCP-layer and TLS-layer fragment probing asynchronously.
 func (s *FragmentScanner) Start(parentCtx context.Context, req model.FragmentScanRequest, cb ScanCallbacks) error {
+	return s.StartWithHints(parentCtx, req, FetchHints{}, cb)
+}
+
+// StartWithHints launches fragment probing with direct-socket bypass hints.
+func (s *FragmentScanner) StartWithHints(parentCtx context.Context, req model.FragmentScanRequest, hints FetchHints, cb ScanCallbacks) error {
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
@@ -295,7 +299,7 @@ func (s *FragmentScanner) Start(parentCtx context.Context, req model.FragmentSca
 	}
 	s.mu.Unlock()
 
-	go s.run(ctx, req, cb)
+	go s.run(ctx, req, hints, cb)
 	return nil
 }
 
@@ -329,6 +333,17 @@ func resolveBestFragmentEndpoint(
 	verifyProber *Prober,
 	verifyTimeout time.Duration,
 ) (addr string, resolvedIP string) {
+	return resolveBestFragmentEndpointWithHints(ctx, cfNode, overrideAddrs, verifyProber, verifyTimeout, FetchHints{})
+}
+
+func resolveBestFragmentEndpointWithHints(
+	ctx context.Context,
+	cfNode model.ConfigNode,
+	overrideAddrs []string,
+	verifyProber *Prober,
+	verifyTimeout time.Duration,
+	hints FetchHints,
+) (addr string, resolvedIP string) {
 	candidates := overrideAddrs
 	if len(candidates) == 0 {
 		candidates = []string{strings.TrimSpace(cfNode.Address)}
@@ -348,7 +363,7 @@ func resolveBestFragmentEndpoint(
 		return cfNode.Address, ""
 	}
 	if len(probeNodes) == 1 {
-		dnsCache := resolveHostnamesBatch(ctx, probeNodes, 2, 1500*time.Millisecond)
+		dnsCache := resolveHostnamesBatchWithHints(ctx, probeNodes, 2, 1500*time.Millisecond, hints)
 		ip := dnsCache[probeNodes[0].Address]
 		if ip == "" {
 			ip = probeNodes[0].Address
@@ -356,7 +371,7 @@ func resolveBestFragmentEndpoint(
 		return probeNodes[0].Address, ip
 	}
 
-	dnsCache := resolveHostnamesBatch(ctx, probeNodes, 8, 2000*time.Millisecond)
+	dnsCache := resolveHostnamesBatchWithHints(ctx, probeNodes, 8, 2000*time.Millisecond, hints)
 	type dialResult struct {
 		addr      string
 		ip        string
@@ -366,7 +381,7 @@ func resolveBestFragmentEndpoint(
 	}
 	resCh := make(chan dialResult, len(probeNodes))
 	var wg sync.WaitGroup
-	dialer := &net.Dialer{Timeout: 1800 * time.Millisecond, Control: realcard.Control}
+	dialer := &net.Dialer{Timeout: 1800 * time.Millisecond, Control: makeDirectSocketControl(hints.DirectBindIfIndex, hints.DirectSockMark)}
 
 	for _, n := range probeNodes {
 		ip := dnsCache[n.Address]
@@ -436,7 +451,7 @@ func resolveBestFragmentEndpoint(
 				f := sp.Fragment
 				n.Fragment = &f
 				fc := fragmentCandidate{spec: sp, node: n, resolvedIP: cr.ip}
-				hopOb, mainOb, wrapHop, err := buildFragmentProbeOutbounds(fc)
+				hopOb, mainOb, wrapHop, err := buildFragmentProbeOutboundsWithMark(fc, hints.DirectSockMark)
 				if err != nil {
 					continue
 				}
@@ -467,8 +482,12 @@ func resolveBestFragmentEndpoint(
 }
 
 func buildFragmentProbeOutbounds(cand fragmentCandidate) (hopOb *conf.OutboundDetourConfig, mainOb *conf.OutboundDetourConfig, wrapHop func(outbound.Handler) outbound.Handler, err error) {
+	return buildFragmentProbeOutboundsWithMark(cand, 0)
+}
+
+func buildFragmentProbeOutboundsWithMark(cand fragmentCandidate, sockMark int32) (hopOb *conf.OutboundDetourConfig, mainOb *conf.OutboundDetourConfig, wrapHop func(outbound.Handler) outbound.Handler, err error) {
 	frag := cand.node.Fragment
-	hopOb, err = BuildFragmentFreedomOutbound("frag-hop", frag, 0, "")
+	hopOb, err = BuildFragmentFreedomOutbound("frag-hop", frag, sockMark, "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -489,7 +508,7 @@ func buildFragmentProbeOutbounds(cand fragmentCandidate) (hopOb *conf.OutboundDe
 	return hopOb, mainOb, wrapHop, nil
 }
 
-func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest, cb ScanCallbacks) {
+func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest, hints FetchHints, cb ScanCallbacks) {
 	startTime := time.Now()
 	defer func() {
 		s.mu.Lock()
@@ -573,7 +592,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 			p.Phase = "real_ping"
 			p.Message = fmt.Sprintf("Re-testing %d fragment modes...", len(req.Items))
 		})
-		dnsCache := resolveHostnamesBatch(ctx, retestNodes, 8, 2000*time.Millisecond)
+		dnsCache := resolveHostnamesBatchWithHints(ctx, retestNodes, 8, 2000*time.Millisecond, hints)
 		candidates = make([]fragmentCandidate, 0, len(req.Items))
 		for i, it := range req.Items {
 			ip := dnsCache[it.Hop.Address]
@@ -608,7 +627,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 			p.Message = "Selecting fastest verified Cloudflare edge..."
 		})
 
-		addr, resolvedIP := resolveBestFragmentEndpoint(ctx, cfNode, req.Addresses, pingProbers[0], pingTimeout)
+		addr, resolvedIP := resolveBestFragmentEndpointWithHints(ctx, cfNode, req.Addresses, pingProbers[0], pingTimeout, hints)
 		if ctx.Err() != nil {
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 				p.Phase = "stopped"
@@ -655,7 +674,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 		if ctx.Err() != nil {
 			break
 		}
-		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutbounds(cand)
+		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutboundsWithMark(cand, hints.DirectSockMark)
 		if err != nil {
 			checked := pingChecked.Add(1)
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
@@ -722,7 +741,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 		if ctx.Err() != nil {
 			break
 		}
-		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutbounds(cand)
+		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutboundsWithMark(cand, hints.DirectSockMark)
 		if err != nil {
 			checked := speedChecked.Add(1)
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {

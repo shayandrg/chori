@@ -9,6 +9,7 @@ import '../models/models.dart';
 
 const int kDefaultMaxBridges = 10;
 const int kDefaultMaxTorScans = 10;
+const int kDefaultMaxVpnGateResults = 10;
 const int kDefaultPingWorkers = 8;
 const int kDefaultTcpConcurrency = 100;
 const int kDefaultChainConcurrency = 10;
@@ -28,6 +29,7 @@ class AppSettingsData {
     this.dnsServer = '1.1.1.1',
     this.maxWorkingChains = kDefaultMaxBridges,
     this.maxTorScans = kDefaultMaxTorScans,
+    this.maxVpnGateResults = kDefaultMaxVpnGateResults,
     this.pingWorkers = kDefaultPingWorkers,
     this.tcpConcurrency = kDefaultTcpConcurrency,
     this.chainConcurrency = kDefaultChainConcurrency,
@@ -47,6 +49,7 @@ class AppSettingsData {
   final String dnsServer;
   final int maxWorkingChains;
   final int maxTorScans;
+  final int maxVpnGateResults;
   final int pingWorkers;
   final int tcpConcurrency;
   final int chainConcurrency;
@@ -66,6 +69,7 @@ class AppSettingsData {
     String? dnsServer,
     int? maxWorkingChains,
     int? maxTorScans,
+    int? maxVpnGateResults,
     int? pingWorkers,
     int? tcpConcurrency,
     int? chainConcurrency,
@@ -85,6 +89,7 @@ class AppSettingsData {
       dnsServer: dnsServer ?? this.dnsServer,
       maxWorkingChains: maxWorkingChains ?? this.maxWorkingChains,
       maxTorScans: maxTorScans ?? this.maxTorScans,
+      maxVpnGateResults: maxVpnGateResults ?? this.maxVpnGateResults,
       pingWorkers: pingWorkers ?? this.pingWorkers,
       tcpConcurrency: tcpConcurrency ?? this.tcpConcurrency,
       chainConcurrency: chainConcurrency ?? this.chainConcurrency,
@@ -105,6 +110,7 @@ class AppSettingsData {
     // Older builds saved the default 3 even when the field was untouched.
     final legacyDefault = savedTorLimit == 3 && !json.containsKey('torLimitVersion');
     final rawMax = (json['maxWorkingChains'] as num?)?.toInt();
+    final rawMaxVpnGate = (json['maxVpnGateResults'] as num?)?.toInt();
     final rawTcp = (json['tcpConcurrency'] as num?)?.toInt();
     final rawChain = (json['chainConcurrency'] as num?)?.toInt();
     final rawWorkers = (json['pingWorkers'] as num?)?.toInt();
@@ -126,6 +132,9 @@ class AppSettingsData {
       maxWorkingChains: (rawMax != null && rawMax > 0)
           ? rawMax
           : kDefaultMaxBridges,
+      maxVpnGateResults: (rawMaxVpnGate != null && rawMaxVpnGate > 0)
+          ? rawMaxVpnGate.clamp(1, 100).toInt()
+          : kDefaultMaxVpnGateResults,
       pingWorkers: (rawWorkers != null && rawWorkers > 0)
           ? rawWorkers
           : kDefaultPingWorkers,
@@ -169,6 +178,7 @@ class AppSettingsData {
     'dnsServer': dnsServer,
     'maxWorkingChains': maxWorkingChains,
     'maxTorScans': maxTorScans,
+    'maxVpnGateResults': maxVpnGateResults,
     'torLimitVersion': 2,
     'pingWorkers': pingWorkers,
     'tcpConcurrency': tcpConcurrency,

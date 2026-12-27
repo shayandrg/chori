@@ -3,12 +3,14 @@
 package sysproxy
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type linuxManager struct {
@@ -16,6 +18,15 @@ type linuxManager struct {
 	saved    bool
 	setPort  int
 	prevMode string
+}
+
+// command gives a desktop tool a time limit. It can hang without a session bus.
+func command(name string, args ...string) *exec.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	time.AfterFunc(2*time.Second, cancel)
+	return cmd
 }
 
 func New() Manager {
@@ -28,7 +39,7 @@ func (m *linuxManager) Set(httpPort, socksPort int) error {
 
 	if _, err := exec.LookPath("gsettings"); err == nil {
 		if !m.saved {
-			if out, err := exec.Command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
+			if out, err := command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
 				m.prevMode = strings.Trim(strings.TrimSpace(string(out)), "'")
 			}
 			m.saved = true
@@ -43,7 +54,7 @@ func (m *linuxManager) Set(httpPort, socksPort int) error {
 			{"gsettings", "set", "org.gnome.system.proxy.socks", "port", strconv.Itoa(socksPort)},
 		}
 		for _, args := range cmds {
-			if err := exec.Command(args[0], args[1:]...).Run(); err != nil {
+			if err := command(args[0], args[1:]...).Run(); err != nil {
 				return fmt.Errorf("gsettings %v: %w", args, err)
 			}
 		}
@@ -51,10 +62,10 @@ func (m *linuxManager) Set(httpPort, socksPort int) error {
 
 	if kwrite, err := findKDEWriter(); err == nil {
 		m.saved = true
-		_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1").Run()
-		_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", fmt.Sprintf("http://127.0.0.1:%d", httpPort)).Run()
-		_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", fmt.Sprintf("http://127.0.0.1:%d", httpPort)).Run()
-		_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", fmt.Sprintf("socks://127.0.0.1:%d", socksPort)).Run()
+		_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1").Run()
+		_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", fmt.Sprintf("http://127.0.0.1:%d", httpPort)).Run()
+		_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", fmt.Sprintf("http://127.0.0.1:%d", httpPort)).Run()
+		_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", fmt.Sprintf("socks://127.0.0.1:%d", socksPort)).Run()
 	}
 
 	if m.saved {
@@ -70,7 +81,7 @@ func (m *linuxManager) DisableForVPN() error {
 	if _, err := exec.LookPath("gsettings"); err == nil {
 		const schema = "org.gnome.system.proxy"
 		read := func() (string, error) {
-			out, err := exec.Command("gsettings", "get", schema, "mode").Output()
+			out, err := command("gsettings", "get", schema, "mode").Output()
 			return strings.Trim(strings.TrimSpace(string(out)), "'"), err
 		}
 		mode, err := read()
@@ -78,7 +89,7 @@ func (m *linuxManager) DisableForVPN() error {
 			return fmt.Errorf("read GNOME proxy: %w", err)
 		}
 		if mode != "none" {
-			if err := exec.Command("gsettings", "set", schema, "mode", "none").Run(); err != nil {
+			if err := command("gsettings", "set", schema, "mode", "none").Run(); err != nil {
 				return err
 			}
 			if mode, err := read(); err != nil || mode != "none" {
@@ -88,7 +99,7 @@ func (m *linuxManager) DisableForVPN() error {
 	}
 	if reader, err := findKDEReader(); err == nil {
 		args := []string{"--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType"}
-		out, err := exec.Command(reader, args...).Output()
+		out, err := command(reader, args...).Output()
 		if err != nil {
 			return fmt.Errorf("read KDE proxy: %w", err)
 		}
@@ -97,7 +108,7 @@ func (m *linuxManager) DisableForVPN() error {
 			if err != nil {
 				return err
 			}
-			if err := exec.Command(writer, append(args, "0")...).Run(); err != nil {
+			if err := command(writer, append(args, "0")...).Run(); err != nil {
 				return err
 			}
 		}
@@ -116,20 +127,20 @@ func (m *linuxManager) Clear() error {
 
 	if _, err := exec.LookPath("gsettings"); err == nil {
 		ownsGnome := true
-		if out, err := exec.Command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
+		if out, err := command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
 			curMode := strings.Trim(strings.TrimSpace(string(out)), "'")
 			if curMode != "manual" {
 				ownsGnome = false
 			}
 		}
 		if ownsGnome && m.setPort > 0 {
-			if hostOut, err := exec.Command("gsettings", "get", "org.gnome.system.proxy.http", "host").Output(); err == nil {
+			if hostOut, err := command("gsettings", "get", "org.gnome.system.proxy.http", "host").Output(); err == nil {
 				curHost := strings.Trim(strings.TrimSpace(string(hostOut)), "'")
 				if curHost != "127.0.0.1" {
 					ownsGnome = false
 				}
 			}
-			if portOut, err := exec.Command("gsettings", "get", "org.gnome.system.proxy.http", "port").Output(); err == nil {
+			if portOut, err := command("gsettings", "get", "org.gnome.system.proxy.http", "port").Output(); err == nil {
 				curPort := strings.TrimSpace(string(portOut))
 				if curPort != strconv.Itoa(m.setPort) {
 					ownsGnome = false
@@ -141,12 +152,12 @@ func (m *linuxManager) Clear() error {
 			if m.prevMode != "" {
 				target = m.prevMode
 			}
-			_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", target).Run()
+			_ = command("gsettings", "set", "org.gnome.system.proxy", "mode", target).Run()
 		}
 	}
 
 	if kwrite, err := findKDEWriter(); err == nil {
-		_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0").Run()
+		_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0").Run()
 	}
 	m.saved = false
 	m.setPort = 0
@@ -171,7 +182,7 @@ func (m *linuxManager) ReconcileStartup(expectSystemProxy bool, proxyPort int) e
 
 	portStr := strconv.Itoa(proxyPort)
 	if _, err := exec.LookPath("gsettings"); err == nil {
-		if out, err := exec.Command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
+		if out, err := command("gsettings", "get", "org.gnome.system.proxy", "mode").Output(); err == nil {
 			if strings.Trim(strings.TrimSpace(string(out)), "'") == "manual" {
 				matchesPort := false
 				for _, schema := range []string{
@@ -179,7 +190,7 @@ func (m *linuxManager) ReconcileStartup(expectSystemProxy bool, proxyPort int) e
 					"org.gnome.system.proxy.https",
 					"org.gnome.system.proxy.socks",
 				} {
-					if portOut, err := exec.Command("gsettings", "get", schema, "port").Output(); err == nil {
+					if portOut, err := command("gsettings", "get", schema, "port").Output(); err == nil {
 						if strings.TrimSpace(string(portOut)) == portStr {
 							matchesPort = true
 							break
@@ -187,7 +198,7 @@ func (m *linuxManager) ReconcileStartup(expectSystemProxy bool, proxyPort int) e
 					}
 				}
 				if matchesPort {
-					_ = exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", "none").Run()
+					_ = command("gsettings", "set", "org.gnome.system.proxy", "mode", "none").Run()
 				}
 			}
 		}
@@ -195,11 +206,11 @@ func (m *linuxManager) ReconcileStartup(expectSystemProxy bool, proxyPort int) e
 
 	if kwrite, err := findKDEWriter(); err == nil {
 		if kread, err := findKDEReader(); err == nil {
-			if typeOut, err := exec.Command(kread, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType").Output(); err == nil &&
+			if typeOut, err := command(kread, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType").Output(); err == nil &&
 				strings.TrimSpace(string(typeOut)) == "1" {
 				matchesPort := false
 				for _, key := range []string{"httpProxy", "httpsProxy", "socksProxy"} {
-					if valOut, err := exec.Command(kread, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key).Output(); err == nil {
+					if valOut, err := command(kread, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key).Output(); err == nil {
 						if proxyServerHasPort(strings.TrimSpace(string(valOut)), proxyPort) {
 							matchesPort = true
 							break
@@ -207,7 +218,7 @@ func (m *linuxManager) ReconcileStartup(expectSystemProxy bool, proxyPort int) e
 					}
 				}
 				if matchesPort {
-					_ = exec.Command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0").Run()
+					_ = command(kwrite, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0").Run()
 				}
 			}
 		}

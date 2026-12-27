@@ -32,7 +32,7 @@ android {
     packaging {
         jniLibs.useLegacyPackaging = true
         // Programs, not libraries: ship them exactly as they are.
-        jniLibs.keepDebugSymbols += listOf("**/libaether.so", "**/libpsiphon.so")
+        jniLibs.keepDebugSymbols += listOf("**/libaether.so", "**/libpsiphon.so", "**/libtor.so", "**/liblyrebird.so")
     }
 
     signingConfigs {

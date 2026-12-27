@@ -208,7 +208,7 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
       ...found.where((app) => !_named(app, q)),
     ];
 
-    // Search results have their own order, and only Windows knows the groups.
+    // Search results have their own order, and a phone may not know any groups.
     final sections = q.isNotEmpty || filtered.every((app) => app.group.isEmpty)
         ? [('', filtered)]
         : [
@@ -325,7 +325,10 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
                                     SliverToBoxAdapter(
                                       child: _GroupHeading(
                                         title,
-                                        first: apps.first == filtered.first,
+                                        first: identical(
+                                          apps,
+                                          sections.firstWhere((s) => s.$2.isNotEmpty).$2,
+                                        ),
                                       ),
                                     ),
                                   _grid ? _tiles(apps) : _rows(apps),
@@ -1029,9 +1032,10 @@ class _AppIcon extends StatefulWidget {
   /// Without a look at the app, Windows can still find a running one by [name].
   factory _AppIcon.of(RunningProcess? app, {String? name, double size = 28}) {
     final file = name ?? app!.name;
-    if (!Platform.isWindows || app == null) return _AppIcon(file, file, size);
+    if (Platform.isAndroid || app == null) return _AppIcon(file, file, size);
     if (app.icon.isNotEmpty) return _AppIcon(file, app.icon, size);
     if (app.exePath.isEmpty) return _AppIcon(file, file, size);
+    if (!Platform.isWindows) return _AppIcon(file, app.exePath, size);
     // The core returns slash-separated paths. Windows shell APIs need backslashes.
     return _AppIcon(file, app.exePath.replaceAll('/', '\\'), size);
   }

@@ -173,9 +173,14 @@ class ChoriVpnService : VpnService() {
                 context.startService(intent)
             }
 
-            val limit = when (JSONObject(reqJson).optString("chainId")) {
+            val reqObj = JSONObject(reqJson)
+            val limit = when (reqObj.optString("chainId")) {
                 "managed-vpngate" -> 300L
                 "managed-warp", "managed-psiphon" -> 150L
+                "managed-tor" -> {
+                    val scanLimit = reqObj.optInt("torScanLimit", 0)
+                    if (scanLimit > 0) 210L + 35L * scanLimit else 180L
+                }
                 else -> 25L
             }
             val finished = pending.latch.await(limit, TimeUnit.SECONDS)
@@ -481,7 +486,20 @@ class ChoriVpnService : VpnService() {
             if (isConnected()) startForegroundNotification(connected = true)
             vpnOn = mode == "tun"
             retryDelay = FIRST_RETRY_S
-            if (vpnOn) remember(this, reqJson)
+            if (vpnOn) {
+                val savedReq = if (req.optString("chainId") == "managed-tor") {
+                    val method = runCatching {
+                        JSONObject(status).optJSONObject("torResult")?.optString("method").orEmpty()
+                    }.getOrDefault("")
+                    if (method.isNotEmpty()) {
+                        JSONObject(reqJson).apply {
+                            put("torMethod", method)
+                            put("torScanLimit", 0)
+                        }.toString()
+                    } else reqJson
+                } else reqJson
+                remember(this, savedReq)
+            }
             markSaved(on = vpnOn)
             completePendingIfMatch(myEpoch, status)
         } catch (t: Throwable) {

@@ -383,7 +383,7 @@ void main() {
       for (final f in ['all', 'fragment', 'cdn', 'bridge']) {
         expect(find.byKey(ValueKey('route_filter_$f')), findsOneWidget);
       }
-      expect(find.text('Fastest'), findsOneWidget);
+      expect(find.text('Fastest'), findsNothing);
       expect(find.text('Pinned'), findsNothing);
 
       // Both bridges are listed, fastest first, with speed only: no ping,
@@ -414,7 +414,8 @@ void main() {
         expect(find.text('Bridge 1'), findsNothing);
         await tester.tap(find.byKey(const ValueKey('empty_scan_tor')));
         await tester.pumpAndSettle();
-        expect(find.text('Fastest'), findsOneWidget);
+        expect(find.text('Fastest'), findsNothing);
+        expect(find.byKey(const ValueKey('method_scan_button_tor')), findsOneWidget);
         expect(find.text('Scanned just now'), findsOneWidget);
         expect(find.text('192.0.2.1'), findsNothing);
         expect(tester.getSize(find.byKey(const ValueKey('route_row_managed-tor'))).height, greaterThanOrEqualTo(56));
@@ -436,9 +437,7 @@ void main() {
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('route_menu_managed-tor')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Scan Tor'));
+        await tester.tap(find.byKey(const ValueKey('method_scan_button_tor')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('route_row_managed-tor')), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('route_row_managed-tor')));
@@ -454,16 +453,12 @@ void main() {
       expect(find.text('No CDN routes yet'), findsOneWidget);
       expect(find.byKey(const ValueKey('empty_scan_cdn')), findsNothing);
 
-      // Bridge filter: the section label switches the sort order
+      // Bridge filter shows the method split button instead of Fastest label
       await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('route_sort_toggle')));
-      await tester.pumpAndSettle();
-      expect(sortMode, ChainSortMode.orderFound);
-      expect(find.text('In order found'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('route_sort_toggle')));
-      await tester.pumpAndSettle();
-      expect(sortMode, ChainSortMode.fastest);
+      expect(find.text('Fastest'), findsNothing);
+      expect(find.byKey(const ValueKey('method_scan_button_bridge')), findsOneWidget);
+      expect(find.byKey(const ValueKey('method_scan_menu_bridge')), findsOneWidget);
     },
   );
 
@@ -711,7 +706,7 @@ void main() {
       );
 
       expect(find.text('Max Tor scans (1-20)'),
-          Platform.isWindows ? findsOneWidget : findsNothing);
+          kTorSupported ? findsOneWidget : findsNothing);
       // New & updated fields and defaults
       expect(find.text('Proxy port'), findsOneWidget);
       expect(find.text('Allow LAN devices'), findsOneWidget);
@@ -1143,9 +1138,9 @@ void main() {
         expect(find.text('Bridge 1'), findsOneWidget);
         expect(find.text('Bridge 2  In use'), findsOneWidget);
 
-        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+        await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Scan Bridges'));
+        await tester.tap(find.byKey(const ValueKey('method_scan_button_bridge')));
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 30)),
@@ -2658,9 +2653,9 @@ void main() {
         // Scan Bridges clears scanned bridges, but saved Bridge 2 stays on both pages
         await tester.tap(find.byKey(const ValueKey('nav_scan')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+        await tester.tap(find.byKey(const ValueKey('route_filter_bridge')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Scan Bridges'));
+        await tester.tap(find.byKey(const ValueKey('method_scan_button_bridge')));
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)),
@@ -3097,11 +3092,24 @@ void main() {
       expect(find.textContaining('working'), findsNothing);
       expect(find.byKey(const ValueKey('routes_scan_status')), findsOneWidget);
       expect(find.text('Scanning bridges · 0 of 42'), findsOneWidget);
+      // Bridge scan started alone: Scan all stays visible but disabled
+      expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
+      expect(
+        tester
+            .widget<InkWell>(find.byKey(const ValueKey('full_scan_button')))
+            .onTap,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<InkWell>(find.byKey(const ValueKey('routes_more_menu')))
+            .onTap,
+        isNull,
+      );
       expect(
         find.byKey(const ValueKey('full_scan_stop_button')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.byKey(const ValueKey('full_scan_button')), findsNothing);
       expect(find.text('Looking for routes'), findsOneWidget);
       expect(
         find.textContaining('Founded v2ray(s)', findRichText: true),
@@ -3577,7 +3585,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
     await tester.pumpAndSettle();
     final option = find.byKey(const ValueKey('route_mode_option_tor'));
-    if (!Platform.isWindows) {
+    if (!kTorSupported) {
       expect(option, findsNothing);
       return;
     }
@@ -3636,7 +3644,7 @@ void main() {
   testWidgets('Tor scans on the first connection only and Rescan never connects', (
     tester,
   ) async {
-    if (!Platform.isWindows) return;
+    if (!kTorSupported) return;
     await HttpOverrides.runWithHttpOverrides(() async {
       final server = (await tester.runAsync(
         () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
@@ -4321,14 +4329,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, ['full_scan']);
 
-      // More menu on All: separate scans plus Re-test all / Clear all
+      // Scan all split button menu: all-routes actions only, no method-specific scans
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
-      expect(find.text('Scan CDN'), findsOneWidget);
-      expect(find.text('Scan Fragment'), findsOneWidget);
-      expect(find.text('Scan Bridges'), findsOneWidget);
+      expect(find.text('Scan CDN'), findsNothing);
+      expect(find.text('Scan Fragment'), findsNothing);
+      expect(find.text('Scan Bridges'), findsNothing);
       expect(find.text('Re-test all'), findsOneWidget);
       expect(find.text('Re-test saved'), findsOneWidget);
+      expect(find.text('Re-test internet speed'), findsOneWidget);
       expect(find.text('Clear all'), findsOneWidget);
       await tester.tap(find.text('Re-test all'));
       await tester.pumpAndSettle();
@@ -4340,7 +4349,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls.last, 'retest_saved');
 
-      // The menu is the same on every page
+      // The Scan all menu is the same on every page
       await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
@@ -4355,11 +4364,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls.last, 'clear_all');
 
-      await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+      // Per-method scan split button sits on the method tab
+      await tester.tap(find.byKey(const ValueKey('method_scan_button_cdn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Scan Fragment'));
-      await tester.pumpAndSettle();
-      expect(calls.last, 'scan_fragment');
+      expect(calls.last, 'scan_cdn');
     },
   );
 
@@ -4846,7 +4854,7 @@ void main() {
         expect(find.text(entry.value.$1), findsOneWidget);
         final btn = find.byKey(ValueKey('empty_scan_${entry.key}'));
         expect(btn, findsOneWidget);
-        expect(tester.widget(btn), isA<OutlinedButton>());
+        expect(tester.widget(btn), isA<GlassButton>());
         expect(
           find.descendant(of: btn, matching: find.text(entry.value.$2)),
           findsOneWidget,
@@ -5086,17 +5094,28 @@ void main() {
         ),
       );
 
-      // Any scan running: one Stop button replaces Rescan and stops everything
-      expect(find.byKey(const ValueKey('full_scan_button')), findsNothing);
+      // Fragment scan running alone: Scan all stays visible but disabled;
+      // Stop appears on the Fragment tab's button.
+      expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
+      expect(
+        tester
+            .widget<InkWell>(find.byKey(const ValueKey('full_scan_button')))
+            .onTap,
+        isNull,
+      );
       expect(
         find.byKey(const ValueKey('full_scan_stop_button')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(find.text('Scanning Fragment'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('full_scan_stop_button')));
+      await tester.tap(find.byKey(const ValueKey('route_filter_fragment')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('method_scan_stop_fragment')));
       await tester.pump();
       expect(fullScanTapped, isFalse);
-      expect(stops, containsAll(['fragment', 'bridges']));
+      expect(stops, contains('fragment'));
+      await tester.tap(find.byKey(const ValueKey('route_filter_all')));
+      await tester.pump();
 
       // Direct speed sits in the header line without n working
       expect(find.text('Direct 6.00 MB/s'), findsOneWidget);
@@ -7836,9 +7855,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Rescan button has 44px height
+      // Scan all button uses compact size matching the method button
       final rescanRect = tester.getRect(find.byKey(const ValueKey('full_scan_button')));
-      expect(rescanRect.height, greaterThanOrEqualTo(44));
+      expect(rescanRect.height, equals(32));
 
       expect(find.text('Scan all'), findsOneWidget);
 
@@ -7858,16 +7877,20 @@ void main() {
         ),
       );
 
-      // All tab shows Scanned 1 minute ago on the right of Fastest
-      final fastestRect = tester.getRect(find.text('Fastest'));
+      // All tab shows Scanned 1 minute ago right-aligned without Fastest label
+      expect(find.text('Fastest'), findsNothing);
       final allScannedRect = tester.getRect(find.text('Scanned 1 minute ago'));
-      expect(allScannedRect.left, greaterThan(fastestRect.right));
-      expect((allScannedRect.center.dy - fastestRect.center.dy).abs(), lessThan(4.0));
+      expect(allScannedRect.right, greaterThan(300));
 
-      // Fragment, CDN, and Bridge tabs each show their separate scanned relative time
+      // Fragment, CDN, and Bridge tabs each show their method split button and relative scanned time
       await tester.tap(fragTab);
       await tester.pumpAndSettle();
       expect(find.text('Scanned 4 minutes ago'), findsOneWidget);
+      final fragBtnRect = tester.getRect(find.byKey(const ValueKey('method_scan_button_fragment')));
+      expect(fragBtnRect.height, equals(rescanRect.height));
+      final fragScannedRect = tester.getRect(find.text('Scanned 4 minutes ago'));
+      expect(fragScannedRect.left, greaterThan(fragBtnRect.right));
+      expect((fragScannedRect.center.dy - fragBtnRect.center.dy).abs(), lessThan(4.0));
 
       await tester.tap(find.byKey(const ValueKey('route_filter_cdn')));
       await tester.pumpAndSettle();
@@ -7877,15 +7900,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Scanned 15 minutes ago'), findsOneWidget);
 
-      // Three-dots menu on Bridge tab omits Re-test bridges & Clear bridges and shows Clear all
+      // Bridge split button menu offers Re-test and Clear for Bridge
+      await tester.tap(find.byKey(const ValueKey('method_scan_menu_bridge')));
+      await tester.pumpAndSettle();
+      expect(find.text('Re-test'), findsOneWidget);
+      expect(find.text('Clear'), findsOneWidget);
+      await tester.tap(find.text('Re-test'));
+      await tester.pumpAndSettle();
+      expect(calls, ['retest_bridges']);
+
+      await tester.tap(find.byKey(const ValueKey('method_scan_menu_bridge')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      expect(calls, ['retest_bridges', 'clear_bridges']);
+
+      // Scan all menu shows all-route actions only and Clear all
       await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
       await tester.pumpAndSettle();
-      expect(find.text('Re-test bridges'), findsNothing);
-      expect(find.text('Clear bridges'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(GlassMenu<VoidCallback>),
+          matching: find.text('Scan Bridges'),
+        ),
+        findsNothing,
+      );
       expect(find.text('Clear all'), findsOneWidget);
       await tester.tap(find.text('Clear all'));
       await tester.pumpAndSettle();
-      expect(calls, ['clear_all']);
+      expect(calls, ['retest_bridges', 'clear_bridges', 'clear_all']);
 
       // When scanning, status & progress bar sit ABOVE the filter tabs
       await tester.pumpWidget(
@@ -8070,7 +8113,7 @@ void main() {
 
       // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
       final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
-      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 8 : 7));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(kTorSupported ? 8 : 7));
       final autoLabelText = tester.widget<Text>(
         find.descendant(of: autoRow, matching: find.text('Auto')),
       );

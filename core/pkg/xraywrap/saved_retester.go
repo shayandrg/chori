@@ -158,6 +158,11 @@ func (r *SavedRetester) emitProgress(cb SavedRetesterCallbacks, startTime time.T
 }
 
 func (r *SavedRetester) Start(parentCtx context.Context, req model.SavedRetestRequest, cb SavedRetesterCallbacks) error {
+	return r.StartWithHints(parentCtx, req, FetchHints{}, cb)
+}
+
+// StartWithHints re-tests saved items with direct-socket bypass hints.
+func (r *SavedRetester) StartWithHints(parentCtx context.Context, req model.SavedRetestRequest, hints FetchHints, cb SavedRetesterCallbacks) error {
 	r.mu.Lock()
 	if r.running {
 		r.mu.Unlock()
@@ -176,11 +181,11 @@ func (r *SavedRetester) Start(parentCtx context.Context, req model.SavedRetestRe
 	}
 	r.mu.Unlock()
 
-	go r.run(ctx, req, cb)
+	go r.run(ctx, req, hints, cb)
 	return nil
 }
 
-func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, cb SavedRetesterCallbacks) {
+func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, hints FetchHints, cb SavedRetesterCallbacks) {
 	startTime := time.Now()
 	defer func() {
 		r.mu.Lock()
@@ -249,7 +254,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 	for i, it := range req.Items {
 		nodes[i] = it.Hop
 	}
-	dnsCache := resolveHostnamesBatch(ctx, nodes, 16, 2000*time.Millisecond)
+	dnsCache := resolveHostnamesBatchWithHints(ctx, nodes, 16, 2000*time.Millisecond, hints)
 
 	var pingChecked, pingHealthy, speedChecked, speedHealthy atomic.Int64
 
@@ -290,7 +295,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 				node:       it.Hop,
 				resolvedIP: resolvedIP,
 			}
-			hopOb, fragMainOb, wrapHop, bErr := buildFragmentProbeOutbounds(fc)
+			hopOb, fragMainOb, wrapHop, bErr := buildFragmentProbeOutboundsWithMark(fc, hints.DirectSockMark)
 			if bErr != nil {
 				testErr = bErr
 			} else {
@@ -317,7 +322,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 				_ = pChecked
 			}
 		} else if isCdn {
-			ob, bErr := BuildOutboundDetour(it.Hop, "cdn-retest", "", resolvedIP, 0, "")
+			ob, bErr := BuildOutboundDetour(it.Hop, "cdn-retest", "", resolvedIP, hints.DirectSockMark, "")
 			if bErr != nil {
 				testErr = bErr
 				pingChecked.Add(1)
@@ -335,7 +340,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, c
 				}
 			}
 		} else {
-			hopOb, bErr := BuildOutboundDetour(it.Hop, "hop", "", resolvedIP, 0, "")
+			hopOb, bErr := BuildOutboundDetour(it.Hop, "hop", "", resolvedIP, hints.DirectSockMark, "")
 			if bErr != nil {
 				testErr = bErr
 				pingChecked.Add(1)

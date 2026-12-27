@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.graphics.Bitmap
@@ -35,6 +37,13 @@ class MainActivity : FlutterActivity() {
 
     private var tileChannel: MethodChannel? = null
     private var retainedByVpn = false
+
+    /** Whether an app came with the phone and is no player, map, game or the like. */
+    private fun isTool(info: ApplicationInfo) =
+        info.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+            (Build.VERSION.SDK_INT < 26 || info.category == ApplicationInfo.CATEGORY_UNDEFINED ||
+                info.category == ApplicationInfo.CATEGORY_PRODUCTIVITY ||
+                info.category == ApplicationInfo.CATEGORY_ACCESSIBILITY)
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
         ChoriVpnService.takeDetachedEngine()
@@ -90,11 +99,22 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "listApps" -> bridgeExecutor.execute {
                         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        // The browser, mail and store come with the phone, but people do use them online.
+                        val online = listOf("https://example.com", "mailto:", "market://details?id=a")
+                            .flatMap { packageManager.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse(it)), PackageManager.MATCH_ALL) }
+                            .map { it.activityInfo.packageName }.toSet()
                         val apps = packageManager.queryIntentActivities(intent, 0)
                             .filter { it.activityInfo.packageName != packageName }
                             .distinctBy { it.activityInfo.packageName }
-                            .map { listOf(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
-                            .sortedBy { it.last().lowercase() }
+                            .map {
+                                val info = it.activityInfo.applicationInfo
+                                listOf(
+                                    info.packageName,
+                                    it.loadLabel(packageManager).toString(),
+                                    if (info.packageName !in online && isTool(info)) "system" else "",
+                                )
+                            }
+                            .sortedBy { it[1].lowercase() }
                         runOnUiThread { result.success(apps) }
                     }
                     "appIcon" -> bridgeExecutor.execute {
@@ -249,11 +269,46 @@ object MobileBridge {
         Class.forName("mobile.Mobile")
     }
 
+    private val torAssetsLock = Any()
+
+    private fun extractTorAssets(ctx: android.content.Context, dataDir: String) {
+        synchronized(torAssetsLock) {
+            val targetDir = File(dataDir, "tor-assets")
+            val versionFile = File(targetDir, "VERSION")
+            val wantedVersion = runCatching {
+                ctx.assets.open("tor/VERSION").bufferedReader().use { it.readText().trim() }
+            }.getOrNull() ?: return
+            val files = listOf("geoip", "geoip6", "pt_config.json")
+            val upToDate = versionFile.exists() &&
+                versionFile.readText().trim() == wantedVersion &&
+                files.all { File(targetDir, it).let { f -> f.exists() && f.length() > 0L } }
+            if (upToDate) return
+            targetDir.mkdirs()
+            for (name in files) {
+                val tmp = File(targetDir, "$name.tmp")
+                ctx.assets.open("tor/$name").use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                val dst = File(targetDir, name)
+                if (!tmp.renameTo(dst)) {
+                    dst.delete()
+                    if (!tmp.renameTo(dst)) {
+                        tmp.copyTo(dst, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+            versionFile.writeText("$wantedVersion\n")
+        }
+    }
+
     /** The core cannot rely on seeing variables set with [Os.setenv]. */
     fun setPaths(ctx: android.content.Context) {
+        val dataDir = File(ctx.filesDir, "chori-connect").absolutePath
+        runCatching { extractTorAssets(ctx, dataDir) }
         mobileClass.getMethod("setPaths", String::class.java, String::class.java).invoke(
             null,
-            File(ctx.filesDir, "chori-connect").absolutePath,
+            dataDir,
             ctx.applicationInfo.nativeLibraryDir
         )
     }

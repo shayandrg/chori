@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
@@ -72,6 +73,7 @@ type Engine struct {
 	lastProxyPort     int
 	stopStat          chan struct{}
 	tunnelDropped     bool
+	released          atomic.Bool // the user ended the session
 	activeSockMark    int32
 	activeBindIface   string
 	activeDNS         string
@@ -263,8 +265,15 @@ func (e *Engine) ScanSnapshot() (model.ScanProgress, []model.ProxyChainItem) {
 	return e.scanner.Progress(), e.scanner.Chains()
 }
 
+func (e *Engine) directBypassHints() xraywrap.FetchHints {
+	return xraywrap.FetchHints{
+		DirectBindIfIndex: e.tunMgr.PhysicalInterfaceIndex(),
+		DirectSockMark:    e.tunMgr.DirectSocketMark(),
+	}
+}
+
 func (e *Engine) StartCdnScan(ctx context.Context, req model.CdnScanRequest) error {
-	return e.cdnScanner.Start(ctx, req, xraywrap.ScanCallbacks{
+	return e.cdnScanner.StartWithHints(ctx, req, e.directBypassHints(), xraywrap.ScanCallbacks{
 		OnProgress: func(p model.ScanProgress) {
 			e.broadcast(model.EventEnvelope{Type: "cdn_progress", Payload: p})
 		},
@@ -286,7 +295,7 @@ func (e *Engine) CdnScanSnapshot() (model.ScanProgress, []model.ProxyChainItem) 
 }
 
 func (e *Engine) StartFragmentScan(ctx context.Context, req model.FragmentScanRequest) error {
-	return e.fragmentScanner.Start(ctx, req, xraywrap.ScanCallbacks{
+	return e.fragmentScanner.StartWithHints(ctx, req, e.directBypassHints(), xraywrap.ScanCallbacks{
 		OnProgress: func(p model.ScanProgress) {
 			e.broadcast(model.EventEnvelope{Type: "fragment_progress", Payload: p})
 		},
@@ -308,11 +317,7 @@ func (e *Engine) FragmentScanSnapshot() (model.ScanProgress, []model.ProxyChainI
 }
 
 func (e *Engine) StartDirectSpeedTest(ctx context.Context, req model.DirectSpeedRequest) error {
-	hints := xraywrap.FetchHints{
-		DirectBindIfIndex: e.tunMgr.PhysicalInterfaceIndex(),
-		DirectSockMark:    e.tunMgr.DirectSocketMark(),
-	}
-	return e.directSpeed.Start(ctx, req, hints, func(st model.DirectSpeedStatus) {
+	return e.directSpeed.Start(ctx, req, e.directBypassHints(), func(st model.DirectSpeedStatus) {
 		e.broadcast(model.EventEnvelope{Type: "direct_speed", Payload: st})
 	})
 }
@@ -326,7 +331,7 @@ func (e *Engine) DirectSpeedSnapshot() model.DirectSpeedStatus {
 }
 
 func (e *Engine) StartSavedRetest(ctx context.Context, req model.SavedRetestRequest) error {
-	return e.savedRetester.Start(ctx, req, xraywrap.SavedRetesterCallbacks{
+	return e.savedRetester.StartWithHints(ctx, req, e.directBypassHints(), xraywrap.SavedRetesterCallbacks{
 		OnProgress: func(p model.ScanProgress) {
 			e.broadcast(model.EventEnvelope{Type: "saved_progress", Payload: p})
 		},
@@ -518,6 +523,9 @@ func parseExit(uri string) (model.ConfigNode, error) {
 func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recovering bool) (result model.EngineStatus, connectErr error) {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
+	if !recovering {
+		e.released.Store(false)
+	}
 	// Disconnect ends a recovery that is still waiting for the lock.
 	if recovering && !e.TunnelLost() {
 		return e.Status(), errNotDropped
@@ -569,8 +577,8 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 			e.torHop = req.Hop
 		}
 	}()
-	if req.ChainID == torID && (runtime.GOOS != "windows" || req.Direct) {
-		return e.Status(), fmt.Errorf("Tor requires a Windows chained connection")
+	if req.ChainID == torID && ((runtime.GOOS != "windows" && runtime.GOOS != "android") || req.Direct) {
+		return e.Status(), fmt.Errorf("Tor requires a chained connection on Windows or Android")
 	}
 	if req.Mode != model.ModeSystemProxy && req.Mode != model.ModeLocalProxy && req.Mode != model.ModeTun {
 		req.Mode = model.ModeLocalProxy
@@ -1880,6 +1888,9 @@ func (e *Engine) Abandon() {
 }
 
 func (e *Engine) shutdown(proxyPort int, keepBlock bool) {
+	if !keepBlock {
+		e.released.Store(true)
+	}
 	e.scanner.Stop()
 	e.cdnScanner.Stop()
 	e.fragmentScanner.Stop()
@@ -1893,7 +1904,8 @@ func (e *Engine) shutdown(proxyPort int, keepBlock bool) {
 	if e.geoMgr != nil {
 		e.geoMgr.StopAutoUpdater()
 	}
-	e.geoWG.Wait()
+	// The VPN ends first. A slow download must not hold it up.
+	defer e.waitForDownloads(3 * time.Second)
 
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
@@ -1917,6 +1929,25 @@ func (e *Engine) shutdown(proxyPort int, keepBlock bool) {
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
 }
+
+func (e *Engine) waitForDownloads(limit time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		e.geoWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+	}
+}
+
+// EndBlock gives apps their network back without waiting for the tunnel, for a
+// process that has to exit while it is still stopping.
+func (e *Engine) EndBlock() error { return e.tunMgr.Teardown() }
+
+// Released reports whether the user ended the session, so no block may stay.
+func (e *Engine) Released() bool { return e.released.Load() }
 
 // Close ensures clean teardown of scanner, system proxy, TUN routes, and Xray core.
 func (e *Engine) Close() {

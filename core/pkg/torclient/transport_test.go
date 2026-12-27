@@ -106,7 +106,7 @@ func TestTransportBundle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			lines, err := bridgeLines(context.Background(), dir, d, m)
+			lines, err := bridgeLines(context.Background(), dir, lyrebirdPath(dir), d, m)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -14,7 +14,6 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
-	"github.com/choriconnect/chori-core/pkg/realcard"
 )
 
 // ScanCallbacks receives streaming progress and discovered Proxy Chain items.
@@ -180,7 +179,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 			p.Phase = "real_ping"
 			p.Message = fmt.Sprintf("Re-testing %d bridges...", totalUniqueCount)
 		})
-		dnsCache := resolveHostnamesBatch(ctx, retestNodes, minInt(len(retestNodes), 32), 1500*time.Millisecond)
+		dnsCache := resolveHostnamesBatchWithHints(ctx, retestNodes, minInt(len(retestNodes), 32), 1500*time.Millisecond, hints)
 		prefiltered = make([]candidate, 0, len(req.Items))
 		for _, it := range req.Items {
 			prefiltered = append(prefiltered, candidate{
@@ -239,7 +238,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 		})
 
 		// Pre-resolve unique hostnames concurrently so Xray probes avoid duplicate DNS queries.
-		dnsCache := resolveHostnamesBatch(ctx, parsed.Nodes, 128, 1500*time.Millisecond)
+		dnsCache := resolveHostnamesBatchWithHints(ctx, parsed.Nodes, 128, 1500*time.Millisecond, hints)
 
 		if req.SkipTcpPrefilter {
 			prefiltered = make([]candidate, 0, len(parsed.Nodes))
@@ -290,7 +289,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 							if ip != "" {
 								targetHost = ip
 							}
-							d := net.Dialer{Timeout: tcpTimeout, Control: realcard.Control}
+							d := net.Dialer{Timeout: tcpTimeout, Control: makeDirectSocketControl(hints.DirectBindIfIndex, hints.DirectSockMark)}
 							conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(targetHost, strconv.Itoa(n.Port)))
 							if err != nil {
 								alive = false
@@ -443,7 +442,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				if !ok || scanCtx.Err() != nil {
 					return
 				}
-				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, 0, "")
+				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					speedChecked.Add(1)
 					continue
@@ -555,7 +554,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				if !ok || scanCtx.Err() != nil {
 					return
 				}
-				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, 0, "")
+				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					chainChecked.Add(1)
 					continue
@@ -586,7 +585,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				if scanCtx.Err() != nil {
 					return
 				}
-				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, 0, "")
+				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					pingChecked.Add(1)
 					continue
@@ -697,7 +696,38 @@ func needsTCPPrefilter(n model.ConfigNode) bool {
 	return netType != "kcp" && netType != "mkcp" && netType != "quic" && netType != "hysteria"
 }
 
+func directDNSResolver(hints FetchHints) *net.Resolver {
+	control := makeDirectSocketControl(hints.DirectBindIfIndex, hints.DirectSockMark)
+	if control == nil {
+		return &net.Resolver{PreferGo: true}
+	}
+	var servers []string
+	if hints.DirectSockMark > 0 || hints.DirectBindIfIndex > 0 {
+		for _, srv := range systemDirectDNS(model.ModeTun) {
+			if ip := net.ParseIP(strings.TrimSpace(srv)); ip != nil && !ip.IsLoopback() {
+				servers = append(servers, net.JoinHostPort(ip.String(), "53"))
+			}
+		}
+	}
+	var next atomic.Uint64
+	dialer := &net.Dialer{Timeout: 1500 * time.Millisecond, Control: control}
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			target := addr
+			if len(servers) > 0 {
+				target = servers[next.Add(1)%uint64(len(servers))]
+			}
+			return dialer.DialContext(ctx, network, target)
+		},
+	}
+}
+
 func resolveHostnamesBatch(ctx context.Context, nodes []model.ConfigNode, workers int, timeout time.Duration) map[string]string {
+	return resolveHostnamesBatchWithHints(ctx, nodes, workers, timeout, FetchHints{})
+}
+
+func resolveHostnamesBatchWithHints(ctx context.Context, nodes []model.ConfigNode, workers int, timeout time.Duration, hints FetchHints) map[string]string {
 	uniqueHosts := make([]string, 0, 512)
 	seen := make(map[string]struct{}, 512)
 	for _, n := range nodes {
@@ -719,9 +749,7 @@ func resolveHostnamesBatch(ctx context.Context, nodes []model.ConfigNode, worker
 	jobs := make(chan string, workers*2)
 	var wg sync.WaitGroup
 
-	resolver := &net.Resolver{
-		PreferGo: true,
-	}
+	resolver := directDNSResolver(hints)
 
 	for i := 0; i < workers; i++ {
 		wg.Add(1)

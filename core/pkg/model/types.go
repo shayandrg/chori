@@ -299,7 +299,7 @@ type RunningProcess struct {
 	Helpers []RunningProcess `json:"helpers,omitempty"`
 }
 
-// Groups of apps in the list to select from. Only Windows knows them.
+// Groups of apps in the list to select from. The computer decides which it knows.
 const (
 	AppOpen       = "open"
 	AppRecent     = "recent"
@@ -402,6 +402,8 @@ type RouteTestRequest struct {
 	MainConfigURI  string `json:"mainConfigUri"`
 	SpeedTestURL   string `json:"speedTestUrl,omitempty"`
 	SpeedTimeoutMs int    `json:"speedTimeoutMs,omitempty"`
+	// MaxResults caps the fastest VPN Gate relays kept (default 10, 1..100).
+	MaxResults int `json:"maxResults,omitempty"`
 	// Relay is the only VPN Gate relay to test, instead of the whole list.
 	Relay *Relay `json:"relay,omitempty"`
 	// Warp is the only WARP variant to test. With an Endpoint, no other gateway

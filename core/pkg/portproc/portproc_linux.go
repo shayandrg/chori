@@ -204,7 +204,12 @@ func Running() ([]Process, error) {
 		if err != nil || !d.IsDir() || pid <= 1 || pid == self {
 			continue
 		}
+		parent := parentOf(pid)
+		if pid == 2 || parent == 2 {
+			continue // a thread of the kernel
+		}
 		path, _ := os.Readlink(filepath.Join("/proc", d.Name(), "exe"))
+		path = strings.TrimSuffix(path, " (deleted)") // replaced by an update
 		name := filepath.Base(path)
 		if path == "" {
 			name = readLinuxProcName(pid)
@@ -212,7 +217,7 @@ func Running() ([]Process, error) {
 		if name == "" || strings.HasPrefix(name, "PID ") {
 			continue
 		}
-		out = append(out, Process{PID: pid, Parent: parentOf(pid), Name: name, Path: path})
+		out = append(out, Process{PID: pid, Parent: parent, Name: name, Path: path})
 	}
 	return out, nil
 }

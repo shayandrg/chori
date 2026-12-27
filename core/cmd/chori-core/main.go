@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/server"
@@ -89,9 +90,20 @@ func main() {
 		died = !sessionEnding()
 	case <-ctrlDone:
 	}
+	go exitAnyway(eng)
 	dumpOnQuit(eng)
-	if died {
+	if died && !eng.Released() {
 		closeOnce.Do(eng.Abandon)
 	}
 	safeClose()
+}
+
+// exitAnyway ends a core that hangs while it stops. On Linux it would keep the
+// VPN device, and no later session could start.
+func exitAnyway(eng *engine.Engine) {
+	time.Sleep(6 * time.Second)
+	if eng.Released() {
+		_ = eng.EndBlock()
+	}
+	os.Exit(1)
 }

@@ -104,7 +104,7 @@ func manyRelays(t *testing.T, eng *Engine, relays map[string]*vpngatetest.Relay,
 func TestVPNGateSparesTheExitServer(t *testing.T) {
 	eng, exit, relays, server := vpnGateEngineWithExit(t)
 	manyRelays(t, eng, relays, 12)
-	req := model.RouteTestRequest{MainConfigURI: exit, SpeedTestURL: "http://198.51.100.99/big"}
+	req := model.RouteTestRequest{MainConfigURI: exit, SpeedTestURL: "http://198.51.100.99/big", MaxResults: 12}
 	test, err := eng.TestVPNGate(t.Context(), req)
 	if err != nil || len(test.Results) != 12 || test.Error != "" {
 		t.Fatalf("%+v, %v", test, err)
@@ -286,6 +286,43 @@ func TestVPNGateTestFindsEveryWorkingRelay(t *testing.T) {
 	cancel()
 	if _, err := eng.TestVPNGate(ctx, req); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled test: %v", err)
+	}
+}
+
+func TestVPNGateKeepsFastestTenWithoutStoppingScan(t *testing.T) {
+	eng, exit, relays, _ := vpnGateEngineWithExit(t)
+	manyRelays(t, eng, relays, 12)
+	vpnGateReplyTimeout = 5 * time.Second
+	for _, tc := range []struct {
+		name     string
+		reqMax   int
+		wantKept int
+	}{
+		{"default 10", 0, vpnGateDefaultResults},
+		{"custom 5", 5, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := model.RouteTestRequest{
+				MainConfigURI: exit,
+				SpeedTestURL:  "http://198.51.100.99/big",
+				MaxResults:    tc.reqMax,
+			}
+			test, err := eng.TestVPNGate(t.Context(), req)
+			if err != nil {
+				t.Fatalf("TestVPNGate failed: %v", err)
+			}
+			if test.Total != 12 || test.Checked != 12 {
+				t.Fatalf("expected full scan of 12 relays, got checked=%d total=%d", test.Checked, test.Total)
+			}
+			if len(test.Results) != tc.wantKept {
+				t.Fatalf("expected %d fastest results, got %d", tc.wantKept, len(test.Results))
+			}
+			for i := 1; i < len(test.Results); i++ {
+				if test.Results[i].Speed > test.Results[i-1].Speed {
+					t.Fatalf("results not sorted fastest first at index %d: %d > %d", i, test.Results[i].Speed, test.Results[i-1].Speed)
+				}
+			}
+		})
 	}
 }
 

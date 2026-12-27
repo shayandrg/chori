@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,10 +26,12 @@ const (
 	vpnGateDialTimeout  = 6 * time.Second
 	vpnGateStartTimeout = 3 * time.Minute
 
-	vpnGateTesters = 24 // relays tested at once
-	vpnGateMeters  = 3  // speed tests at once
-	vpnGateMeter   = 4 * time.Second
-	vpnGateReport  = 300 * time.Millisecond
+	vpnGateTesters        = 24 // relays tested at once
+	vpnGateMeters         = 3  // speed tests at once
+	vpnGateMeter          = 4 * time.Second
+	vpnGateReport         = 300 * time.Millisecond
+	vpnGateDefaultResults = 10  // default fastest relays kept in the list
+	vpnGateMaxResultsCap  = 100 // upper bound on configurable list limit
 
 	// The exit server is shared by every route and small. It gets few requests
 	// at once, and none once this many relays in a row got no answer from it.
@@ -337,6 +340,13 @@ func (e *Engine) TestVPNGate(ctx context.Context, req model.RouteTestRequest) (*
 	}
 	defer end()
 
+	maxResults := req.MaxResults
+	if maxResults <= 0 {
+		maxResults = vpnGateDefaultResults
+	} else if maxResults > vpnGateMaxResultsCap {
+		maxResults = vpnGateMaxResultsCap
+	}
+
 	var (
 		mu    sync.Mutex
 		test  model.VPNGateTest
@@ -481,7 +491,10 @@ func (e *Engine) TestVPNGate(ctx context.Context, req model.RouteTestRequest) (*
 					t.Checked++
 					if err == nil && result.Speed > 0 {
 						t.Results = append(t.Results, result)
-						slices.SortStableFunc(t.Results, func(a, b model.VPNGateResult) int { return int(b.Speed - a.Speed) })
+						slices.SortStableFunc(t.Results, func(a, b model.VPNGateResult) int { return cmp.Compare(b.Speed, a.Speed) })
+						if len(t.Results) > maxResults {
+							t.Results = t.Results[:maxResults]
+						}
 					}
 				})
 			}

@@ -145,9 +145,13 @@ func (s *Server) Port() int {
 }
 
 func (s *Server) Close() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	// The app's event stream never ends by itself, so waiting longer is no use.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	return s.httpSv.Shutdown(ctx)
+	if s.httpSv.Shutdown(ctx) == nil {
+		return nil
+	}
+	return s.httpSv.Close()
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {

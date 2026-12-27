@@ -2,6 +2,8 @@
 
 #include <libayatana-appindicator/app-indicator.h>
 
+#include <cstring>
+
 namespace {
 constexpr const char* modes[] = {"local_proxy", "system_proxy", "tun", "selected_apps"};
 constexpr const char* labels[] = {"Local Proxy", "System proxy", "System VPN", "Selected apps"};
@@ -74,10 +76,27 @@ void handle_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     return fl_value_get_string(fl_value_lookup_string(args, key));
   };
   if (g_str_equal(method, "appIcon")) {
-    g_autofree gchar* name = g_path_get_basename(fl_value_get_string(args));
+    // Either an icon's name or file from the app's menu entry, or its program.
+    const int size = 96;
+    const gchar* place = fl_value_get_string(args);
+    g_autofree gchar* name = g_path_get_basename(place);
     auto* theme = gtk_icon_theme_get_default();
-    g_autoptr(GdkPixbuf) icon = gtk_icon_theme_load_icon(
-        theme, name, 48, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
+    g_autoptr(GdkPixbuf) icon = nullptr;
+    if (g_path_is_absolute(place) && gdk_pixbuf_get_file_info(place, nullptr, nullptr)) {
+      icon = gdk_pixbuf_new_from_file_at_size(place, size, size, nullptr);
+    }
+    if (!icon) {
+      icon = gtk_icon_theme_load_icon(theme, name, size, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
+    }
+    if (!icon) {
+      // Some entries name a file, such as "app.png", that is in the theme as "app".
+      if (gchar* dot = strrchr(name, '.')) {
+        if (g_str_equal(dot, ".png") || g_str_equal(dot, ".svg") || g_str_equal(dot, ".xpm")) {
+          *dot = '\0';
+          icon = gtk_icon_theme_load_icon(theme, name, size, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
+        }
+      }
+    }
     if (!icon) {
       GList* apps = g_app_info_get_all();
       for (auto* it = apps; it && !icon; it = it->next) {
@@ -87,10 +106,14 @@ void handle_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
         g_autofree gchar* base = g_path_get_basename(exe);
         if (!g_str_equal(base, name)) continue;
         g_autoptr(GtkIconInfo) info = gtk_icon_theme_lookup_by_gicon(
-            theme, g_app_info_get_icon(app), 48, GTK_ICON_LOOKUP_FORCE_SIZE);
+            theme, g_app_info_get_icon(app), size, GTK_ICON_LOOKUP_FORCE_SIZE);
         if (info) icon = gtk_icon_info_load_icon(info, nullptr);
       }
       g_list_free_full(apps, g_object_unref);
+    }
+    if (!icon) {
+      icon = gtk_icon_theme_load_icon(theme, "application-x-executable", size,
+                                      GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
     }
     g_autofree gchar* buffer = nullptr;
     gsize length = 0;

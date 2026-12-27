@@ -51,6 +51,7 @@ class ConnectionDeck extends StatelessWidget {
     this.proxyPort = 2020,
     this.allowLan = true,
     required this.busyConnecting,
+    this.disconnecting = false,
     required this.connectError,
     this.busyFreeingPort = false,
     this.portConflictDetail = '',
@@ -115,6 +116,7 @@ class ConnectionDeck extends StatelessWidget {
   final int proxyPort;
   final bool allowLan;
   final bool busyConnecting;
+  final bool disconnecting;
   final String connectError;
   final bool busyFreeingPort;
   final String portConflictDetail;
@@ -213,9 +215,11 @@ class ConnectionDeck extends StatelessWidget {
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
     final bool isConnected = status.connected;
-    final bool startingHelper = busyConnecting && connectStage != null;
+    final bool startingHelper =
+        busyConnecting && !disconnecting && connectStage != null;
     // A switch to another route blocks for a moment, which needs no warning.
     final bool switching =
+        disconnecting ||
         busyConnecting && status.error.startsWith('Reconnecting the VPN');
     final bool killSwitchLocked =
         !isConnected && status.killSwitchLocked && !switching;
@@ -276,6 +280,8 @@ class ConnectionDeck extends StatelessWidget {
     final String statusTitle;
     if (onStopTor != null) {
       statusTitle = 'Scanning Tor';
+    } else if (disconnecting) {
+      statusTitle = 'Disconnecting';
     } else if (busyConnecting) {
       statusTitle = isConnected ? 'Reconnecting' : 'Connecting';
     } else if (isScanningAny) {
@@ -353,7 +359,7 @@ class ConnectionDeck extends StatelessWidget {
       subline = Text('Reconnect to restore traffic', style: subStyle);
     } else if (busyConnecting) {
       subline = Text(
-        selectedRouteMode == RouteMode.tor ? 'Starting Tor and checking the exit...' : ' ',
+        selectedRouteMode == RouteMode.tor && !disconnecting ? 'Starting Tor and checking the exit...' : ' ',
         style: subStyle,
       );
     } else {
@@ -829,6 +835,7 @@ class ConnectionDeck extends StatelessWidget {
                                 const SizedBox(height: 8),
                               ],
                               _MainActionButton(
+                                disconnecting: disconnecting,
                                 busy: busyConnecting &&
                                     onStopTor == null &&
                                     !startingHelper,
@@ -929,6 +936,7 @@ class _ConnectedClockState extends State<_ConnectedClock> {
 class _MainActionButton extends StatelessWidget {
   const _MainActionButton({
     required this.busy,
+    this.disconnecting = false,
     required this.connected,
     required this.scanning,
     this.scanAndConnect = false,
@@ -937,6 +945,7 @@ class _MainActionButton extends StatelessWidget {
   });
 
   final bool busy;
+  final bool disconnecting;
   final bool connected;
   final bool scanning;
   final bool scanAndConnect;
@@ -947,14 +956,18 @@ class _MainActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = ChoriTheme.paletteOf(context);
     final bool primary = !connected && !scanning && !busy;
-    final String label = busy
+    final String label = disconnecting
+        ? 'Disconnecting'
+        : busy
         ? (connected ? 'Reconnecting' : 'Connecting')
         : (connected
               ? 'Disconnect'
               : (scanning
                     ? 'Cancel'
                     : (scanAndConnect ? 'Scan and Connect' : 'Connect')));
-    final String semantics = connected
+    final String semantics = disconnecting
+        ? 'Disconnecting'
+        : connected
         ? 'Turn Off Tunnel'
         : (scanning
               ? cancelSemantics
@@ -1589,7 +1602,7 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final mode in RouteMode.values)
-                if (mode != RouteMode.tor || Platform.isWindows) ...[
+                if (mode != RouteMode.tor || kTorSupported) ...[
                   if (mode != RouteMode.auto) const SizedBox(height: 2),
                   _buildModeRow(context, mode),
                 ],

@@ -57,11 +57,11 @@ func validBridge(method, line string) bool {
 	return method == Snowflake || method == Obfs4
 }
 
-func bridgeLines(ctx context.Context, dir, data, method string) ([]string, error) {
+func bridgeLines(ctx context.Context, assetsDir, lyrebird, data, method string) ([]string, error) {
 	if method == WebTunnel {
-		return webTunnelBridges(ctx, dir, data)
+		return webTunnelBridges(ctx, lyrebird, data)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "pt_config.json"))
+	raw, err := os.ReadFile(filepath.Join(assetsDir, "pt_config.json"))
 	if err != nil {
 		return nil, fmt.Errorf("Tor bridge catalogue missing")
 	}
@@ -103,11 +103,15 @@ func (t *transport) stop() {
 // Own the helper directly so packet capture can exclude it before Tor dials
 // a bridge. Lyrebird also exits on stdin EOF if the core is terminated.
 func startTransport(ctx context.Context, dir, data, method string) (*transport, error) {
+	return startTransportExe(ctx, lyrebirdPath(dir), data, method)
+}
+
+func startTransportExe(ctx context.Context, exe, data, method string) (*transport, error) {
 	state := filepath.Join(data, "pt_state")
 	if err := os.MkdirAll(state, 0700); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(filepath.Join(dir, "lyrebird.exe"))
+	cmd := exec.Command(exe)
 	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), "TOR_PT_MANAGED_TRANSPORT_VER=1", "TOR_PT_CLIENT_TRANSPORTS="+method, "TOR_PT_STATE_LOCATION="+state, "TOR_PT_EXIT_ON_STDIN_CLOSE=1")
 	in, err := cmd.StdinPipe()

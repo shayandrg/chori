@@ -90,7 +90,7 @@ func properCase(path string) string {
 }
 
 // systemPrograms returns a check for programs that come with Windows.
-func systemPrograms() func(path string) bool {
+func systemPrograms([]App) func(path string) bool {
 	shipped := map[string]bool{}
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`, registry.ENUMERATE_SUB_KEYS)
 	if err == nil {

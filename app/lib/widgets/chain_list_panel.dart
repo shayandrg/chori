@@ -9,7 +9,7 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'glass.dart';
-import 'route_icons.dart';
+import 'glass_split_button.dart';
 import 'tor_circuit_dialog.dart';
 
 enum ChainSortMode { fastest, orderFound }
@@ -88,10 +88,22 @@ class ChainListPanel extends StatefulWidget {
     this.loadTorCircuits,
     this.torDestination = 'Poland 4',
     this.torError = '',
+    this.onRetestCdn,
+    this.onRetestFragment,
     this.onRetestBridges,
+    this.onRetestWarp,
+    this.onRetestPsiphon,
+    this.onRetestVpnGate,
+    this.onRetestTor,
     this.onRetestSaved,
     this.onRetestAll,
+    this.onClearCdn,
+    this.onClearFragment,
     this.onClearBridges,
+    this.onClearWarp,
+    this.onClearPsiphon,
+    this.onClearVpnGate,
+    this.onClearTor,
     this.onClearSaved,
     this.onClearAll,
     this.onTestDirectSpeed,
@@ -192,10 +204,22 @@ class ChainListPanel extends StatefulWidget {
   final Future<List<TorCircuit>> Function()? loadTorCircuits;
   final String torDestination;
   final String torError;
+  final VoidCallback? onRetestCdn;
+  final VoidCallback? onRetestFragment;
   final VoidCallback? onRetestBridges;
+  final VoidCallback? onRetestWarp;
+  final VoidCallback? onRetestPsiphon;
+  final VoidCallback? onRetestVpnGate;
+  final VoidCallback? onRetestTor;
   final VoidCallback? onRetestSaved;
   final VoidCallback? onRetestAll;
+  final VoidCallback? onClearCdn;
+  final VoidCallback? onClearFragment;
   final VoidCallback? onClearBridges;
+  final VoidCallback? onClearWarp;
+  final VoidCallback? onClearPsiphon;
+  final VoidCallback? onClearVpnGate;
+  final VoidCallback? onClearTor;
   final VoidCallback? onClearSaved;
   final VoidCallback? onClearAll;
   final VoidCallback? onTestDirectSpeed;
@@ -279,7 +303,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     RouteMode.warp => _RouteFilter.warp,
     RouteMode.psiphon => _RouteFilter.psiphon,
     RouteMode.vpnGate => _RouteFilter.vpnGate,
-    RouteMode.tor => Platform.isWindows ? _RouteFilter.tor : _RouteFilter.all,
+    RouteMode.tor => kTorSupported ? _RouteFilter.tor : _RouteFilter.all,
     RouteMode.fragment => _RouteFilter.fragment,
     RouteMode.cdn => _RouteFilter.cdn,
     RouteMode.bridge => _RouteFilter.bridge,
@@ -340,6 +364,79 @@ class _ChainListPanelState extends State<ChainListPanel> {
     _RouteFilter.vpnGate => widget.onTestVpnGate,
     _RouteFilter.tor => widget.onScanTor,
   };
+
+  VoidCallback? _retestOf(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.all => widget.onRetestAll,
+    _RouteFilter.fragment => widget.onRetestFragment,
+    _RouteFilter.cdn => widget.onRetestCdn,
+    _RouteFilter.bridge => widget.onRetestBridges,
+    _RouteFilter.warp => widget.onRetestWarp,
+    _RouteFilter.psiphon => widget.onRetestPsiphon,
+    _RouteFilter.vpnGate => widget.onRetestVpnGate,
+    _RouteFilter.tor => widget.onRetestTor,
+  };
+
+  VoidCallback? _clearOf(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.all => widget.onClearAll,
+    _RouteFilter.fragment => widget.onClearFragment,
+    _RouteFilter.cdn => widget.onClearCdn,
+    _RouteFilter.bridge => widget.onClearBridges,
+    _RouteFilter.warp => widget.onClearWarp,
+    _RouteFilter.psiphon => widget.onClearPsiphon,
+    _RouteFilter.vpnGate => widget.onClearVpnGate,
+    _RouteFilter.tor => widget.onClearTor,
+  };
+
+  bool _hasFoundFor(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.all =>
+      widget.fragmentItems.isNotEmpty ||
+          widget.cdnItems.isNotEmpty ||
+          widget.chains.isNotEmpty ||
+          widget.warpTests.working.isNotEmpty ||
+          widget.psiphonTest.working != null ||
+          widget.vpnGateTests.working.isNotEmpty ||
+          (widget.torResult != null && widget.torResult!.speedBytesPerSec > 0) ||
+          _savedList.isNotEmpty,
+    _RouteFilter.fragment => widget.fragmentItems.isNotEmpty,
+    _RouteFilter.cdn => widget.cdnItems.isNotEmpty,
+    _RouteFilter.bridge => widget.chains.isNotEmpty,
+    _RouteFilter.warp => widget.warpTests.working.isNotEmpty,
+    _RouteFilter.psiphon => widget.psiphonTest.working != null,
+    _RouteFilter.vpnGate => widget.vpnGateTests.working.isNotEmpty,
+    _RouteFilter.tor =>
+      widget.torResult != null && widget.torResult!.speedBytesPerSec > 0,
+  };
+
+  bool _hasClearFor(_RouteFilter filter, Set<_RouteFilter> scanned) =>
+      switch (filter) {
+        _RouteFilter.all =>
+          scanned.isNotEmpty ||
+              _hasFoundFor(_RouteFilter.all) ||
+              widget.directSpeed.speedBytesPerSec > 0,
+        _RouteFilter.fragment =>
+          widget.fragmentItems.isNotEmpty || widget.fragmentScannedAt > 0,
+        _RouteFilter.cdn =>
+          widget.cdnItems.isNotEmpty || widget.cdnScannedAt > 0,
+        _RouteFilter.bridge =>
+          widget.chains.isNotEmpty || widget.bridgeScannedAt > 0,
+        _RouteFilter.warp =>
+          widget.warpTests.results.isNotEmpty ||
+              widget.warpTests.error.isNotEmpty ||
+              widget.warpTests.testedAt > 0,
+        _RouteFilter.psiphon =>
+          widget.psiphonTest.speedBytesPerSec > 0 ||
+              widget.psiphonTest.error.isNotEmpty ||
+              widget.psiphonTest.testedAt > 0,
+        _RouteFilter.vpnGate =>
+          widget.vpnGateTests.working.isNotEmpty ||
+              widget.vpnGateTests.failed.isNotEmpty ||
+              widget.vpnGateTests.error.isNotEmpty ||
+              widget.vpnGateTests.testedAt > 0,
+        _RouteFilter.tor =>
+          widget.torResult != null || widget.torError.isNotEmpty,
+      };
+
+  static void _noop() {}
 
   bool _matchesQuery(ProxyChainItem c, String q) {
     if (q.isEmpty) return true;
@@ -582,8 +679,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
         widget.onStopTor != null ||
         widget.onStopRouteTest != null;
 
-    final bool hasFound = found.values.any((l) => l.isNotEmpty);
-
     final bool showingAll = _filter == _RouteFilter.all;
     bool isSaved(ProxyChainItem c) =>
         _isSavedItem(c, _savedCdnIds, _savedFragIds, _savedBridgeIds);
@@ -617,12 +712,12 @@ class _ChainListPanelState extends State<ChainListPanel> {
         !managed[_activeFilter]!.any(_isActiveItem) &&
         _matchesQuery(inUse, q);
 
-    final List<Widget> entries = [];
+    final List<Widget> sectionEntries = [];
     void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
       if (items.isEmpty) return;
-      entries.add(label);
+      sectionEntries.add(label);
       for (final item in items) {
-        entries.add(_row(item, saved: isSaved(item)));
+        sectionEntries.add(_row(item, saved: isSaved(item)));
       }
     }
 
@@ -630,20 +725,16 @@ class _ChainListPanelState extends State<ChainListPanel> {
       if (inUseMissing) inUse,
     ]);
     addSection(const RouteSectionLabel('Saved'), saved);
-    addSection(
-      RouteSectionLabel(
-        byOrderFound ? 'In order found' : 'Fastest',
-        toggleKey: const ValueKey('route_sort_toggle'),
-        onTap: () => widget.onSortChanged(
-          byOrderFound ? ChainSortMode.fastest : ChainSortMode.orderFound,
-        ),
-        trailingListenable: _relativeTimeTick,
-        trailingBuilder: () => formatScannedRelativeLabel(_scannedAt(_filter)),
-      ),
-      routes,
-    );
+    if (routes.isNotEmpty) {
+      if (inUseMissing || saved.isNotEmpty) {
+        sectionEntries.add(const RouteSectionLabel('Scanned'));
+      }
+      for (final item in routes) {
+        sectionEntries.add(_row(item, saved: isSaved(item)));
+      }
+    }
     // An empty All page keeps its scan button instead of these rows alone.
-    final bool hasRoutes = entries.isNotEmpty;
+    final bool hasRoutes = sectionEntries.isNotEmpty;
     final idle = [
       for (final (item, failed) in _idleRoutes(managed, scanned))
         if (!_isActiveItem(item) &&
@@ -667,11 +758,39 @@ class _ChainListPanelState extends State<ChainListPanel> {
         if (!failed) item,
     ]);
     final String error = _scanError(_filter);
-    if (entries.isNotEmpty && error.isNotEmpty) {
-      entries.add(_ScanNote(error));
+    if (sectionEntries.isNotEmpty && error.isNotEmpty) {
+      sectionEntries.add(_ScanNote(error));
     }
 
-    final ButtonStyle buttonStyle = glassButtonStyle(context);
+    final _RouteFilter? scanOwner = _activeScanOwner;
+    final bool headerOwnsStop = scanOwner == _RouteFilter.all;
+    final bool methodOwnsStop = scanOwner != null && scanOwner == _filter;
+
+    final int currentScannedAt = _scannedAt(_filter);
+    final List<Widget> entries = [
+      if (sectionEntries.isNotEmpty && (!showingAll || currentScannedAt > 0))
+        _RoutesActionBar(
+          filter: _filter,
+          running: anyRunning,
+          isOwner: methodOwnsStop,
+          hasFound: _hasFoundFor(_filter),
+          hasClear: _hasClearFor(_filter, scanned),
+          scannedAtListenable: _relativeTimeTick,
+          scannedAtBuilder: () =>
+              formatScannedRelativeLabel(_scannedAt(_filter)),
+          onScan: _scanOf(_filter),
+          onStop: _stopOf(_filter),
+          onRetest: _retestOf(_filter),
+          onClear: _clearOf(_filter),
+        ),
+      ...sectionEntries,
+    ];
+
+    final double scanBtnHeight = Platform.isAndroid ? 40 : 32;
+    final double scanBtnArrow = Platform.isAndroid ? 34 : 28;
+    final EdgeInsets scanBtnPadding = EdgeInsets.symmetric(
+      horizontal: Platform.isAndroid ? 12 : 10,
+    );
     // Header floats as glass; the rows start below it and scroll under it.
     final double headerSpace = 8 + _headerHeight + 8;
 
@@ -686,7 +805,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
         return Stack(
           children: [
             Positioned.fill(
-              child: entries.isEmpty
+              child: sectionEntries.isEmpty
                   ? Padding(
                       padding: EdgeInsets.fromLTRB(
                         hPad,
@@ -697,9 +816,11 @@ class _ChainListPanelState extends State<ChainListPanel> {
                       child: _EmptyRoutes(
                         filter: _filter,
                         running: anyRunning,
+                        isOwner: scanOwner == _filter,
                         scanned: scanned.contains(_filter),
                         error: error,
                         onScan: _scanOf(_filter),
+                        onStop: _stopOf(_filter),
                       ),
                     )
                   : ListView.builder(
@@ -732,7 +853,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 14, 6, 10),
+                        padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
                         child: Row(
                           children: [
                             Expanded(
@@ -764,45 +885,75 @@ class _ChainListPanelState extends State<ChainListPanel> {
                                 ],
                               ),
                             ),
-                            if (anyRunning)
-                              OutlinedButton(
+                            if (headerOwnsStop)
+                              GlassButton(
                                 key: const ValueKey('full_scan_stop_button'),
-                                style: buttonStyle,
-                                onPressed:
-                                    widget.onStopTor ??
-                                    widget.onStopRouteTest ??
-                                    _stopAll,
-                                child: const Text('Stop'),
+                                label: 'Stop',
+                                minHeight: scanBtnHeight,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: Platform.isAndroid ? 16 : 14,
+                                ),
+                                onPressed: _stopOf(_RouteFilter.all),
                               )
                             else
-                              OutlinedButton.icon(
-                                key: const ValueKey('full_scan_button'),
-                                style: buttonStyle,
-                                onPressed:
-                                    widget.onStartFullScan ?? widget.onStartScan,
-                                icon: const Icon(
-                                  Icons.refresh_rounded,
-                                  size: 16,
-                                ),
-                                label: const Text('Scan all'),
+                              GlassSplitButton(
+                                buttonKey: const ValueKey('full_scan_button'),
+                                menuKey: const ValueKey('routes_more_menu'),
+                                icon: Icons.refresh_rounded,
+                                label: _RouteFilter.all.scanLabel,
+                                onPressed: anyRunning
+                                    ? null
+                                    : (widget.onStartFullScan ??
+                                          widget.onStartScan),
+                                menuEnabled: !anyRunning,
+                                minHeight: scanBtnHeight,
+                                arrowWidth: scanBtnArrow,
+                                padding: scanBtnPadding,
+                                menuTooltip: 'All route options',
+                                menuMinWidth: 220,
+                                alignMenuEnd: true,
+                                menuItems: [
+                                  GlassMenuOption<VoidCallback>(
+                                    value: widget.onRetestAll ?? _noop,
+                                    icon: Icons.refresh_rounded,
+                                    label: 'Re-test all',
+                                    enabled:
+                                        !anyRunning &&
+                                        _hasFoundFor(_RouteFilter.all) &&
+                                        widget.onRetestAll != null,
+                                  ),
+                                  if (_savedList.isNotEmpty &&
+                                      widget.onRetestSaved != null)
+                                    GlassMenuOption<VoidCallback>(
+                                      value: widget.onRetestSaved!,
+                                      icon: Icons.bookmark_border_rounded,
+                                      label: 'Re-test saved',
+                                      enabled: !anyRunning,
+                                    ),
+                                  GlassMenuOption<VoidCallback>(
+                                    value: widget.onTestDirectSpeed ?? _noop,
+                                    icon: Icons.speed_rounded,
+                                    label: 'Re-test internet speed',
+                                    enabled:
+                                        !anyRunning &&
+                                        widget.onTestDirectSpeed != null,
+                                  ),
+                                  const GlassMenuGap<VoidCallback>(),
+                                  GlassMenuOption<VoidCallback>(
+                                    value: widget.onClearAll ?? _noop,
+                                    icon: Icons.delete_outline_rounded,
+                                    label: 'Clear all',
+                                    enabled:
+                                        !anyRunning &&
+                                        _hasClearFor(
+                                          _RouteFilter.all,
+                                          scanned,
+                                        ) &&
+                                        widget.onClearAll != null,
+                                    danger: true,
+                                  ),
+                                ],
                               ),
-                            const SizedBox(width: 4),
-                            _MoreMenu(
-                              scanOf: _scanOf,
-                              running: anyRunning,
-                              hasItems: hasFound || _savedList.isNotEmpty,
-                              hasClearItems:
-                                  scanned.isNotEmpty ||
-                                  hasFound ||
-                                  workingCount > 0 ||
-                                  _savedList.isNotEmpty ||
-                                  widget.directSpeed.speedBytesPerSec > 0,
-                              hasSaved: _savedList.isNotEmpty,
-                              onRetest: widget.onRetestAll,
-                              onRetestSaved: widget.onRetestSaved,
-                              onTestDirectSpeed: widget.onTestDirectSpeed,
-                              onClear: widget.onClearAll,
-                            ),
                           ],
                         ),
                       ),
@@ -904,7 +1055,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
         (_RouteFilter.tor, ProxyChainItem.tor),
       ])
         if (managed[filter]!.isEmpty &&
-            (filter != _RouteFilter.tor || Platform.isWindows) &&
+            (filter != _RouteFilter.tor || kTorSupported) &&
             (_filter == _RouteFilter.all ||
                 _filter == filter && filter == _RouteFilter.psiphon))
           (item, scanned.contains(filter)),
@@ -1019,6 +1170,45 @@ class _ChainListPanelState extends State<ChainListPanel> {
     );
   }
 
+  _RouteFilter? get _activeScanOwner {
+    if (widget.isFullScanning ||
+        widget.isRetestingAll ||
+        widget.directSpeed.running ||
+        (widget.savedProgress.running && widget.retestingItem == null)) {
+      return _RouteFilter.all;
+    }
+    if (widget.retestingItem case final item?) {
+      if (item.isWarp) return _RouteFilter.warp;
+      if (item.isVpnGate) return _RouteFilter.vpnGate;
+      if (item.isPsiphon) return _RouteFilter.psiphon;
+      if (item.isTor) return _RouteFilter.tor;
+      return _RouteFilter.all;
+    }
+    final running = [
+      if (widget.onStopTor != null) _RouteFilter.tor,
+      if (widget.warpTests.running) _RouteFilter.warp,
+      if (widget.psiphonTest.running) _RouteFilter.psiphon,
+      if (widget.vpnGateTests.running) _RouteFilter.vpnGate,
+      if (widget.fragmentProgress.running) _RouteFilter.fragment,
+      if (widget.cdnProgress.running) _RouteFilter.cdn,
+      if (widget.progress.running) _RouteFilter.bridge,
+    ];
+    if (running.isEmpty) return null;
+    if (running.length > 1) return _RouteFilter.all;
+    return running.first;
+  }
+
+  VoidCallback? _stopOf(_RouteFilter filter) => switch (filter) {
+    _RouteFilter.all => widget.onStopTor ?? widget.onStopRouteTest ?? _stopAll,
+    _RouteFilter.fragment => widget.onStopFragmentScan ?? _stopAll,
+    _RouteFilter.cdn => widget.onStopCdnScan ?? _stopAll,
+    _RouteFilter.bridge => widget.onStopScan ?? _stopAll,
+    _RouteFilter.warp ||
+    _RouteFilter.psiphon ||
+    _RouteFilter.vpnGate => widget.onStopRouteTest ?? _stopAll,
+    _RouteFilter.tor => widget.onStopTor ?? _stopAll,
+  };
+
   bool get _anyRunning =>
       widget.progress.running ||
       widget.cdnProgress.running ||
@@ -1105,7 +1295,7 @@ class _MethodGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final values = [
       for (final f in _RouteFilter.values)
-        if (f != _RouteFilter.tor || Platform.isWindows) f,
+        if (f != _RouteFilter.tor || kTorSupported) f,
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1527,16 +1717,20 @@ class _EmptyRoutes extends StatelessWidget {
   const _EmptyRoutes({
     required this.filter,
     required this.running,
+    required this.isOwner,
     required this.scanned,
     required this.error,
     required this.onScan,
+    required this.onStop,
   });
 
   final _RouteFilter filter;
   final bool running;
+  final bool isOwner;
   final bool scanned;
   final String error;
   final VoidCallback? onScan;
+  final VoidCallback? onStop;
 
   @override
   Widget build(BuildContext context) {
@@ -1561,12 +1755,25 @@ class _EmptyRoutes extends StatelessWidget {
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(color: p.ink),
             ),
-            if (!running && onScan != null) ...[
+            if (isOwner && filter != _RouteFilter.all) ...[
               const SizedBox(height: 16),
-              OutlinedButton(
+              GlassButton(
+                key: ValueKey('empty_stop_${filter.name}'),
+                label: 'Stop',
+                minHeight: Platform.isAndroid ? 40 : 32,
+                padding: EdgeInsets.symmetric(
+                  horizontal: Platform.isAndroid ? 16 : 14,
+                ),
+                onPressed: onStop,
+              ),
+            ] else if (!running && onScan != null) ...[
+              const SizedBox(height: 16),
+              GlassButton(
                 key: ValueKey('empty_scan_${filter.name}'),
+                icon: Icons.refresh_rounded,
+                label: filter.scanLabel,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
                 onPressed: onScan,
-                child: Text(filter.scanLabel),
               ),
             ],
           ],
@@ -1576,87 +1783,120 @@ class _EmptyRoutes extends StatelessWidget {
   }
 }
 
-/// The same actions on every page.
-class _MoreMenu extends StatelessWidget {
-  const _MoreMenu({
-    required this.scanOf,
+/// Row under the Routes header: shows the selected method's split scan button
+/// on the left (omitted on All, which already has Scan all in the header) and
+/// the relative scanned timestamp on the right.
+class _RoutesActionBar extends StatelessWidget {
+  const _RoutesActionBar({
+    required this.filter,
     required this.running,
-    required this.hasItems,
-    required this.hasClearItems,
-    required this.hasSaved,
+    required this.isOwner,
+    required this.hasFound,
+    required this.hasClear,
+    required this.scannedAtListenable,
+    required this.scannedAtBuilder,
+    this.onScan,
+    this.onStop,
     this.onRetest,
-    this.onRetestSaved,
-    this.onTestDirectSpeed,
     this.onClear,
   });
 
-  final VoidCallback? Function(_RouteFilter) scanOf;
+  final _RouteFilter filter;
   final bool running;
-  final bool hasItems;
-  final bool hasClearItems;
-  final bool hasSaved;
+  final bool isOwner;
+  final bool hasFound;
+  final bool hasClear;
+  final ValueListenable<int> scannedAtListenable;
+  final String? Function() scannedAtBuilder;
+  final VoidCallback? onScan;
+  final VoidCallback? onStop;
   final VoidCallback? onRetest;
-  final VoidCallback? onRetestSaved;
-  final VoidCallback? onTestDirectSpeed;
   final VoidCallback? onClear;
+
+  static void _noop() {}
 
   @override
   Widget build(BuildContext context) {
-    GlassMenuOption<VoidCallback> item(
-      IconData icon,
-      String label,
-      VoidCallback? cb, {
-      bool enabled = true,
-    }) {
-      return GlassMenuOption<VoidCallback>(
-        value: cb ?? _noop,
-        icon: icon,
-        label: label,
-        enabled: !running && enabled && cb != null,
+    final p = ChoriTheme.paletteOf(context);
+    final style = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(fontSize: 13, color: p.subtleInk);
+
+    final trailing = ValueListenableBuilder<int>(
+      valueListenable: scannedAtListenable,
+      builder: (context, _, _) {
+        final text = scannedAtBuilder();
+        if (text == null || text.isEmpty) return const SizedBox.shrink();
+        return Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        );
+      },
+    );
+
+    if (filter == _RouteFilter.all) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
+        child: Align(alignment: Alignment.centerRight, child: trailing),
       );
     }
 
-    return _DotsMenu(
-      key: const ValueKey('routes_more_menu'),
-      tooltip: 'More',
-      color: glassSecondaryInk(context),
-      minWidth: 220,
-      items: [
-        for (final f in _RouteFilter.values)
-          if (f != _RouteFilter.all &&
-              (f != _RouteFilter.tor || Platform.isWindows))
-            item(f.mode.icon, f.scanLabel, scanOf(f)),
-        const GlassMenuGap<VoidCallback>(),
-        if (onRetest != null)
-          item(
-            Icons.refresh_rounded,
-            'Re-test all',
-            onRetest,
-            enabled: hasItems,
+    final double btnHeight = Platform.isAndroid ? 40 : 32;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 10, 8, 6),
+      child: Row(
+        children: [
+          if (isOwner)
+            GlassButton(
+              key: ValueKey('method_scan_stop_${filter.name}'),
+              label: 'Stop',
+              minHeight: btnHeight,
+              padding: EdgeInsets.symmetric(
+                horizontal: Platform.isAndroid ? 16 : 14,
+              ),
+              onPressed: onStop,
+            )
+          else
+            GlassSplitButton(
+              buttonKey: ValueKey('method_scan_button_${filter.name}'),
+              menuKey: ValueKey('method_scan_menu_${filter.name}'),
+              icon: Icons.refresh_rounded,
+              label: filter.scanLabel,
+              minHeight: btnHeight,
+              arrowWidth: Platform.isAndroid ? 34 : 28,
+              padding: EdgeInsets.symmetric(
+                horizontal: Platform.isAndroid ? 12 : 10,
+              ),
+              menuTooltip: 'Options for ${filter.label}',
+              menuMinWidth: 160,
+              onPressed: running ? null : onScan,
+              menuEnabled: !running,
+              menuItems: [
+                GlassMenuOption<VoidCallback>(
+                  value: onRetest ?? _noop,
+                  icon: Icons.refresh_rounded,
+                  label: 'Re-test',
+                  enabled: !running && hasFound && onRetest != null,
+                ),
+                const GlassMenuGap<VoidCallback>(),
+                GlassMenuOption<VoidCallback>(
+                  value: onClear ?? _noop,
+                  icon: Icons.delete_outline_rounded,
+                  label: 'Clear',
+                  enabled: !running && hasClear && onClear != null,
+                  danger: true,
+                ),
+              ],
+            ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Align(alignment: Alignment.centerRight, child: trailing),
           ),
-        if (hasSaved && onRetestSaved != null)
-          item(
-            Icons.bookmark_border_rounded,
-            'Re-test saved',
-            onRetestSaved,
-          ),
-        item(
-          Icons.speed_rounded,
-          'Test internet speed',
-          onTestDirectSpeed,
-        ),
-        const GlassMenuGap<VoidCallback>(),
-        item(
-          Icons.delete_outline_rounded,
-          'Clear all',
-          onClear,
-          enabled: hasClearItems,
-        ),
-      ],
+        ],
+      ),
     );
   }
-
-  static void _noop() {}
 }
 
 /// A button with three dots that opens a menu of actions.

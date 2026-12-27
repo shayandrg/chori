@@ -374,6 +374,7 @@ class CoreClient {
   Future<VpnGateTests> testVpnGate({
     required String mainConfigUri,
     int speedTimeoutMs = 10000,
+    int maxResults = 0,
     VpnGateRelay? only,
   }) async => VpnGateTests.parse(
     await _request(
@@ -384,9 +385,11 @@ class CoreClient {
       body: {
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'speedTimeoutMs': speedTimeoutMs,
+        if (maxResults > 0) 'maxResults': maxResults,
         if (only != null) 'relay': only.toJson(),
       },
     ),
+    maxResults: maxResults > 0 ? maxResults : null,
   );
 
   /// Ends the start or test of a route with its own tunnel. A connected route

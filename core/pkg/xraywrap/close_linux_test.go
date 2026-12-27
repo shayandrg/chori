@@ -5,6 +5,7 @@ package xraywrap
 import (
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,19 +25,32 @@ func TestTunnelCanBeReopened(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inst, err := core.New(cfg)
+		inst, err := NewCoreWithSharedDialer(cfg)
 		if err != nil {
 			t.Fatalf("session %d: %v", try+1, err)
 		}
 		if err := inst.Start(); err != nil {
 			t.Fatalf("session %d: %v", try+1, err)
 		}
+		// A helper started during a session must not keep the device.
+		helper := exec.Command("sleep", "30")
+		if err := helper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = helper.Process.Kill(); _ = helper.Wait() }()
 		if err := CloseInstance(inst); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := net.InterfaceByName("chori0"); err == nil {
 			t.Errorf("session %d left its interface behind", try+1)
 		}
+	}
+	cfg, err := core.LoadConfig("json", strings.NewReader(`{"inbounds":[{"protocol":"tun","settings":{"name":"chori0","MTU":1500}}],"outbounds":[{"tag":"a","protocol":"blackhole"},{"tag":"a","protocol":"blackhole"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewCoreWithSharedDialer(cfg); err == nil {
+		t.Error("two outbounds with one tag were accepted")
 	}
 	fds, _ := filepath.Glob("/proc/self/fd/*")
 	for _, fd := range fds {
