@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -18,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/realcard"
+	"github.com/choriconnect/chori-core/pkg/xraywrap"
 	"github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	"golang.org/x/sys/windows"
@@ -39,11 +42,18 @@ func loadWintun() error {
 }
 
 // liveCore answers for the "proxy" outbound with a local server, so a program
-// can tell which way its connection went.
-func liveCore(proxy, tunneled, names string) (*core.Instance, error) {
+// can tell which way its connection went. With DNS settings of its own, its exit
+// carries no UDP.
+func liveCore(proxy, tunneled, names, dns string) (*core.Instance, error) {
+	udpNames := names
+	if dns == "" {
+		dns = `{"tag": "dns-module", "servers": ["8.8.8.8", "1.1.1.1"], "queryStrategy": "UseIPv4"}`
+	} else {
+		udpNames = "nowhere"
+	}
 	cfg, err := core.LoadConfig("json", strings.NewReader(fmt.Sprintf(`{
 		"log": {"loglevel": "none"},
-		"dns": {"tag": "dns-module", "servers": ["8.8.8.8", "1.1.1.1"], "queryStrategy": "UseIPv4"},
+		"dns": %s,
 		"outbounds": [
 			{"tag": "direct", "protocol": "freedom"},
 			{"tag": "proxy", "protocol": "freedom", "settings": {"redirect": %q}},
@@ -52,10 +62,11 @@ func liveCore(proxy, tunneled, names string) (*core.Instance, error) {
 		],
 		"routing": {"rules": [
 			{"type": "field", "inboundTag": ["tun-in", "tun-selected"], "port": "53", "outboundTag": "dns-out"},
+			{"type": "field", "inboundTag": ["dns-module"], "network": "udp", "outboundTag": %q},
 			{"type": "field", "inboundTag": ["dns-module"], "outboundTag": %q},
 			{"type": "field", "inboundTag": [%q], "outboundTag": "proxy"}
 		]}
-	}`, proxy, names, tunneled)))
+	}`, dns, proxy, udpNames, names, tunneled)))
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +75,22 @@ func liveCore(proxy, tunneled, names string) (*core.Instance, error) {
 		return nil, err
 	}
 	return inst, inst.Start()
+}
+
+// shippedDNS is how chori looks names up with its default settings.
+func shippedDNS() (string, error) {
+	raw, err := xraywrap.BuildRuntimeConfigJSON(model.ConnectRequest{
+		Direct: true, Mode: model.ModeTun, Routing: &model.RoutingConfig{FinalAction: model.RouteProxy},
+		Hop: model.ConfigNode{Protocol: "vless", Address: "127.0.0.1", Port: 1, UUID: "b831381d-6324-4d53-ad4f-8cda48b30811", Encryption: "none", Network: "tcp"},
+	}, model.ConfigNode{}, "", 0, "")
+	if err != nil {
+		return "", err
+	}
+	var cfg struct {
+		DNS json.RawMessage `json:"dns"`
+	}
+	err = json.Unmarshal(raw, &cfg)
+	return string(cfg.DNS), err
 }
 
 // way tells how a program reaches the internet: "proxy", "direct" or "none".
@@ -119,17 +146,23 @@ func TestLiveHelper(t *testing.T) {
 		for in.Scan() {
 			var err error
 			switch in.Text() {
-			case "up", "up for all", "up without names":
+			case "up", "up for all", "up without names", "up for all without UDP":
 				apps, tag, names := &[]string{"picked.exe"}, "tun-selected", "direct"
 				if in.Text() == "up without names" {
 					names = "nowhere"
 				}
-				if in.Text() == "up for all" {
+				if strings.HasPrefix(in.Text(), "up for all") {
 					apps, tag = nil, "tun-in"
+				}
+				dns := ""
+				if in.Text() == "up for all without UDP" {
+					if dns, err = shippedDNS(); err != nil {
+						t.Fatal(err)
+					}
 				}
 				m.SelectApps(apps)
 				var inst *core.Instance
-				if inst, err = liveCore(os.Getenv("CHORI_LIVE_PROXY"), tag, names); err == nil {
+				if inst, err = liveCore(os.Getenv("CHORI_LIVE_PROXY"), tag, names, dns); err == nil {
 					if _, _, err = m.PrepareBeforeStart("", 0); err == nil {
 						err = m.AttachCore(inst)
 					}
@@ -493,7 +526,9 @@ func TestWholePCLive(t *testing.T) {
 	r.tell("block")
 	r.check("VPN dropped", map[string]string{app: lost})
 	r.tell("up for all")
-	r.check("VPN back", map[string]string{app: liveTunneled})
+	r.checkSoon("VPN back", 20*time.Second, map[string]string{app: liveTunneled})
+	r.tell("up for all without UDP")
+	r.check("exit without UDP", map[string]string{app: liveTunneled})
 	r.tell("up")
 	r.check("only selected apps", map[string]string{app: liveFree})
 	r.tell("up for all")

@@ -169,8 +169,8 @@ func TestDirectRuleDomainsResolveThroughDirectDNS(t *testing.T) {
 
 	parsed := build(DefaultIranDirectRoutingConfig())
 	servers := parsed["dns"].(map[string]interface{})["servers"].([]interface{})
-	if len(servers) != 3 {
-		t.Fatalf("expected direct server plus two tunnel servers, got %v", servers)
+	if len(servers) != 4 {
+		t.Fatalf("expected direct server plus three tunnel servers, got %v", servers)
 	}
 	direct, ok := servers[0].(map[string]interface{})
 	if !ok || direct["address"] != "localhost" || direct["tag"] != directDNSTag || direct["skipFallback"] != true {
@@ -179,7 +179,7 @@ func TestDirectRuleDomainsResolveThroughDirectDNS(t *testing.T) {
 	if doms := direct["domains"].([]interface{}); len(doms) != 1 || doms[0] != "geosite:ir" {
 		t.Fatalf("expected only geosite:ir on the direct DNS server, got %v", doms)
 	}
-	if servers[1] != "1.1.1.1" || servers[2] != "8.8.8.8" {
+	if servers[1] != "1.1.1.1" || servers[2] != "8.8.8.8" || servers[3] != "tcp://8.8.8.8" {
 		t.Fatalf("tunnel DNS servers changed: %v", servers[1:])
 	}
 	rules := parsed["routing"].(map[string]interface{})["rules"].([]interface{})
@@ -201,7 +201,7 @@ func TestDirectRuleDomainsResolveThroughDirectDNS(t *testing.T) {
 	off := DefaultIranDirectRoutingConfig()
 	off.DirectDNS = "off"
 	servers = build(off)["dns"].(map[string]interface{})["servers"].([]interface{})
-	if len(servers) != 2 {
+	if len(servers) != 3 {
 		t.Fatalf("expected tunnel servers only when direct DNS is off, got %v", servers)
 	}
 
@@ -221,12 +221,12 @@ func TestDirectDNSInVPNModeUsesPhysicalNetworkServers(t *testing.T) {
 	directSystemDNS = func(model.TunnelMode) []string { return []string{"192.168.1.1", "10.0.0.1"} }
 	servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil)
 	if runtime.GOOS == "linux" {
-		if len(servers) != 2 || servers[0] != "1.1.1.1" || servers[1] != "8.8.8.8" {
+		if len(servers) != 3 || servers[0] != "1.1.1.1" || servers[1] != "8.8.8.8" {
 			t.Fatalf("Linux VPN must only use tunnel DNS, got %v", servers)
 		}
 		return
 	}
-	if len(servers) != 4 {
+	if len(servers) != 5 {
 		t.Fatalf("expected one direct entry per system server plus tunnel servers, got %v", servers)
 	}
 	for i, want := range []string{"192.168.1.1", "10.0.0.1"} {
@@ -237,7 +237,7 @@ func TestDirectDNSInVPNModeUsesPhysicalNetworkServers(t *testing.T) {
 	}
 
 	directSystemDNS = func(model.TunnelMode) []string { return nil }
-	if servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil); len(servers) != 2 {
+	if servers := buildDNSServers("1.1.1.1", &routing, model.ModeTun, nil); len(servers) != 3 {
 		t.Fatalf("expected tunnel servers only when no system DNS is known, got %v", servers)
 	}
 }

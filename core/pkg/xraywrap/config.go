@@ -344,11 +344,11 @@ func ResolveAllowLan(req model.ConnectRequest) bool {
 func SanitizeTunnelDNSServer(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.EqualFold(s, "localhost") || strings.EqualFold(s, "local") {
-		return "1.1.1.1"
+		return defaultTunnelDNS
 	}
 	if ip := net.ParseIP(s); ip != nil {
 		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsPrivate() {
-			return "1.1.1.1"
+			return defaultTunnelDNS
 		}
 	}
 	return s
@@ -491,6 +491,8 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 			"hosts":         hosts,
 			"queryStrategy": "UseIPv4",
 			"servers":       buildDNSServers(dnsServer, req.Routing, req.Mode, geoChecker),
+			// Servers with the same settings race, the others wait for them to fail.
+			"enableParallelQuery": true,
 		},
 		"inbounds": inbounds,
 		"outbounds": []interface{}{
@@ -518,10 +520,42 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 	return json.Marshal(cfg)
 }
 
+const (
+	defaultTunnelDNS  = "1.1.1.1"
+	fallbackTunnelDNS = "8.8.8.8"
+)
+
+// buildTunnelDNSServers asks over UDP and TCP. Many exits carry no UDP, and
+// then no name would resolve and the VPN would load nothing.
+func buildTunnelDNSServers(chosen string) []interface{} {
+	// Exits on Cloudflare cannot open a TCP connection to 1.1.1.1.
+	fallback := []interface{}{fallbackTunnelDNS, "tcp://" + fallbackTunnelDNS}
+	switch chosen {
+	case defaultTunnelDNS:
+		return append([]interface{}{chosen}, fallback...)
+	case fallbackTunnelDNS:
+		return append(fallback, defaultTunnelDNS)
+	}
+	// A server the user chose may filter names, so the others only step in when
+	// it fails. Naming the query strategy keeps it out of their race.
+	own := func(address string) interface{} {
+		return map[string]interface{}{"address": address, "queryStrategy": "UseIPv4", "timeoutMs": 2000}
+	}
+	servers := []interface{}{own(chosen)}
+	if ip := net.ParseIP(chosen); ip != nil {
+		host := ip.String()
+		if ip.To4() == nil {
+			host = "[" + host + "]"
+		}
+		servers = append(servers, own("tcp://"+host))
+	}
+	return append(servers, fallback...)
+}
+
 // buildDNSServers puts direct resolvers first for direct-rule domains. If they
 // fail, Xray falls back to the tunnel servers; other domains never use them.
 func buildDNSServers(tunnelDNS string, routing *model.RoutingConfig, mode model.TunnelMode, geoChecker GeoCodeChecker) []interface{} {
-	servers := []interface{}{tunnelDNS, "8.8.8.8"}
+	servers := buildTunnelDNSServers(tunnelDNS)
 	// Direct routing must not send Linux VPN lookups back to the LAN resolver.
 	if runtime.GOOS == "linux" && mode == model.ModeTun {
 		return servers
