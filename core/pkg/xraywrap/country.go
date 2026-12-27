@@ -37,11 +37,15 @@ var (
 	datacenters   = map[netip.Prefix]datacenter{}
 )
 
-// blockOf returns the /24 of ip. The internet has no routes for less, so all of
-// a block leads to one datacenter.
+// blockOf returns the /24 of ip, or the /48 for IPv6. The internet has no routes
+// for less, so all of a block leads to one datacenter.
 func blockOf(ip string) netip.Prefix {
 	addr, _ := netip.ParseAddr(ip)
-	block, _ := addr.Unmap().Prefix(24)
+	addr, bits := addr.Unmap(), 24
+	if addr.Is6() {
+		bits = 48
+	}
+	block, _ := addr.Prefix(bits)
 	return block
 }
 

@@ -26,6 +26,8 @@ const (
 	// WireGuard needs a second WARP device, so it only joins when HTTP/3 and
 	// HTTP/2 have not connected by then.
 	wireguardDelay = 15 * time.Second
+	// Most networks have no IPv6 or work without it, so it joins a little later.
+	ipv6Delay = 8 * time.Second
 	// How long the transport that worked last time runs before the others join.
 	headStart = 10 * time.Second
 
@@ -34,13 +36,18 @@ const (
 
 // Ways to run WARP.
 const (
-	HTTP3     = "h3"
-	HTTP2     = "h2"
-	WireGuard = "wg"
+	HTTP3         = "h3"
+	HTTP2         = "h2"
+	WireGuard     = "wg"
+	HTTP3IPv6     = "h3-6"
+	HTTP2IPv6     = "h2-6"
+	WireGuardIPv6 = "wg-6"
 )
 
 type transport struct {
 	id       string
+	carrier  string // HTTP3, HTTP2 or WireGuard
+	ipv6     bool
 	label    string
 	args     []string
 	identity string // what --register calls it
@@ -50,9 +57,13 @@ type transport struct {
 const masqueFile = "aether-masque.toml"
 
 var transports = []transport{
-	{HTTP3, "HTTP/3", []string{"--masque", "--h3"}, "masque", masqueFile},
-	{HTTP2, "HTTP/2", []string{"--masque", "--h2"}, "masque", masqueFile},
-	{WireGuard, "WireGuard", []string{"--wg"}, "wg", "aether.toml"},
+	{HTTP3, HTTP3, false, "HTTP/3", []string{"--masque", "--h3", "-4"}, "masque", masqueFile},
+	{HTTP2, HTTP2, false, "HTTP/2", []string{"--masque", "--h2", "-4"}, "masque", masqueFile},
+	{WireGuard, WireGuard, false, "WireGuard", []string{"--wg", "-4"}, "wg", "aether.toml"},
+	{HTTP3IPv6, HTTP3, true, "HTTP/3 IPv6", []string{"--masque", "--h3", "-6"}, "masque", masqueFile},
+	{HTTP2IPv6, HTTP2, true, "HTTP/2 IPv6", []string{"--masque", "--h2", "-6"}, "masque", masqueFile},
+	// Aether itself only talks to the relay, which is on IPv4.
+	{WireGuardIPv6, WireGuard, true, "WireGuard IPv6", []string{"--wg", "-4"}, "wg", "aether.toml"},
 }
 
 type Options struct {
@@ -70,12 +81,16 @@ type Options struct {
 	Timeout time.Duration
 	// Gateway is the only address to connect to, as ip:port. It needs Variant.
 	Gateway string
-	// FindGateways returns HTTP/2 gateways that answer now, best first.
-	FindGateways func(ctx context.Context) []string
+	// FindGateways returns gateways for variant that answer now, best first.
+	// serverName is the name to ask them for.
+	FindGateways func(ctx context.Context, variant, serverName string) []string
 	// WireGuardGateway returns an address to try for WireGuard.
-	WireGuardGateway func() string
+	WireGuardGateway func(ipv6 bool) string
+	// HasIPv6 says whether this device can reach IPv6 addresses.
+	HasIPv6 func() bool
 
 	wireguardDelay time.Duration
+	ipv6Delay      time.Duration
 	headStart      time.Duration
 	raceTimeout    time.Duration
 }
@@ -131,13 +146,18 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 		opts.OnLog = func(string) {}
 	}
 	if opts.FindGateways == nil {
-		opts.FindGateways = func(ctx context.Context) []string { return findGateways(ctx, opts.Mark) }
+		opts.FindGateways = func(ctx context.Context, variant, serverName string) []string {
+			return findGateways(ctx, variant, serverName, opts.Mark)
+		}
+	}
+	if opts.HasIPv6 == nil {
+		opts.HasIPv6 = func() bool { return hasIPv6(opts.Mark) }
 	}
 	if opts.Gateway != "" {
 		if _, err := netip.ParseAddrPort(opts.Gateway); err != nil || opts.Variant == "" {
 			return nil, fmt.Errorf("cannot use WARP gateway %q", opts.Gateway)
 		}
-		opts.WireGuardGateway = func() string { return opts.Gateway }
+		opts.WireGuardGateway = func(bool) string { return opts.Gateway }
 	}
 	if opts.WireGuardGateway == nil {
 		opts.WireGuardGateway = randomWireGuardGateway
@@ -147,6 +167,9 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	}
 	if opts.wireguardDelay == 0 {
 		opts.wireguardDelay = wireguardDelay
+	}
+	if opts.ipv6Delay == 0 {
+		opts.ipv6Delay = ipv6Delay
 	}
 	if opts.headStart == 0 {
 		opts.headStart = headStart
@@ -226,7 +249,16 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 }
 
 func startDelays(last string, opts Options) map[string]time.Duration {
-	delays := map[string]time.Duration{"h3": 0, "h2": 0, "wg": opts.wireguardDelay}
+	delays := map[string]time.Duration{}
+	for _, t := range transports {
+		delays[t.id] = 0
+		if t.carrier == WireGuard {
+			delays[t.id] += opts.wireguardDelay
+		}
+		if t.ipv6 {
+			delays[t.id] += opts.ipv6Delay
+		}
+	}
 	if _, known := delays[last]; known {
 		for id := range delays {
 			delays[id] = max(delays[id], opts.headStart)
@@ -243,7 +275,11 @@ func lastTransport(dir string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-var errRegister = errors.New("Could not register with WARP")
+var (
+	errRegister  = errors.New("Could not register with WARP")
+	errNoGateway = errors.New("No WARP gateway answered")
+	errNoIPv6    = errors.New("This network has no IPv6")
+)
 
 type registration struct {
 	ready chan struct{}
@@ -263,6 +299,9 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 		return nil, ctx.Err()
 	case <-time.After(delay):
 	}
+	if t.ipv6 && !r.opts.HasIPv6() {
+		return nil, errNoIPv6
+	}
 	if err := r.register(ctx, t); err != nil {
 		return nil, err
 	}
@@ -272,23 +311,76 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 		ctx, cancel = context.WithTimeout(ctx, r.opts.Timeout)
 		defer cancel()
 	}
-	if t.id != HTTP2 {
-		return connect(ctx, t, r.opts)
+	if t.carrier == WireGuard {
+		return connect(ctx, t, r.opts, disguise{}, r.opts.Gateway)
+	}
+	looks := disguisesFor(r.opts.Dir, t)
+	if t.ipv6 && r.opts.Gateway == "" {
+		return r.attemptIPv6(ctx, t, looks)
 	}
 	// Gateways come and go within seconds on a filtered network, so look for
 	// new ones instead of waiting on these.
-	limit := http2Attempt
+	limit := http3Attempt
 	if r.opts.Gateway != "" {
-		limit = http2AttemptOne
+		limit = gatewayAttempt
+	} else if t.carrier == HTTP2 {
+		limit = http2Attempt
 	}
-	for {
+	for try := 0; ; try++ {
+		look := looks[try%len(looks)]
+		if r.opts.Gateway == "" {
+			prepareGateways(ctx, t, r.opts, look)
+		}
 		attempt, cancel := context.WithTimeout(ctx, limit)
-		client, err := connect(attempt, t, r.opts)
+		client, err := connect(attempt, t, r.opts, look, r.opts.Gateway)
 		cancel()
-		if err == nil || ctx.Err() != nil || attempt.Err() == nil {
-			return client, err
+		if err == nil {
+			rememberDisguise(r.opts.Dir, t, look)
+			if r.opts.Gateway == "" {
+				rememberGateway(r.opts.Dir, t)
+			}
+			return client, nil
+		}
+		if ctx.Err() != nil || attempt.Err() == nil {
+			return nil, err
 		}
 	}
+}
+
+// attemptIPv6 goes through the gateways one by one. Aether's own scan mostly
+// tries addresses at random there, and only on port 443.
+func (r *registrar) attemptIPv6(ctx context.Context, t transport, looks []disguise) (*Client, error) {
+	last := errNoGateway
+	for try := 0; ctx.Err() == nil; try++ {
+		look := looks[try%len(looks)]
+		gateways := withRemembered(r.opts.FindGateways(ctx, t.id, look.serverName), r.opts.Dir, t)
+		for _, gateway := range gateways[:min(len(gateways), 2)] {
+			attempt, cancel := context.WithTimeout(ctx, gatewayAttempt)
+			client, err := connect(attempt, t, r.opts, look, gateway)
+			cancel()
+			if err == nil {
+				rememberDisguise(r.opts.Dir, t, look)
+				_ = os.WriteFile(rememberedFile(r.opts.Dir, t), fmt.Appendf(nil, "peer = %q\n", gateway), 0o600)
+				return client, nil
+			}
+			if ctx.Err() == nil && attempt.Err() == nil {
+				return nil, err
+			}
+			if !errors.Is(err, context.Canceled) {
+				last = err
+			}
+		}
+		if len(gateways) == 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, ctx.Err()
+	}
+	return nil, last
 }
 
 func (r *registrar) register(ctx context.Context, t transport) error {
@@ -352,17 +444,23 @@ func (r *registrar) runRegister(ctx context.Context, t transport, extra []string
 
 func configPath(dir string) string { return filepath.Join(dir, "aether.toml") }
 
-func connect(ctx context.Context, t transport, opts Options) (client *Client, err error) {
+// connect runs Aether over t, over gateway alone if there is one.
+func connect(ctx context.Context, t transport, opts Options, look disguise, gateway string) (client *Client, err error) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, errNoGateway
+	} else if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	port, err := freePort()
 	if err != nil {
 		return nil, err
 	}
 	var way *relay
-	args := append(slices.Clone(t.args), "-4",
+	args := append(slices.Clone(t.args),
 		"--bind", fmt.Sprintf("127.0.0.1:%d", port), "--config", configPath(opts.Dir))
 	switch {
-	case t.id == WireGuard:
-		if way, err = newRelay(opts); err != nil {
+	case t.carrier == WireGuard:
+		if way, err = newRelay(opts.Mark, func() string { return opts.WireGuardGateway(t.ipv6) }); err != nil {
 			return nil, err
 		}
 		defer func() {
@@ -372,16 +470,13 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 		}()
 		// The relay hides the handshake, so Aether has nothing to add.
 		args = append(args, "--wg-peer", way.addr(), "--noize", "off", "--no-profile-retry")
-	case opts.Gateway != "":
+	case gateway != "":
 		// Aether scans other gateways as well with --h2-peer.
-		args = append(args, "--peer", opts.Gateway, "--turbo", "--no-quick-reconnect")
+		args = append(args, "--peer", gateway, "--turbo", "--no-quick-reconnect")
 	default:
-		prepareGateways(ctx, t, opts)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		args = append(args, "--turbo", "--quick-reconnect")
 	}
+	args = append(args, look.args(t)...)
 	defer keepReadable(opts.Dir)
 	if opts.Mark != 0 {
 		args = append(args, "--mark", fmt.Sprint(opts.Mark))
@@ -405,9 +500,6 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 	for {
 		if c.Check(ctx, 5*time.Second) == nil {
 			opts.OnLog("WARP connected over " + t.label)
-			if opts.Gateway == "" {
-				rememberGateway(opts.Dir, t)
-			}
 			go c.supervise(p)
 			return c, nil
 		}
@@ -420,7 +512,7 @@ func connect(ctx context.Context, t transport, opts Options) (client *Client, er
 			if edge := c.Endpoint(); edge != "" {
 				return nil, fmt.Errorf("Found %s, but no data came through", edge)
 			}
-			return nil, errors.New("No WARP gateway answered")
+			return nil, errNoGateway
 		case <-p.exited:
 			return nil, fmt.Errorf("WARP over %s stopped: %s", t.label, p.lastLine())
 		case <-time.After(300 * time.Millisecond):

@@ -30,8 +30,9 @@ func fakeWarp(t *testing.T, eng *Engine, mode, probe string) *int {
 		starts++
 		mu.Unlock()
 		opts.Exe, opts.Dir, opts.ProbeURL = exe, dir, probe
-		opts.FindGateways = func(context.Context) []string { return []string{warptest.Gateway} }
-		opts.WireGuardGateway = func() string { return wireGuard }
+		opts.FindGateways = func(context.Context, string, string) []string { return []string{warptest.Gateway} }
+		opts.WireGuardGateway = func(bool) string { return wireGuard }
+		opts.HasIPv6 = func() bool { return false }
 		if opts.Timeout > 0 {
 			opts.Timeout = 3 * time.Second
 		}
@@ -197,7 +198,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 				t.Errorf("result %+v", r)
 			}
 		}
-		if len(list) != 3 || len(byVariant) != 3 {
+		if len(list) != 6 || len(byVariant) != 6 {
 			t.Fatalf("want each variant once: %+v", list)
 		}
 		return byVariant
@@ -207,7 +208,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	defer eng.Close()
 	starts := fakeWarp(t, eng, "register,h3,wg", web.URL)
 	got := run(eng)
-	for variant, works := range map[string]bool{"h3": true, "wg": true, "h2": false} {
+	for variant, works := range map[string]bool{"h3": true, "wg": true, "h2": false, "h2-6": false, "h3-6": false, "wg-6": false} {
 		if (got[variant].Speed > 0) != works {
 			t.Errorf("%s: %+v", variant, got[variant])
 		}
@@ -226,11 +227,13 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	}
 	before, active := *starts, eng.warp
 	got = run(eng)
-	if *starts != before+1 || got["h3"].Speed == 0 || got["wg"].Speed == 0 {
+	if *starts != before+2 || got["h3"].Speed == 0 || got["wg"].Speed == 0 {
 		t.Fatalf("%d starts, %+v", *starts-before, got)
 	}
-	if !got["h2"].Skipped {
-		t.Errorf("HTTP/2 shares the connected device: %+v", got["h2"])
+	for _, variant := range []string{"h2", "h2-6", "h3-6"} {
+		if !got[variant].Skipped {
+			t.Errorf("%s shares the connected device: %+v", variant, got[variant])
+		}
 	}
 	if eng.warp != active || active.Check(context.Background(), 3*time.Second) != nil {
 		t.Fatal("the connected WARP must keep running")
@@ -264,10 +267,10 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	defer blocked.Close()
 	starts = fakeWarp(t, blocked, "register", web.URL)
 	got = run(blocked)
-	if *starts != 3 {
+	if *starts != 6 {
 		t.Fatalf("%d starts, want one per variant", *starts)
 	}
-	if got["h3"].Error != "No WARP gateway answered" {
+	if got["h3"].Error != "No WARP gateway answered" || got["h3-6"].Error != "This network has no IPv6" {
 		t.Fatalf("got %+v", got["h3"])
 	}
 

@@ -374,7 +374,7 @@ void main() {
       );
     }
     // Their routes are known before any scan.
-    for (final (page, count) in [('warp', 3), ('psiphon', 1)]) {
+    for (final (page, count) in [('warp', 6), ('psiphon', 1)]) {
       await tester.tap(find.byKey(ValueKey('route_filter_$page')));
       await tester.pumpAndSettle();
       expect(find.text('Not scanned yet'), findsOneWidget, reason: page);

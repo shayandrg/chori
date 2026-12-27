@@ -28,7 +28,7 @@ var coloCountries = sync.OnceValue(func() map[string]string {
 // with this airport code is in, or nothing for an unknown code.
 func OfColo(code string) string { return coloCountries()[code] }
 
-// From https://www.cloudflare.com/ips-v4
+// From https://www.cloudflare.com/ips-v4 and ips-v6
 var cloudflareNets = []netip.Prefix{
 	netip.MustParsePrefix("103.21.244.0/22"),
 	netip.MustParsePrefix("103.22.200.0/22"),
@@ -45,9 +45,16 @@ var cloudflareNets = []netip.Prefix{
 	netip.MustParsePrefix("190.93.240.0/20"),
 	netip.MustParsePrefix("197.234.240.0/22"),
 	netip.MustParsePrefix("198.41.128.0/17"),
+	netip.MustParsePrefix("2400:cb00::/32"),
+	netip.MustParsePrefix("2405:8100::/32"),
+	netip.MustParsePrefix("2405:b500::/32"),
+	netip.MustParsePrefix("2606:4700::/32"),
+	netip.MustParsePrefix("2803:f800::/32"),
+	netip.MustParsePrefix("2a06:98c0::/29"),
+	netip.MustParsePrefix("2c0f:f248::/32"),
 }
 
-// IsCloudflare says whether ip is an IPv4 address of Cloudflare's network.
+// IsCloudflare says whether ip is an address of Cloudflare's network.
 func IsCloudflare(ip string) bool {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {

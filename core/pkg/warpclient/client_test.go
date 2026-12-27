@@ -24,9 +24,11 @@ func testOptions(t *testing.T, mode string) Options {
 		Exe:              warptest.Fake(t, mode),
 		Dir:              t.TempDir(),
 		ProbeURL:         web.URL,
-		FindGateways:     func(context.Context) []string { return []string{warptest.Gateway} },
-		WireGuardGateway: func() string { return wireGuard },
+		FindGateways:     func(context.Context, string, string) []string { return []string{warptest.Gateway} },
+		WireGuardGateway: func(bool) string { return wireGuard },
+		HasIPv6:          func() bool { return false },
 		wireguardDelay:   300 * time.Millisecond,
+		ipv6Delay:        300 * time.Millisecond,
 		headStart:        300 * time.Millisecond,
 		raceTimeout:      20 * time.Second,
 	}

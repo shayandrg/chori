@@ -410,8 +410,11 @@ class TorRelay {
 /// The ways to run WARP, by the name the core gives each.
 const Map<String, String> warpVariantNames = {
   'h2': 'WARP HTTP/2',
+  'h2-6': 'WARP HTTP/2 IPv6',
   'h3': 'WARP HTTP/3',
+  'h3-6': 'WARP HTTP/3 IPv6',
   'wg': 'WARP WireGuard',
+  'wg-6': 'WARP WireGuard IPv6',
 };
 
 /// How the connected WARP runs.
@@ -420,7 +423,7 @@ class WarpRoute {
 
   final String variant;
 
-  /// The Cloudflare gateway, as `ip:port`.
+  /// The Cloudflare gateway, as `ip:port` or `[ip]:port`.
   final String endpoint;
 
   /// Two letters: where the gateway's datacenter is.
@@ -435,8 +438,8 @@ class WarpRoute {
       address: endpoint.substring(0, colon).replaceAll(RegExp(r'[\[\]]'), ''),
       details: [
         switch (variant) {
-          'h2' => 'MASQUE TCP',
-          'h3' => 'MASQUE UDP',
+          'h2' || 'h2-6' => 'MASQUE TCP',
+          'h3' || 'h3-6' => 'MASQUE UDP',
           _ => 'UDP ${endpoint.substring(colon + 1)}',
         },
       ],

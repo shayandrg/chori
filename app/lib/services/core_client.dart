@@ -342,8 +342,9 @@ class CoreClient {
     final json = await _request(
       'POST',
       '/api/warp/test',
-      // HTTP/2 and HTTP/3 run one after the other, then each is measured.
-      timeout: const Duration(minutes: 4),
+      // The HTTP/2 and HTTP/3 variants run one after the other, then each is
+      // measured.
+      timeout: const Duration(minutes: 6),
       body: {
         'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
         'speedTimeoutMs': speedTimeoutMs,

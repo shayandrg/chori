@@ -130,17 +130,20 @@ func (e *Engine) stopWarp() {
 // warpLanes are the variants a test covers. Those in one lane share a WARP
 // device, so they run one after the other.
 var warpLanes = [][]string{
-	{warpclient.HTTP2, warpclient.HTTP3},
-	{warpclient.WireGuard},
+	{warpclient.HTTP2, warpclient.HTTP3, warpclient.HTTP2IPv6, warpclient.HTTP3IPv6},
+	{warpclient.WireGuard, warpclient.WireGuardIPv6},
 }
 
-// How long each variant gets. HTTP/3 has few gateways and Aether tries them
-// all in 30 seconds. WireGuard connects in a few seconds, but a lost first try
+// How long each variant gets. HTTP/2 and HTTP/3 need time for both disguises.
+// WireGuard connects in a few seconds, but a lost first try
 // costs Aether twelve.
 var warpTimeouts = map[string]time.Duration{
-	warpclient.HTTP3:     35 * time.Second,
-	warpclient.HTTP2:     45 * time.Second,
-	warpclient.WireGuard: 45 * time.Second,
+	warpclient.HTTP3:         45 * time.Second,
+	warpclient.HTTP2:         45 * time.Second,
+	warpclient.WireGuard:     45 * time.Second,
+	warpclient.HTTP3IPv6:     40 * time.Second,
+	warpclient.HTTP2IPv6:     40 * time.Second,
+	warpclient.WireGuardIPv6: 30 * time.Second,
 }
 
 // TestWarp tries every way to run WARP and measures the ones that connect,

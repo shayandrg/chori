@@ -1085,7 +1085,8 @@ class _ChainListPanelState extends State<ChainListPanel> {
   }
 
   /// What can be done with a route besides connecting to it. Psiphon and Tor
-  /// have one route each, which their scan covers. WARP always lists all three.
+  /// have one route each, which their scan covers. WARP always lists all its
+  /// variants.
   List<GlassMenuItem<VoidCallback>> _actionsOf(
     ProxyChainItem item, {
     required bool saved,

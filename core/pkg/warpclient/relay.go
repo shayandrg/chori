@@ -46,13 +46,13 @@ type relay struct {
 	closed   bool
 }
 
-func newRelay(opts Options) (*relay, error) {
+func newRelay(mark int, gateway func() string) (*relay, error) {
 	local, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, err
 	}
 	_ = local.SetReadBuffer(1 << 20)
-	r := &relay{mark: opts.Mark, gateway: opts.WireGuardGateway, local: local}
+	r := &relay{mark: mark, gateway: gateway, local: local}
 	go r.fromAether()
 	return r, nil
 }
@@ -147,7 +147,7 @@ func (r *relay) wave(hello []byte, old net.Conn) bool {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			conn, err := (&net.Dialer{Control: markSocket(r.mark)}).Dial("udp4", r.gateway())
+			conn, err := (&net.Dialer{Control: markSocket(r.mark)}).Dial("udp", r.gateway())
 			if err != nil {
 				return
 			}
@@ -232,7 +232,12 @@ var (
 	wireGuardPorts = []int{500, 854, 894, 1701, 2408, 3138, 3476, 3581, 4500, 7559, 8742, 8854}
 )
 
-func randomWireGuardGateway() string {
-	return fmt.Sprintf("%s.%d:%d", wireGuardNets[rand.Intn(len(wireGuardNets))],
-		1+rand.Intn(254), wireGuardPorts[rand.Intn(len(wireGuardPorts))])
+// randomWireGuardGateway returns one of the gateways. Each has an IPv6 address
+// too, which ends in its IPv4 one.
+func randomWireGuardGateway(ipv6 bool) string {
+	host := fmt.Sprintf("%s.%d", wireGuardNets[rand.Intn(len(wireGuardNets))], 1+rand.Intn(254))
+	if ipv6 {
+		host = netip.MustParseAddr(fmt.Sprintf("2606:4700:d%d::%s", rand.Intn(2), host)).String()
+	}
+	return net.JoinHostPort(host, fmt.Sprint(wireGuardPorts[rand.Intn(len(wireGuardPorts))]))
 }

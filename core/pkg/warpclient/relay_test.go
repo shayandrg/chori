@@ -9,7 +9,7 @@ import (
 
 func TestRelayFindsAConnectionThatGetsThrough(t *testing.T) {
 	gateway, kill := warptest.LossyGateway(t, 12)
-	r, err := newRelay(Options{WireGuardGateway: func() string { return gateway }})
+	r, err := newRelay(0, func() string { return gateway })
 	if err != nil {
 		t.Fatal(err)
 	}

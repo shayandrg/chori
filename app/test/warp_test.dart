@@ -438,9 +438,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Current route'), findsOneWidget);
     expect(row, findsOneWidget);
+    // Tall enough to build every row.
+    await tester.binding.setSurfaceSize(const Size(360, 1000));
+    await tester.pumpAndSettle();
     for (final name in warpVariantNames.values) {
       expect(find.text(name), findsOneWidget);
     }
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    await tester.pumpAndSettle();
     expect(find.text('Scan WARP'), findsOneWidget);
     expect(find.byKey(const ValueKey('method_scan_button_warp')), findsOneWidget);
     expect(find.bySemanticsLabel('WARP, In use'), findsOneWidget);

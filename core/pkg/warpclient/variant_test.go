@@ -13,14 +13,16 @@ import (
 
 func TestRunsOnlyTheVariantAskedFor(t *testing.T) {
 	for variant, flag := range map[string]string{
-		HTTP3: "--h3", HTTP2: "--h2", WireGuard: "--wg",
+		HTTP3: "--h3 -4", HTTP2: "--h2 -4", WireGuard: "--wg",
+		HTTP3IPv6: "--h3 -6", HTTP2IPv6: "--h2 -6", WireGuardIPv6: "--wg",
 	} {
 		opts := testOptions(t, "register,h3,h2,wg")
+		opts.HasIPv6 = func() bool { return true }
 		opts.Variant = variant
 		c := start(t, opts)
 		gateway := warptest.Gateway
-		if variant == WireGuard {
-			gateway = opts.WireGuardGateway()
+		if variant == WireGuard || variant == WireGuardIPv6 {
+			gateway = opts.WireGuardGateway(false)
 		}
 		if c.Variant != variant || c.Endpoint() != gateway {
 			t.Errorf("%s: got %s at %q", variant, c.Variant, c.Endpoint())
@@ -53,11 +55,13 @@ func TestRunsOnlyTheVariantAskedFor(t *testing.T) {
 
 func TestUsesOnlyTheGivenGateway(t *testing.T) {
 	opts := testOptions(t, "register,h3,h2,wg")
-	wireGuard := opts.WireGuardGateway()
-	opts.WireGuardGateway = func() string { t.Error("looked for a WireGuard gateway"); return "" }
-	opts.FindGateways = func(context.Context) []string { t.Error("looked for gateways"); return nil }
+	opts.HasIPv6 = func() bool { return true }
+	wireGuard := opts.WireGuardGateway(false)
+	opts.WireGuardGateway = func(bool) string { t.Error("looked for a WireGuard gateway"); return "" }
+	opts.FindGateways = func(context.Context, string, string) []string { t.Error("looked for gateways"); return nil }
 	for variant, gateway := range map[string]string{
 		HTTP3: "192.0.2.77:500", HTTP2: "192.0.2.77:443", WireGuard: wireGuard,
+		HTTP3IPv6: "[2001:db8::1]:8095", HTTP2IPv6: "[2001:db8::1]:443",
 	} {
 		opts.Variant, opts.Gateway = variant, gateway
 		c := start(t, opts)
@@ -102,7 +106,7 @@ func TestGatewaysForHTTP2(t *testing.T) {
 	opts := testOptions(t, "register,h2")
 	found := []string{"192.0.2.1:443", "192.0.2.2:443"}
 	searches := 0
-	opts.FindGateways = func(context.Context) []string { searches++; return found }
+	opts.FindGateways = func(context.Context, string, string) []string { searches++; return found }
 	list := func(peers ...string) string { return string(gatewayList(peers)) }
 	recalled := func(name string) string {
 		raw, _ := os.ReadFile(filepath.Join(opts.Dir, "recalled-"+name))

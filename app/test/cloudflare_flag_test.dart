@@ -120,6 +120,9 @@ void main() {
     const warp = WarpRoute('h2', '162.159.198.218:443', country: 'DE');
     expect(warp.server.cloudflare, isTrue);
     expect(const WarpRoute('h2', '').server.cloudflare, isFalse);
+    const ipv6 = WarpRoute('h3-6', '[2606:4700:103::2]:8095');
+    expect(ipv6.server.address, '2606:4700:103::2');
+    expect(ipv6.server.details, ['MASQUE UDP']);
     final psiphon = EngineStatus.fromJson(const {
       'psiphonRoute': {'ip': '104.16.6.70', 'country': 'AM', 'cloudflare': true},
     }).psiphonRoute!;
