@@ -3790,6 +3790,7 @@ void main() {
         final List<String> scanOrder = [];
         Map<String, dynamic>? connectPayload;
         HttpResponse? sseResp;
+        bool extrasDone = false;
 
         const scannedCdn = {
           'index': 1,
@@ -4021,6 +4022,21 @@ void main() {
               ..close();
             return;
           }
+          if (req.uri.path == '/api/warp/test' ||
+              req.uri.path == '/api/psiphon/test' ||
+              req.uri.path == '/api/vpngate/test' ||
+              req.uri.path == '/api/tor/scan') {
+            if (req.uri.path == '/api/tor/scan' ||
+                (!kTorSupported && req.uri.path == '/api/vpngate/test')) {
+              extrasDone = true;
+            }
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write('{}')
+              ..close();
+            return;
+          }
           req.response.statusCode = HttpStatus.notFound;
           await req.response.close();
         });
@@ -4066,11 +4082,15 @@ void main() {
         }
 
         // The scan keeps running after connecting, let it finish.
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 40; i++) {
+          if (extrasDone && find.text('Connected').evaluate().isNotEmpty) {
+            break;
+          }
+          await tester.pump(const Duration(milliseconds: 100));
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 25)),
           );
-          await tester.pump(const Duration(milliseconds: 25));
+          await tester.pump();
         }
         expect(scanOrder, ['speedtest', 'cdn', 'fragment', 'bridges']);
         expect(connectPayload, isNotNull);
@@ -4113,7 +4133,7 @@ void main() {
           if (find.text('Fragment 101  In use').evaluate().isNotEmpty) break;
         }
         expect(find.text('Direct 5.00 MB/s'), findsOneWidget);
-        expect(find.textContaining('working'), findsNothing);
+        expect(find.textContaining(RegExp(r'\d+\s+working')), findsNothing);
         expect(find.text('Fragment 101  In use'), findsOneWidget);
         expect(find.text('Fragment 100'), findsOneWidget);
         expect(find.text('Cloudflare 1'), findsOneWidget);

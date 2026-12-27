@@ -1,5 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../services/tv_mode.dart';
+
+/// Marks what a TV remote is on. The app uses it for nothing else, so it can't
+/// be mistaken for a selected item.
+const Color kTvFocusColor = Color(0xFFFFE017);
+
 class ChoriPalette {
   const ChoriPalette({
     required this.canvas,
@@ -216,7 +222,9 @@ class ChoriTheme {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: BorderSide(color: p.ink, width: 1.5),
+          borderSide: TvMode.active
+              ? const BorderSide(color: kTvFocusColor, width: 3)
+              : BorderSide(color: p.ink, width: 1.5),
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(

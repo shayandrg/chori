@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import '../services/tv_mode.dart';
 import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'liquid_lens.dart';
@@ -12,10 +13,10 @@ import 'liquid_lens.dart';
 /// What the window's status light shows.
 enum LightStatus { off, finding, on, blocked }
 
-/// Glass is translucent on all platforms unless the user asked for more
-/// contrast, in which case it falls back to a solid surface.
+/// Glass is translucent unless the user asked for more contrast, or on a TV,
+/// where most chips are too slow to blur a full screen smoothly.
 bool glassIsSolid(BuildContext context) {
-  return MediaQuery.highContrastOf(context);
+  return TvMode.active || MediaQuery.highContrastOf(context);
 }
 
 /// Secondary text on glass. The usual secondary grey drops below 4.5:1 once

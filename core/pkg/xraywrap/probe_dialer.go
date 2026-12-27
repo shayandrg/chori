@@ -227,6 +227,7 @@ func (d *probeConnDialer) Dial(ctx context.Context, dest xnet.Destination) (stat
 
 	conn, err := d.dialOnce(ctx, dest)
 	if err != nil {
+		recordHyFailure(ctx, err)
 		d.mu.Lock()
 		if !d.failedOnce {
 			d.failedOnce = true

@@ -575,6 +575,12 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 	}
 
 	// Real-delay ping workers distributed across parallel Xray Prober instances
+	hy := hyStats{explicit: make(map[string]bool), mark: hints.DirectSockMark}
+	for _, c := range prefiltered {
+		if c.node.Opener == model.OpenerSTUN {
+			hy.explicit[c.node.ID] = true
+		}
+	}
 	var pingWG sync.WaitGroup
 	for i := 0; i < pingConc; i++ {
 		workerProber := pingProbers[i%len(pingProbers)]
@@ -585,12 +591,11 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				if scanCtx.Err() != nil {
 					return
 				}
-				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
-				if err != nil {
-					pingChecked.Add(1)
-					continue
+				originalID := cand.node.ID
+				delay, _, err := hy.probe(scanCtx, prober, &cand.node, cand.resolvedIP, pingTimeout)
+				if isRetest {
+					cand.node.ID = originalID
 				}
-				delay, err := prober.MeasureRealDelay(scanCtx, hopOb, pingTimeout)
 				pingChecked.Add(1)
 				prober.MaybeRecycle()
 				if err == nil && delay > 0 {
@@ -671,6 +676,7 @@ pingEnqueueDone:
 	} else if req.MaxWorkingChains <= 0 || int64(keptCount) == speedHealthy.Load() {
 		finalMsg = fmt.Sprintf("Found %d working bridges out of %d unique configs", keptCount, totalUniqueCount)
 	}
+	finalMsg += hy.summary()
 	if ctx.Err() != nil {
 		finalPhase = "stopped"
 		finalMsg = fmt.Sprintf("Stopped with %d working bridges", keptCount)

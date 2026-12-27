@@ -3,6 +3,11 @@ package model
 // PlaceholderConfigURI is a fake exit used only to check routing rules.
 const PlaceholderConfigURI = "vless://11111111-1111-4111-8111-111111111111@main.invalid:443?encryption=none&security=tls&sni=main.invalid&type=ws&path=%2F#placeholder"
 
+// OpenerSTUN sends two STUN requests ahead of a Hysteria 2 flow, so that it
+// looks like the start of a call. Some networks in Iran drop QUIC that starts
+// without them.
+const OpenerSTUN = "stun"
+
 // TunnelMode controls how OS traffic enters the Xray core.
 type TunnelMode string
 
@@ -46,6 +51,8 @@ type ConfigNode struct {
 	ALPN        string          `json:"alpn,omitempty"`
 	Fingerprint string          `json:"fp,omitempty"`
 	Insecure    bool            `json:"insecure,omitempty"`
+	CertSHA256  string          `json:"pcs,omitempty"`    // the only certificate to accept, also a self-signed one
+	Opener      string          `json:"opener,omitempty"` // OpenerSTUN, or "" to start as usual
 	PublicKey   string          `json:"pbk,omitempty"`
 	ShortID     string          `json:"sid,omitempty"`
 	SpiderX     string          `json:"spx,omitempty"`

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/models.dart';
+import '../services/tv_mode.dart';
 import '../theme/app_theme.dart';
 import 'app_picker.dart';
 import 'glass.dart';
@@ -59,6 +60,7 @@ class _RoutingPageState extends State<RoutingPage> {
   bool _directDnsInvalid = false;
   bool _updatingGeo = false;
   double _headerHeight = 84;
+  final FocusNode _backFocus = FocusNode();
 
   @override
   void initState() {
@@ -70,6 +72,11 @@ class _RoutingPageState extends State<RoutingPage> {
     _directDnsFocus.addListener(() {
       if (!_directDnsFocus.hasFocus) _commitDirectDns();
     });
+    if (TvMode.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _backFocus.requestFocus();
+      });
+    }
   }
 
   @override
@@ -95,6 +102,7 @@ class _RoutingPageState extends State<RoutingPage> {
     _customGeoUrlCtrl.dispose();
     _directDnsCtrl.dispose();
     _directDnsFocus.dispose();
+    _backFocus.dispose();
     super.dispose();
   }
 
@@ -525,6 +533,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                   isVpnActive:
                                       widget.currentMode.transport == TunnelMode.tun,
                                   onToggle: (v) => _toggleRule(i, v),
+                                  onMoveUp: () => _reorderRule(i, i - 1),
                                   onTap: () =>
                                       _openRuleEditor(existing: rule, index: i),
                                 );
@@ -1074,6 +1083,7 @@ class _RoutingPageState extends State<RoutingPage> {
                         children: [
                           IconButton(
                             key: const ValueKey('routing_back_button'),
+                            focusNode: _backFocus,
                             tooltip: 'Back to Settings',
                             visualDensity: maxW < 360
                                 ? VisualDensity.compact
@@ -1322,6 +1332,7 @@ class _RuleRow extends StatelessWidget {
     required this.rule,
     required this.isVpnActive,
     required this.onToggle,
+    required this.onMoveUp,
     required this.onTap,
   });
 
@@ -1329,6 +1340,7 @@ class _RuleRow extends StatelessWidget {
   final RoutingRule rule;
   final bool isVpnActive;
   final ValueChanged<bool> onToggle;
+  final VoidCallback onMoveUp;
   final VoidCallback onTap;
 
   @override
@@ -1347,26 +1359,37 @@ class _RuleRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            ReorderableDragStartListener(
-              index: index,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.grab,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 8,
-                  ),
-                  child: Icon(
-                    Icons.drag_indicator_rounded,
-                    key: ValueKey('drag_rule_${rule.id}'),
-                    size: 20,
-                    color: dimmed
-                        ? p.subtleInk.withValues(alpha: 0.5)
-                        : p.subtleInk,
+            // A remote cannot drag.
+            if (TvMode.active)
+              IconButton(
+                key: ValueKey('move_up_rule_${rule.id}'),
+                tooltip: 'Move ${rule.name} up',
+                onPressed: onMoveUp,
+                iconSize: 20,
+                color: p.subtleInk,
+                icon: const Icon(Icons.arrow_upward_rounded),
+              )
+            else
+              ReorderableDragStartListener(
+                index: index,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8,
+                    ),
+                    child: Icon(
+                      Icons.drag_indicator_rounded,
+                      key: ValueKey('drag_rule_${rule.id}'),
+                      size: 20,
+                      color: dimmed
+                          ? p.subtleInk.withValues(alpha: 0.5)
+                          : p.subtleInk,
+                    ),
                   ),
                 ),
               ),
-            ),
             const SizedBox(width: 6),
             Expanded(
               child: Opacity(

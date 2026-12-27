@@ -126,6 +126,15 @@ func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, res
 		return nil, err
 	}
 
+	if node.Protocol == "hysteria" && dialerProxy == "" {
+		// Keep the real endpoint for certificate validation while giving each
+		// transport configuration a distinct Xray client cache key.
+		if tls, ok := stream["tlsSettings"].(map[string]interface{}); ok && tls["serverName"] == nil {
+			tls["serverName"] = node.Address
+		}
+		settings["address"] = hysteriaAlias(dialAddr, node, sockMark, bindIface)
+		stream["sockopt"].(map[string]interface{})["domainStrategy"] = "ForceIP"
+	}
 	ob := map[string]interface{}{
 		"tag":            tag,
 		"protocol":       protoName,
@@ -232,6 +241,10 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 			"auth":    node.Password,
 		}
 		stream["hysteriaSettings"] = hs
+		// Behind another proxy the network does not see how the flow starts.
+		if node.Opener == model.OpenerSTUN && dialerProxy == "" {
+			stream["finalmask"] = stunOpener()
+		}
 	}
 
 	sec := strings.ToLower(strings.TrimSpace(node.TLS))
@@ -252,6 +265,7 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 		if node.Fingerprint != "" {
 			tlsCfg["fingerprint"] = node.Fingerprint
 		}
+		pinCertificate(tlsCfg, node)
 		stream["tlsSettings"] = tlsCfg
 	case "reality":
 		stream["security"] = "reality"
