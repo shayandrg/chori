@@ -134,11 +134,11 @@ var warpLanes = [][]string{
 	{warpclient.WireGuard, warpclient.WireGuardIPv6},
 }
 
-// How long each variant gets. HTTP/2 and HTTP/3 need time for both disguises.
+// How long each variant gets. HTTP/2 and HTTP/3 need time for every disguise.
 // WireGuard connects in a few seconds, but a lost first try
 // costs Aether twelve.
 var warpTimeouts = map[string]time.Duration{
-	warpclient.HTTP3:         45 * time.Second,
+	warpclient.HTTP3:         55 * time.Second,
 	warpclient.HTTP2:         45 * time.Second,
 	warpclient.WireGuard:     45 * time.Second,
 	warpclient.HTTP3IPv6:     40 * time.Second,

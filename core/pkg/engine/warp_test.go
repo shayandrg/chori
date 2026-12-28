@@ -254,7 +254,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	if r := one("h2"); !r.Skipped || *starts != before {
 		t.Errorf("%+v", r)
 	}
-	if r := one("h3"); r.Speed == 0 || r.Endpoint != warptest.Gateway || *starts != before {
+	if r := one("h3"); r.Speed == 0 || r.Endpoint != active.Endpoint() || *starts != before {
 		t.Errorf("the connected WARP is measured as it is: %+v", r)
 	}
 

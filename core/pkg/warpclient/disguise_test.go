@@ -33,6 +33,9 @@ func TestMASQUELooksLikeChrome(t *testing.T) {
 			return []string{warptest.Gateway}
 		}
 		opts.Variant = variant
+		for _, tr := range transports {
+			rememberDisguise(opts.Dir, tr, chrome)
+		}
 		start(t, opts).Stop()
 		call := tunnels(opts.Dir)[0]
 		if !strings.Contains(call, "--masque-sni chatgpt.com") || !strings.Contains(call, "X25519MLKEM768") ||
@@ -61,8 +64,40 @@ func TestStartsWithTheDisguiseThatLastWorked(t *testing.T) {
 	if looks := disguisesFor(opts.Dir, h2); looks[0].name != "plain" || looks[1].name != "chrome" {
 		t.Fatalf("got %v", looks)
 	}
-	if looks := disguisesFor(opts.Dir, transports[0]); looks[0].name != "chrome" {
+	if looks := disguisesFor(opts.Dir, transports[0]); looks[0].name != "direct" {
 		t.Fatalf("HTTP/3 has a memory of its own: %v", looks)
+	}
+}
+
+func TestHTTP3GoesStraightToAGatewayFirst(t *testing.T) {
+	opts := testOptions(t, "register,h3")
+	opts.Variant = HTTP3
+	c := start(t, opts)
+	c.Stop()
+	call := tunnels(opts.Dir)[0]
+	if c.Endpoint() != "162.159.198.1:500" || !strings.Contains(call, "--peer 162.159.198.1:500") ||
+		!strings.Contains(call, "--opener stun") || strings.Contains(call, "sni") {
+		t.Fatalf("%s: %s", c.Endpoint(), call)
+	}
+	rememberDisguise(opts.Dir, transports[0], plain)
+	var names []string
+	for _, look := range disguisesFor(opts.Dir, transports[0]) {
+		names = append(names, look.name)
+	}
+	if !slices.Equal(names, []string{"plain", "direct", "chrome"}) {
+		t.Fatalf("got %v", names)
+	}
+}
+
+func TestHTTP3ScansWhenTheDirectGatewayFails(t *testing.T) {
+	opts := testOptions(t, "register")
+	opts.Variant, opts.Timeout = HTTP3, gatewayAttempt+2*time.Second
+	if _, err := Start(context.Background(), opts); err == nil {
+		t.Fatal("nothing works here")
+	}
+	calls := tunnels(opts.Dir)
+	if len(calls) != 2 || !strings.Contains(calls[0], "--peer") || strings.Contains(calls[1], "--peer") {
+		t.Fatalf("got %q", calls)
 	}
 }
 

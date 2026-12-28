@@ -3,6 +3,7 @@
 package warpclient
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -320,28 +321,29 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 	}
 	// Gateways come and go within seconds on a filtered network, so look for
 	// new ones instead of waiting on these.
-	limit := http3Attempt
-	if r.opts.Gateway != "" {
-		limit = gatewayAttempt
-	} else if t.carrier == HTTP2 {
-		limit = http2Attempt
-	}
 	for try := 0; ; try++ {
 		look := looks[try%len(looks)]
-		if r.opts.Gateway == "" {
+		gateway := cmp.Or(r.opts.Gateway, look.gateway)
+		limit := http3Attempt
+		if gateway != "" {
+			limit = gatewayAttempt
+		} else if t.carrier == HTTP2 {
+			limit = http2Attempt
+		}
+		if gateway == "" {
 			prepareGateways(ctx, t, r.opts, look)
 		}
 		attempt, cancel := context.WithTimeout(ctx, limit)
-		client, err := connect(attempt, t, r.opts, look, r.opts.Gateway)
+		client, err := connect(attempt, t, r.opts, look, gateway)
 		cancel()
 		if err == nil {
 			rememberDisguise(r.opts.Dir, t, look)
-			if r.opts.Gateway == "" {
+			if gateway == "" {
 				rememberGateway(r.opts.Dir, t)
 			}
 			return client, nil
 		}
-		if ctx.Err() != nil || attempt.Err() == nil {
+		if ctx.Err() != nil || attempt.Err() == nil && look.gateway == "" {
 			return nil, err
 		}
 	}

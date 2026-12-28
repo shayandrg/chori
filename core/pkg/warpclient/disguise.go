@@ -13,6 +13,7 @@ type disguise struct {
 	serverName string   // the first one Aether sends
 	flags      []string // for Aether
 	http3Flags []string // for HTTP/3 alone
+	gateway    string   // the only one to try, without a scan
 }
 
 var (
@@ -34,10 +35,13 @@ var (
 			"52580.200109.1.10:52580.200109.1.11:52580.200109.1.12:52580.200109.1.13:" +
 			"52580.200109.1.18:52580.200109.1.19:11129.9.1:11129.9.4:11129.9.5:11129.9.6:" +
 			"11129.9.7:11129.9.8:11129.9.10:11129.9.11:11129.9.12:11129.9.13:11129.9.15",
-	}, []string{"--opener", "stun"}}
+	}, []string{"--opener", "stun"}, ""}
 	// plain is Aether as it comes. Its first packet is smaller, and its
 	// scan also tries other names and other ways to open HTTP/3.
-	plain = disguise{"plain", "www.cloudflare.com", nil, nil}
+	plain = disguise{"plain", "www.cloudflare.com", nil, nil, ""}
+	// direct goes straight to one gateway behind a STUN request. It got through
+	// a network where the scans of the other two found nothing.
+	direct = disguise{"direct", "www.cloudflare.com", nil, []string{"--opener", "stun"}, "162.159.198.1:500"}
 )
 
 func (d disguise) args(t transport) []string {
@@ -54,9 +58,15 @@ func disguiseFile(dir string, t transport) string {
 // disguisesFor returns what to try for t, the one that worked last first.
 func disguisesFor(dir string, t transport) []disguise {
 	looks := []disguise{chrome, plain}
-	last, _ := os.ReadFile(disguiseFile(dir, t))
-	if strings.TrimSpace(string(last)) == plain.name {
-		slices.Reverse(looks)
+	if t.id == HTTP3 {
+		// First, because it fails much sooner than a scan.
+		looks = slices.Insert(looks, 0, direct)
+	}
+	raw, _ := os.ReadFile(disguiseFile(dir, t))
+	last := strings.TrimSpace(string(raw))
+	if i := slices.IndexFunc(looks, func(d disguise) bool { return d.name == last }); i > 0 {
+		worked := looks[i]
+		looks = slices.Insert(slices.Delete(looks, i, i+1), 0, worked)
 	}
 	return looks
 }

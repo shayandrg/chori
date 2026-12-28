@@ -21,7 +21,9 @@ func TestRunsOnlyTheVariantAskedFor(t *testing.T) {
 		opts.Variant = variant
 		c := start(t, opts)
 		gateway := warptest.Gateway
-		if variant == WireGuard || variant == WireGuardIPv6 {
+		if variant == HTTP3 {
+			gateway = direct.gateway
+		} else if variant == WireGuard || variant == WireGuardIPv6 {
 			gateway = opts.WireGuardGateway(false)
 		}
 		if c.Variant != variant || c.Endpoint() != gateway {
@@ -82,6 +84,7 @@ func TestUsesOnlyTheGivenGateway(t *testing.T) {
 
 func TestStartsFromTheGatewayThatLastWorked(t *testing.T) {
 	opts := testOptions(t, "register,h3,h2")
+	rememberDisguise(opts.Dir, transports[0], plain) // direct has no use for it
 	recalled := func(name string) string {
 		raw, _ := os.ReadFile(filepath.Join(opts.Dir, "recalled-"+name))
 		return string(raw)

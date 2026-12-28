@@ -15,16 +15,17 @@ func TestLiveVariants(t *testing.T) {
 		t.Skip("CHORI_WARP_TEST is not set")
 	}
 	dir := t.TempDir()
-	for _, look := range []disguise{chrome, plain} {
+	for _, look := range []disguise{direct, chrome, plain} {
 		for _, transport := range transports {
-			if transport.ipv6 && !hasIPv6(0) || transport.carrier == WireGuard && look.name == plain.name {
+			if transport.ipv6 && !hasIPv6(0) || look.name == direct.name && transport.id != HTTP3 ||
+				transport.carrier == WireGuard && look.name == plain.name {
 				continue
 			}
 			t.Run(transport.id+"/"+look.name, func(t *testing.T) {
 				rememberDisguise(dir, transport, look)
 				began := time.Now()
 				c, err := Start(context.Background(), Options{
-					Exe: exe, Dir: dir, Variant: transport.id, Timeout: 45 * time.Second,
+					Exe: exe, Dir: dir, Variant: transport.id, Timeout: 55 * time.Second,
 				})
 				if err != nil {
 					t.Fatal(err)
