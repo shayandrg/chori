@@ -527,8 +527,9 @@ class GlassMenuOption<T> extends GlassMenuItem<T> {
 }
 
 class GlassMenuHeading<T> extends GlassMenuItem<T> {
-  const GlassMenuHeading(this.label);
+  const GlassMenuHeading(this.label, {this.divider = false});
   final String label;
+  final bool divider;
 }
 
 /// A row that only tells something and cannot be chosen.
@@ -598,19 +599,41 @@ class _GlassMenuState<T> extends State<GlassMenu<T>> {
             switch (item) {
               GlassMenuOption<T>() => _GlassMenuRow<T>(option: item),
               GlassMenuNote<T>() => _GlassMenuNoteRow(note: item),
-              GlassMenuHeading<T>(:final label) => Semantics(
+              GlassMenuHeading<T>(:final label, :final divider) => Semantics(
                 header: true,
                 child: Container(
                   height: GlassMenu._headingHeight,
                   alignment: AlignmentDirectional.centerStart,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    label,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: glassSecondaryInk(context),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+                  child: divider
+                      ? Row(
+                          children: [
+                            Text(
+                              label,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: glassSecondaryInk(context),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Divider(
+                                height: 1,
+                                thickness: 1,
+                                color: edge,
+                              ),
+                            ),
+                          ],
+                        )
+                      : Text(
+                          label,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: glassSecondaryInk(context),
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
                 ),
               ),
               GlassMenuGap<T>() => Padding(

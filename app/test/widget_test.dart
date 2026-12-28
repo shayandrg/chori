@@ -269,6 +269,23 @@ void main() {
       expect(find.text('127.0.0.1 · 0.0.0.0'), findsOneWidget);
       expect(find.text('Proxy'), findsOneWidget);
       expect(find.text('VPN'), findsOneWidget);
+      for (final heading in ['Proxy', 'VPN']) {
+        final row = find.ancestor(
+          of: find.text(heading),
+          matching: find.byType(Row),
+        );
+        final divider = find.descendant(
+          of: row,
+          matching: find.byType(Divider),
+        );
+        expect(divider, findsOneWidget);
+        expect(
+          (tester.getCenter(divider).dy -
+                  tester.getCenter(find.text(heading)).dy)
+              .abs(),
+          lessThan(2),
+        );
+      }
       expect(find.text('Tunnel everything'), findsOneWidget);
       await tester.tap(find.text('System proxy').last);
       await tester.pumpAndSettle();

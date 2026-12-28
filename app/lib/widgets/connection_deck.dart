@@ -2210,11 +2210,10 @@ class _ModePicker<T extends Object> extends StatelessWidget {
     final bool hasFooter = footerLabel != null;
     final menuItems = <GlassMenuItem<Object>>[
       for (final v in values) ...[
-        if (v == TunnelMode.localProxy) const GlassMenuHeading<Object>('Proxy'),
-        if (v == TunnelMode.tun) ...[
-          const GlassMenuGap<Object>(),
-          const GlassMenuHeading<Object>('VPN'),
-        ],
+        if (v == TunnelMode.localProxy)
+          const GlassMenuHeading<Object>('Proxy', divider: true),
+        if (v == TunnelMode.tun)
+          const GlassMenuHeading<Object>('VPN', divider: true),
         GlassMenuOption<Object>(
           value: v,
           label: labelOf(v),
