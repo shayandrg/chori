@@ -198,3 +198,50 @@ func TestRelayCarriesDatagrams(t *testing.T) {
 		t.Fatal("no answer")
 	}
 }
+
+// A helper such as WARP connects before the card takes the routes, so its open
+// connection goes on over a new socket.
+func TestOpenHelperConnectionsStartWithSTUN(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		first byte
+		own   bool
+		want  int
+	}{
+		{"helper, connection under way", 0x41, true, 2},
+		{"helper, new connection", 0xc3, true, 0},
+		{"helper, its own STUN request", 0x00, true, 0},
+		{"another program", 0x41, false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+			conn := testUDP(443)
+			conn.own.Store(c.own)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go relayDirect(ctx, conn, netip.MustParseAddrPort(server.LocalAddr().String()), xnet.Network_UDP)
+			conn.egress <- []byte{c.first, 1}
+			conn.egress <- []byte{c.first, 2}
+
+			_ = server.SetReadDeadline(time.Now().Add(3 * time.Second))
+			buf := make([]byte, 64)
+			for i := range c.want + 2 {
+				n, _, err := server.ReadFrom(buf)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i < c.want {
+					if n != 20 || string(buf[:8]) != "\x00\x01\x00\x00\x21\x12\xa4\x42" {
+						t.Fatalf("packet %d is not a STUN request: %x", i, buf[:n])
+					}
+				} else if n != 2 || buf[0] != c.first || int(buf[1]) != i-c.want+1 {
+					t.Fatalf("packet %d: got %x", i, buf[:n])
+				}
+			}
+		})
+	}
+}
