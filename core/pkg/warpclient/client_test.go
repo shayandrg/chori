@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,5 +208,45 @@ func TestReviveReplacesATunnelThatCarriesNothing(t *testing.T) {
 	case <-ended:
 	case <-time.After(5 * time.Second):
 		t.Fatal("still running after Stop")
+	}
+}
+
+func TestWatchRestartsATunnelThatDiesLater(t *testing.T) {
+	opts := testOptions(t, "register,h2")
+	opts.watchEvery, opts.watchPatience = 100*time.Millisecond, 500*time.Millisecond
+	c := start(t, opts)
+	child := func() *process {
+		c.childM.Lock()
+		defer c.childM.Unlock()
+		return c.child
+	}
+	first := child()
+	var state atomic.Int32 // 0 works, 1 one missed check, 2 dead until a restart
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if state.CompareAndSwap(1, 0) || state.Load() == 2 && child() == first {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer web.Close()
+	c.opts.ProbeURL = web.URL
+	ended := make(chan struct{})
+	go func() { c.Watch(); close(ended) }()
+
+	state.Store(1)
+	time.Sleep(time.Second)
+	if child() != first {
+		t.Fatal("one missed check restarted a tunnel that works")
+	}
+	state.Store(2)
+	for deadline := time.Now().Add(10 * time.Second); child() == first; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the dead tunnel was not replaced")
+		}
+	}
+	c.Stop()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still watching after Stop")
 	}
 }

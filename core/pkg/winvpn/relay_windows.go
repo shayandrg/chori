@@ -18,6 +18,7 @@ import (
 const (
 	relayDial = 10 * time.Second
 	relayIdle = 3 * time.Minute
+	quietTime = 5 * time.Second // worth a line in the log
 	// Filters forget how a flow started once it was quiet for this long.
 	flowMemory = 10 * time.Second
 )
@@ -102,15 +103,17 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 	defer idle.Stop()
 
 	var out, in, outErrs, inErrs atomic.Int64
+	var answered atomic.Int64 // when the last packet came back, in Unix ms
 	if own {
 		defer func() {
-			applog.Logf("chori's own udp -> %s: %d packets out, %d back, %d send errors, %d receive errors",
-				dst, out.Load(), in.Load(), outErrs.Load(), inErrs.Load())
+			applog.Logf("chori's own udp -> %s: %d packets out, %d back, %d send errors, %d receive errors, last answer %v ago",
+				dst, out.Load(), in.Load(), outErrs.Load(), inErrs.Load(), since(answered.Load()))
 		}()
 	}
 	go func() {
 		defer cancel()
 		buf := make([]byte, 64<<10)
+		var outBefore int64
 		for {
 			n, from, err := up.ReadFrom(buf)
 			if ctx.Err() != nil {
@@ -129,7 +132,11 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 			idle.Reset(relayIdle)
 			if in.Add(1) == 1 && own {
 				applog.Logf("chori's own udp -> %s: first answer after %d packets out", dst, out.Load())
+			} else if quiet := since(answered.Load()); own && quiet > quietTime && out.Load() > outBefore+1 {
+				applog.Logf("chori's own udp -> %s: no answers for %v, %d packets went out", dst, quiet, out.Load()-outBefore)
 			}
+			answered.Store(time.Now().UnixMilli())
+			outBefore = out.Load()
 			_, _ = conn.Write(buf[:n])
 		}
 	}()
@@ -153,6 +160,13 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 		}
 		out.Add(1)
 	}
+}
+
+func since(unixMs int64) time.Duration {
+	if unixMs == 0 {
+		return 0
+	}
+	return time.Since(time.UnixMilli(unixMs)).Round(time.Millisecond)
 }
 
 // reason leaves out the address, which would tell what an app visits.

@@ -68,18 +68,19 @@ func Open(name string, inst *core.Instance, apps Apps, nameServers func() []stri
 	if err != nil {
 		return nil, err
 	}
-	began := time.Now()
-	adapter, err := wintun.CreateAdapter(name, cardKind, &cardGUID)
-	_ = applog.Step("create the card", began, err)
+	adapter, err := createCard(func(id *windows.GUID) (*wintun.Adapter, error) {
+		return wintun.CreateAdapter(name, cardKind, id)
+	}, wintun.Uninstall)
 	if version, err := wintun.RunningVersion(); err == nil {
 		applog.Logf("wintun driver %d.%d", version>>16, version&0xffff)
 	} else {
 		applog.Logf("wintun driver version: %v", err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("create the VPN network card: %w", err)
+		return nil, fmt.Errorf("Windows could not create the VPN network card. Restart the PC and try again (%w)", err)
 	}
 	s := &Session{adapter: adapter, luid: winipcfg.LUID(adapter.LUID())}
+	began := time.Now()
 	realcard.Enter(uint64(s.luid))
 	applog.Logf("card luid=%#x", uint64(s.luid))
 	fail := func(err error) (*Session, error) {
@@ -109,6 +110,34 @@ func Open(name string, inst *core.Instance, apps Apps, nameServers func() []stri
 	s.reader.Add(1)
 	go s.read()
 	return s, nil
+}
+
+// createCard tries again when Windows refuses. Leftovers of an earlier card with
+// the same ID can block it for good, and a new ID gets around them.
+func createCard[T any](create func(id *windows.GUID) (T, error), removeDriver func() error) (T, error) {
+	try := func(what string, id windows.GUID) (T, error) {
+		began := time.Now()
+		card, err := create(&id)
+		if applog.Step(what, began, err) == nil {
+			cardGUID = id // the next connection would wait for the same refusal
+		}
+		return card, err
+	}
+	card, err := try("create the card", cardGUID)
+	if err == nil {
+		return card, nil
+	}
+	id, idErr := windows.GenerateGUID()
+	if idErr != nil {
+		return card, err
+	}
+	if card, err = try("create the card with a new ID", id); err == nil {
+		return card, nil
+	}
+	// Windows keeps the driver if another program has a card.
+	began := time.Now()
+	_ = applog.Step("remove the card driver", began, removeDriver())
+	return try("create the card with a new driver", id)
 }
 
 func features(inst *core.Instance) (routing.Dispatcher, policy.Manager, error) {

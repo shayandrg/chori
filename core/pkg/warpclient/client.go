@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/choriconnect/chori-core/pkg/applog"
 )
 
 const (
@@ -94,6 +96,8 @@ type Options struct {
 	ipv6Delay      time.Duration
 	headStart      time.Duration
 	raceTimeout    time.Duration
+	watchEvery     time.Duration
+	watchPatience  time.Duration
 }
 
 // Client is a running WARP tunnel. Aether reconnects by itself when the path
@@ -111,7 +115,8 @@ type Client struct {
 	done   chan struct{}
 	childM sync.Mutex
 	child  *process
-	relay  *relay // only for WireGuard
+	revive sync.Mutex // one check that may restart Aether at a time
+	relay  *relay     // only for WireGuard
 }
 
 // Executable returns the bundled Aether binary.
@@ -553,11 +558,41 @@ const (
 	reviveTries   = 3
 	reviveTimeout = 3 * time.Second
 	reviveStart   = 10 * time.Second
+
+	watchEvery    = 20 * time.Second
+	watchPatience = 12 * time.Second // a busy tunnel can miss a check or two
+	watchPause    = 2 * time.Minute  // between restarts that did not help
 )
 
-// Revive starts Aether again if the tunnel carries nothing. Aether itself takes
-// very long to notice that the network dropped its connection.
-func (c *Client) Revive() {
+// Watch checks the tunnel until Stop and restarts Aether when it carries
+// nothing any more. Aether can sit on a dead connection without a word.
+func (c *Client) Watch() {
+	every, patience := c.opts.watchEvery, c.opts.watchPatience
+	if every == 0 {
+		every, patience = watchEvery, watchPatience
+	}
+	for pause := every; ; {
+		select {
+		case <-c.stop:
+			return
+		case <-time.After(pause):
+		}
+		if c.reviveAfter(patience) {
+			pause = every
+		} else {
+			pause = min(pause*2, watchPause)
+		}
+	}
+}
+
+// Revive is Watch's check right now, for when the VPN just took over.
+func (c *Client) Revive() { c.reviveAfter(reviveTimeout) }
+
+// reviveAfter restarts Aether if no check succeeds within wait, and reports
+// whether the tunnel works in the end.
+func (c *Client) reviveAfter(wait time.Duration) bool {
+	c.revive.Lock()
+	defer c.revive.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -567,11 +602,21 @@ func (c *Client) Revive() {
 		case <-ctx.Done():
 		}
 	}()
+	began := time.Now()
+	var last error
 	carries := func(limit time.Duration) bool {
 		for deadline := time.Now().Add(limit); ctx.Err() == nil; {
-			if c.Check(ctx, reviveTimeout) == nil {
+			err := c.Check(ctx, reviveTimeout)
+			if err == nil {
+				if last != nil {
+					applog.Logf("WARP check: works again after %v", time.Since(began).Round(time.Millisecond))
+				}
 				return true
 			}
+			if last == nil && ctx.Err() == nil {
+				applog.Logf("WARP check: no answer through WARP: %v", err)
+			}
+			last = err
 			if time.Now().After(deadline) {
 				return false
 			}
@@ -582,10 +627,9 @@ func (c *Client) Revive() {
 		}
 		return true // stopped, so there is nothing to revive
 	}
-	wait := reviveTimeout
 	for range reviveTries {
 		if carries(wait) {
-			return
+			return true
 		}
 		c.opts.OnLog("WARP carries nothing over " + c.Transport + " and will reconnect")
 		c.childM.Lock()
@@ -594,6 +638,7 @@ func (c *Client) Revive() {
 		_ = child.cmd.Process.Kill()
 		wait = reviveStart
 	}
+	return carries(wait)
 }
 
 func (c *Client) supervise(p *process) {

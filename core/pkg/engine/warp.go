@@ -109,6 +109,7 @@ func (e *Engine) settleWarp(next *warpclient.Client, st model.EngineStatus, err 
 		if err == nil && inUse {
 			e.stopWarp()
 			e.warp = next
+			go next.Watch()
 		} else {
 			next.Stop()
 		}
