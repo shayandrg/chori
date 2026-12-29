@@ -84,7 +84,7 @@ func checkUser(conn *net.UnixConn) error {
 func (s *session) handle(req request) error {
 	wait := 6 * time.Second
 	if req.Op == opState {
-		wait = 0
+		wait = 2 * time.Second
 	}
 	if err := s.claim(wait); err != nil {
 		return s.answer(reply{Error: err.Error(), Busy: errors.Is(err, ErrBusy)}, -1)
@@ -206,7 +206,9 @@ func (s *session) release() error {
 
 // end takes the routes and the DNS setting back.
 func (s *session) end() {
-	if s.tunnel != "" {
+	// The routes go away with the card. For a missing card, route would ask DNS
+	// for its name and wait.
+	if _, err := net.InterfaceByName(s.tunnel); err == nil {
 		for _, half := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 			_ = run("/sbin/route", "-q", "-n", "delete", "-inet", half, "-interface", s.tunnel)
 		}

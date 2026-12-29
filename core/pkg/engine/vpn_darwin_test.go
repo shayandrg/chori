@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
 	"github.com/choriconnect/chori-core/pkg/realcard"
@@ -53,6 +54,11 @@ func TestVPNLive(t *testing.T) {
 		fmt.Println("up")
 		select {}
 	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("chori's log:\n%s", applog.Text(12000))
+		}
+	}()
 	card := strconv.Itoa(int(realcard.Index(netip.MustParseAddr("1.1.1.1"))))
 	picked, other := newProbe(t, "picked", card), newProbe(t, "other", card)
 	picked.expect("before", free)

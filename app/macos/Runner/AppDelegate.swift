@@ -6,7 +6,7 @@ class AppDelegate: FlutterAppDelegate {
   private var tray: DesktopTray? { (mainFlutterWindow as? MainFlutterWindow)?.tray }
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
-    super.applicationDidFinishLaunching(notification)
+    // FlutterAppDelegate has no such method, so calling super would throw.
     if let menu = applicationMenu {
       let item = NSMenuItem(
         title: "Uninstall chori…", action: #selector(uninstall), keyEquivalent: "")

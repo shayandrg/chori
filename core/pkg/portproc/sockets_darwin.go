@@ -2,10 +2,12 @@ package portproc
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"slices"
 	"unsafe"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"golang.org/x/sys/unix"
 )
 
@@ -84,10 +86,8 @@ type Owner struct {
 // does any more.
 func OwnerOf(tcp bool, src, dst netip.AddrPort) Owner {
 	table, err := sockets(tcp)
-	if err != nil {
-		return Owner{}
-	}
 	found, ok := matching(table, src, dst)
+	applog.Changed(fmt.Sprint("owners ", tcp), "programs behind connections can be found, TCP=%v: %v, error %v", tcp, ok, err)
 	if !ok {
 		return Owner{}
 	}

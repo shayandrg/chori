@@ -76,7 +76,10 @@ jobs:
           name: macos
           path: dist/*
           if-no-files-found: error
+      - name: Network lookup test
+        run: cd core && go test ./pkg/portproc ./pkg/realcard ./pkg/machelper ./pkg/childproc -v -count=1
       - name: Leak test
+        if: ${{ !cancelled() }}
         timeout-minutes: 8
         env:
           CHORI_NET_TEST: 1
