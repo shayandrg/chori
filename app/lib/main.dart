@@ -8,9 +8,12 @@ import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 
 import 'models/models.dart';
 import 'services/activation.dart';
+import 'services/app_log.dart';
 import 'services/app_storage.dart';
 import 'services/core_client.dart';
 import 'services/daemon_launcher.dart';
+import 'services/live_log.dart';
+import 'services/log_request.dart';
 import 'services/desktop_tray.dart';
 import 'services/lan_ip.dart';
 import 'services/startup_service.dart';
@@ -23,15 +26,18 @@ import 'widgets/chain_list_panel.dart';
 import 'widgets/chori_logo.dart';
 import 'widgets/config_sheet.dart';
 import 'widgets/connection_deck.dart';
+import 'widgets/firewall_dialog.dart';
 import 'widgets/glass.dart';
 import 'widgets/glass_bottom_nav.dart';
 import 'widgets/route_share_dialog.dart';
+import 'widgets/logs_page.dart';
 import 'widgets/routing_page.dart';
 import 'widgets/tv_remote.dart';
 import 'widgets/update_button.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLog.catchErrors();
   await TvMode.detect();
   runApp(ChoriConnectApp(startInTray: args.contains('--startup')));
 }
@@ -135,6 +141,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // Center tab (index 1) is the main Connect page.
   int _currentTab = 1;
   bool _showingRouting = false;
+  LiveLog? _liveLog;
+  final FocusNode _logsRowFocus = FocusNode();
   final FocusNode _routingRowFocus = FocusNode();
 
   bool _initializing = true;
@@ -254,6 +262,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ValueNotifier<GeoDataStatus>(const GeoDataStatus());
   final ValueNotifier<int> _routingUiTick = ValueNotifier<int>(0);
   Timer? _settingsEffectTimer;
+  LogRequests? _logRequests;
   bool _pendingParseMainConfig = false;
   bool _pendingReconnectOnSettings = false;
   String? _connectedAndroidTunSignature;
@@ -275,6 +284,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _updates.start();
       _statusNotifier.addListener(_checkUpdateOnConnect);
     }
+    if (widget.activationService case final service?) {
+      _logRequests = LogRequests(
+        service: service,
+        device: '${Platform.operatingSystem} $kAppVersion'.trim(),
+        readLogs: _readLogs,
+        code: () => _settings.sendLogs ? ActiveConfigs.current?.code : null,
+        inBackground: () =>
+            _isMobile &&
+            WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed,
+        lastFile: () async {
+          final dir = (await resolveAppDataDir()).path;
+          return File('$dir${Platform.pathSeparator}last_log_request');
+        },
+      );
+    }
+  }
+
+  Iterable<CoreClient> _cores() => [?_client, ?_linuxTunClient];
+
+  Future<String> _readLogs() async {
+    final logs = <String>[];
+    for (final core in _cores()) {
+      try {
+        logs.add(await core.diagnostics());
+      } catch (e) {
+        logs.add('A core did not answer: $e');
+      }
+    }
+    if (logs.isEmpty) logs.add('The core is not running. $_initError');
+    return [...logs, AppLog.waiting].join('\n');
   }
 
   bool get _isMobile =>
@@ -284,6 +323,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _checkUpdateOnConnect() {
     final connected = _statusNotifier.value.connected;
     if (connected && !_updateSawConnected) unawaited(_updates.check());
+    if (connected != _updateSawConnected) {
+      // The open connection does not survive the change of route.
+      widget.activationService?.closePolling();
+      unawaited(_logRequests?.run());
+    }
     _updateSawConnected = connected;
   }
 
@@ -409,6 +453,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     _disposed = true;
     _routingRowFocus.dispose();
+    _logsRowFocus.dispose();
+    _logRequests?.stop();
+    AppLog.sink = null;
     _settingsEffectTimer?.cancel();
     _persistDebounceTimer?.cancel();
     _uiCoalesceTimer?.cancel();
@@ -1139,6 +1186,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         _client = CoreClient(endpoint);
       }
+      AppLog.sink = (text) => _client!.addLog(text);
       _launcher.onDied = () => unawaited(_reviveCore());
       _linuxTunLauncher.onDied = () => unawaited(_reviveCore(tunnel: true));
 
@@ -1705,6 +1753,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _initializing = false;
       });
       _syncTrayState();
+      unawaited(_logRequests?.run());
 
       if (Platform.isAndroid) {
         _tile.setMethodCallHandler((call) async {
@@ -1733,6 +1782,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _initializing = false;
         _initError = e.toString();
       });
+      AppLog.add('The core did not start: $e');
+      unawaited(_logRequests?.run());
     }
   }
 
@@ -2596,6 +2647,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _firewallOpen = false;
+
+  /// Returns once the Windows popup is open. Connecting goes on meanwhile, so
+  /// nobody has to answer before a connection at startup works.
+  Future<void> _checkFirewall() async {
+    final sharing = _settings.allowLan;
+    Future<FirewallState> relevant(Future<FirewallState> state) async =>
+        (await state).when(sharing: sharing);
+    final client = _client;
+    if (client == null || _firewallOpen) return;
+    _firewallOpen = true;
+    try {
+      var state = await relevant(client.getFirewall());
+      if (state.incoming) state = await relevant(client.askFirewall());
+      if (!state.blocked || !mounted || _disposed) {
+        _firewallOpen = false;
+        return;
+      }
+      unawaited(
+        showFirewallDialog(
+          context,
+          state: state,
+          load: () => relevant(client.getFirewall()),
+          ask: () => relevant(client.askFirewall()),
+          allowOutgoing: () => relevant(client.allowOutgoing()),
+        ).whenComplete(() => _firewallOpen = false),
+      );
+    } catch (_) {
+      // The core logs the rules, so a failed check must not stop connecting.
+      _firewallOpen = false;
+    }
+  }
+
   Future<String?> _checkActivationForConnect() async {
     final service = widget.activationService;
     final current = ActiveConfigs.current;
@@ -2775,6 +2859,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (var wait = 1; ; wait = math.min(wait * 2, 30)) {
         try {
           _client!.moveTo(await _launcher.start());
+          AppLog.add('The core had stopped and runs again');
           break;
         } catch (e) {
           if (!mounted || _disposed || _shuttingDown) return;
@@ -3033,19 +3118,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
 
       try {
+        void giveUp() {
+          _connectInFlight = false;
+          _inFlightTargetSpeed = 0;
+          if (_busyConnecting) {
+            setState(() => _busyConnecting = false);
+            _routingUiTick.value++;
+            _syncTrayState();
+          }
+        }
+
+        // A route change alone needs no new answer.
+        if (Platform.isWindows &&
+            widget.clientOverride == null &&
+            (!isHotSwap || (_settings.allowLan && !_status.allowLan))) {
+          await _checkFirewall();
+          if (!mounted || _disposed) return;
+          if (_connectEpoch != startEpoch) return giveUp();
+        }
         if (!isHotSwap) {
           final disabledMsg = await _checkActivationForConnect();
           if (!mounted || _disposed) return;
-          if (_connectEpoch != startEpoch) {
-            _connectInFlight = false;
-            _inFlightTargetSpeed = 0;
-            if (_busyConnecting) {
-              setState(() => _busyConnecting = false);
-              _routingUiTick.value++;
-              _syncTrayState();
-            }
-            return;
-          }
+          if (_connectEpoch != startEpoch) return giveUp();
           if (disabledMsg != null) {
             _pendingConnectChain = null;
             _pendingConnectMode = null;
@@ -3588,6 +3682,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _currentTab = 2;
       _showingRouting = false;
+      _liveLog = null;
       _focusProxyPortTrigger++;
     });
   }
@@ -4195,6 +4290,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         speedTimeoutMs: result.speedTimeoutMs,
         proxyPort: result.proxyPort,
         allowLan: result.allowLan,
+        sendLogs: result.sendLogs,
         runAtStartup: result.runAtStartup,
         closeBehavior: result.closeBehavior,
       );
@@ -4543,6 +4639,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  void _openLogsPage() {
+    if (!mounted) return;
+    setState(() => _liveLog = LiveLog(_cores));
+  }
+
+  void _closeLogsPage() {
+    if (!mounted) return;
+    setState(() => _liveLog = null);
+    if (!TvMode.active) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _logsRowFocus.requestFocus();
+    });
+  }
+
   Future<void> _syncStartupSetting(bool enabled) async {
     try {
       await StartupService.instance.setEnabled(enabled);
@@ -4631,13 +4741,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final bool ready = !_initializing && !_shuttingDown && _initError.isEmpty;
     final bool inRouting = _showingRouting && _currentTab == 2;
+    final bool inLogs = _liveLog != null && _currentTab == 2;
 
     return PopScope(
-      canPop: !inRouting && (!TvMode.active || _currentTab == 1),
+      canPop: !inRouting && !inLogs && (!TvMode.active || _currentTab == 1),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop || !mounted) return;
         if (inRouting) {
           _closeRoutingPage();
+        } else if (inLogs) {
+          _closeLogsPage();
         } else {
           _changeTab(1);
         }
@@ -4652,8 +4765,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final leavingSettings = _currentTab == 2 && idx != 2;
     setState(() {
-      if (idx == 2 && _currentTab == 2 && _showingRouting) {
+      if (idx == 2 && _currentTab == 2) {
         _showingRouting = false;
+        _liveLog = null;
       }
       _currentTab = idx;
     });
@@ -4997,6 +5111,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onOpenImport: () => setState(() {
               _currentTab = 2;
               _showingRouting = false;
+              _liveLog = null;
             }),
           ),
         ),
@@ -5094,15 +5209,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onGoToSettings: () => setState(() {
                 _currentTab = 2;
                 _showingRouting = false;
+                _liveLog = null;
               }),
               onOpenProxyPortSettings: _goToProxyPortSettings,
               showModePicker: !_isMobile,
             ),
           ),
         ),
-        // 2: Settings (Right) & Routing subpage
+        // 2: Settings (Right) & its subpages
         RepaintBoundary(
-          child: _showingRouting
+          child: _liveLog != null
+              ? LogsPage(
+                  load: _liveLog!.next,
+                  onBack: _closeLogsPage,
+                  isVisible: _windowVisible && _currentTab == 2,
+                )
+              : _showingRouting
               ? ListenableBuilder(
                   listenable: Listenable.merge([
                     _geoStatusNotifier,
@@ -5150,6 +5272,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     showTunnelMode: _isMobile,
                     onOpenRouting: _openRoutingPage,
                     routingFocus: _routingRowFocus,
+                    onOpenLogs: _openLogsPage,
+                    logsFocus: _logsRowFocus,
                     vpnBlock: Platform.isAndroid && TvMode.hasVpnSettings
                         ? VpnBlockSetting(
                             vpnRunning: _status.connected,

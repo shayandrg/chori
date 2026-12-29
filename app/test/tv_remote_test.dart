@@ -7,6 +7,7 @@ import 'package:chori_connect/models/models.dart';
 import 'package:chori_connect/services/core_client.dart';
 import 'package:chori_connect/services/tv_mode.dart';
 import 'package:chori_connect/widgets/glass_bottom_nav.dart';
+import 'package:chori_connect/widgets/logs_page.dart';
 import 'package:chori_connect/widgets/tv_remote.dart';
 
 class _IdleCore extends CoreClient {
@@ -14,6 +15,10 @@ class _IdleCore extends CoreClient {
 
   @override
   Future<EngineStatus> getStatus() async => const EngineStatus();
+
+  @override
+  Future<({List<String> lines, int next, int run})> logLines(int after) async =>
+      (lines: ['2026-12-29 10:00:00.000 hello'], next: 1, run: 1);
 }
 
 Future<void> _press(WidgetTester tester, LogicalKeyboardKey key) async {
@@ -340,5 +345,45 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 400));
     expect(tab(), 1);
+  });
+
+  testWidgets('the Logs page opens from Settings and closes again', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ChoriConnectApp(clientOverride: _IdleCore(), isMobileOverride: false),
+    );
+    Future<void> settle() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    final nav = find.byKey(const ValueKey('nav_settings'));
+    for (var i = 0; i < 60 && nav.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final row = find.byKey(const ValueKey('open_logs_row'));
+    final page = find.byType(LogsPage);
+    await tester.tap(nav);
+    await settle();
+    for (final leave in [
+      () => tester.tap(find.byKey(const ValueKey('logs_back_button'))),
+      () => tester.tap(nav),
+      () => tester.binding.handlePopRoute(),
+    ]) {
+      await tester.ensureVisible(row);
+      await settle();
+      await tester.tap(row);
+      await settle();
+      expect(page, findsOneWidget);
+      expect(find.text('10:00:00.000 hello'), findsOneWidget);
+      await leave();
+      await settle();
+      expect(page, findsNothing);
+    }
   });
 }

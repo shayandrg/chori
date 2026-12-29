@@ -9,7 +9,10 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
+	"github.com/choriconnect/chori-core/pkg/diag"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/server"
@@ -96,6 +99,8 @@ func StartDaemon() (string, error) {
 		})
 		return string(b), nil
 	}
+	_ = diag.OpenLog()
+	applog.Logf("======== chori started")
 	eng = engine.New()
 	eng.SetTunnelLostHook(func() {
 		mu.Lock()
@@ -146,7 +151,9 @@ func ConnectWithRequestJSON(reqJSON string) (string, error) {
 	if err := json.Unmarshal([]byte(reqJSON), &req); err != nil {
 		return "", err
 	}
+	began := time.Now()
 	st, err := e.Connect(req)
+	_ = applog.Step("connect, "+string(st.Mode)+" "+st.ActiveLabel, began, err)
 	b, _ := json.Marshal(st)
 	return string(b), err
 }

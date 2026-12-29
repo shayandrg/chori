@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/choriconnect/chori-core/pkg/winvpn"
 	"github.com/xtls/xray-core/core"
@@ -50,6 +51,7 @@ func (m *windowsTunManager) IsElevated() bool {
 }
 
 func (m *windowsTunManager) PrepareBeforeStart(tunName string, tunFD int) (int32, string, error) {
+	applog.Logf("---- VPN start: administrator=%v, card already up=%v", m.IsElevated(), m.session() != nil)
 	if !m.IsElevated() {
 		return 0, "", errors.New("administrator privileges are required for System VPN mode on Windows")
 	}
@@ -61,10 +63,16 @@ func (m *windowsTunManager) PrepareBeforeStart(tunName string, tunFD int) (int32
 	// A network that just came up needs a moment.
 	for range 20 {
 		if m.PhysicalInterfaceIndex() != 0 {
+			if m.session() == nil {
+				logNetwork("before the VPN")
+				go logFirewallRules()
+				go logWaysOut("started before the VPN")
+			}
 			return 0, "", nil
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+	logNetwork("without a way out")
 	return 0, "", errors.New("this PC has no internet connection")
 }
 
@@ -154,7 +162,13 @@ func (m *windowsTunManager) allow(sess *winvpn.Session) error {
 	return m.gate.allow(append(luids, sess.LUID()))
 }
 
-func (m *windowsTunManager) AttachCore(instAny any) error {
+func (m *windowsTunManager) AttachCore(instAny any) (err error) {
+	defer func() {
+		if err != nil {
+			applog.Logf("VPN start FAILED: %v", err)
+			go logSystemOnce.Do(logSystem)
+		}
+	}()
 	inst, ok := instAny.(*core.Instance)
 	if !ok || inst == nil {
 		return errors.New("invalid xray core instance for the VPN")
@@ -163,12 +177,13 @@ func (m *windowsTunManager) AttachCore(instAny any) error {
 	defer m.ops.Unlock()
 
 	// Apps are blocked from here until the card carries their traffic.
+	began := time.Now()
 	apps, err := m.lock()
-	if err != nil {
+	if applog.Step("block apps until the card is ready", began, err) != nil {
 		return err
 	}
 	if sess := m.session(); sess != nil {
-		if sess.SwapCore(inst, apps) == nil {
+		if applog.Step("keep the card for a new connection", time.Now(), sess.SwapCore(inst, apps)) == nil {
 			return m.unlock(sess)
 		}
 		m.closeSession()
@@ -183,16 +198,19 @@ func (m *windowsTunManager) AttachCore(instAny any) error {
 	m.sess, m.stop = sess, stop
 	m.mu.Unlock()
 	err = func() error {
-		if err := m.unlock(sess); err != nil {
+		began := time.Now()
+		if err := applog.Step("let apps use the card", began, m.unlock(sess)); err != nil {
 			return err
 		}
-		return sess.Route()
+		began = time.Now()
+		return applog.Step("send this PC's traffic to the card", began, sess.Route())
 	}()
 	if err != nil {
 		m.closeSession()
 		return err
 	}
 	go m.watch(sess, stop)
+	go m.logCapture(stop, sess.Traffic)
 	return nil
 }
 
@@ -218,7 +236,9 @@ func (m *windowsTunManager) watch(sess *winvpn.Session, stop <-chan struct{}) {
 				go apps.searchFolders(stop)
 			}
 		}
-		_ = m.allow(sess)
+		if err := m.allow(sess); err != nil {
+			applog.Changed("allow", "firewall update: %v", err)
+		}
 		select {
 		case <-stop:
 			return
@@ -269,6 +289,7 @@ func (m *windowsTunManager) UpdateHopRoute(hopIP string) error {
 // Block keeps the card, because traffic from WSL and virtual machines does not
 // pass the firewall engine, and because apps that were not selected use it too.
 func (m *windowsTunManager) Block() error {
+	applog.Logf("VPN dropped, apps stay blocked")
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	apps, err := m.lock()
@@ -288,6 +309,7 @@ func (m *windowsTunManager) Block() error {
 }
 
 func (m *windowsTunManager) Teardown() error {
+	applog.Logf("---- VPN stop")
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	err := m.closeSession()
@@ -311,7 +333,9 @@ func (m *windowsTunManager) SelectedOnly() bool { return m.gate.selectedOnly() }
 
 func (m *windowsTunManager) VerifyTunnelHealth() error {
 	if sess := m.session(); sess != nil {
-		return sess.Health()
+		err := sess.Health()
+		applog.Changed("health", "card health: %v", err)
+		return err
 	}
 	return nil
 }

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
+	"github.com/choriconnect/chori-core/pkg/diag"
 	"github.com/choriconnect/chori-core/pkg/engine"
 )
 
@@ -17,7 +19,7 @@ import (
 // to <diagDir>/dump-<pid>-<time>.txt whenever <diagDir>/dump-now appears, then
 // deletes the trigger. It opens no listener, so it exposes nothing new.
 func watchDiagTrigger(eng *engine.Engine) {
-	dir := diagDir()
+	dir := diag.Dir()
 	if dir == "" {
 		return
 	}
@@ -59,7 +61,7 @@ func diagReconnect(eng *engine.Engine, dir string) {
 // dumpOnDisconnect records the tunnel's state right before a user disconnect,
 // so a stall "fixed" by Disconnect/Connect leaves evidence of the stalled instance.
 func dumpOnDisconnect(eng *engine.Engine) {
-	if dir := diagDir(); dir != "" {
+	if dir := diag.Dir(); dir != "" {
 		eng.SetPreDisconnectHook(func() {
 			if !eng.Status().Connected {
 				return
@@ -82,17 +84,9 @@ func dumpOnDisconnect(eng *engine.Engine) {
 // dumpOnQuit records the engine's state right before shutdown, so a stall the
 // user "fixes" by quitting still leaves evidence behind.
 func dumpOnQuit(eng *engine.Engine) {
-	if dir := diagDir(); dir != "" {
+	if dir := diag.Dir(); dir != "" {
 		writeDiagDump(eng, dir, "quit")
 	}
-}
-
-func diagDir() string {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(base, "chori", "diag")
 }
 
 const maxDiagDumps = 12
@@ -128,20 +122,9 @@ func writeDiagDump(eng *engine.Engine, dir, kind string) {
 	}
 	defer f.Close()
 
-	// Status takes the engine lock and the logs can be large; on a starved CPU
-	// either can be slow, so time out instead of holding up the dump.
-	header := make(chan string, 1)
-	go func() {
-		st, _ := json.MarshalIndent(eng.Status(), "", "  ")
-		logs, _ := json.MarshalIndent(eng.RecentLogs(), "", "  ")
-		header <- fmt.Sprintf("== status ==\n%s\n\n== recent xray logs ==\n%s\n\n", st, logs)
-	}()
-	select {
-	case h := <-header:
-		fmt.Fprint(f, h)
-	case <-time.After(3 * time.Second):
-		fmt.Fprint(f, "== status ==\nTIMED OUT after 3s (engine lock held or CPU starved)\n\n")
-	}
+	logs, _ := json.MarshalIndent(eng.RecentLogs(), "", "  ")
+	fmt.Fprintf(f, "== status ==\n%s\n\n== recent xray logs ==\n%s\n\n", diag.Status(eng), logs)
+	fmt.Fprintf(f, "== log ==\n%s\n", applog.Text(256<<10))
 
 	fmt.Fprintf(f, "== goroutines ==\n")
 	_, _ = stacks.WriteTo(f)

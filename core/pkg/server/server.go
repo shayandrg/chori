@@ -6,13 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
+	"github.com/choriconnect/chori-core/pkg/diag"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
+	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
 type Server struct {
@@ -21,6 +26,15 @@ type Server struct {
 	Addr   string
 	ln     net.Listener
 	httpSv *http.Server
+}
+
+func writeFirewall(w http.ResponseWriter, do func() (tun.FirewallState, error)) {
+	st, err := do()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func Start(eng *engine.Engine, addr string) (*Server, error) {
@@ -115,6 +129,34 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("GET /api/log", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		lines, next := applog.Since(after)
+		writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "next": next, "run": applog.Run})
+	}))
+	mux.HandleFunc("POST /api/log", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		applog.Foreign("app", body.Text)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("GET /api/diag", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"text": diag.Report(eng)})
+	}))
+	mux.HandleFunc("GET /api/firewall", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeFirewall(w, tun.CheckFirewall)
+	}))
+	mux.HandleFunc("POST /api/firewall/ask", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeFirewall(w, tun.AskFirewall)
+	}))
+	mux.HandleFunc("POST /api/firewall/allow-outgoing", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		writeFirewall(w, tun.AllowOutgoing)
+	}))
 	mux.HandleFunc("/api/port/free", s.auth(s.handlePortFree))
 	mux.HandleFunc("/api/main-config", s.auth(s.handleMainConfig))
 	mux.HandleFunc("/api/geodata/status", s.auth(s.handleGeoDataStatus))
@@ -164,9 +206,45 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r)
+		if r.Method != http.MethodPost || r.URL.Path == "/api/log" {
+			next(w, r)
+			return
+		}
+		began := time.Now()
+		answer := &answerWriter{ResponseWriter: w, code: http.StatusOK}
+		next(answer, r)
+		line := fmt.Sprintf("%s: %d after %v", strings.TrimPrefix(r.URL.Path, "/api/"), answer.code, time.Since(began).Round(time.Millisecond))
+		if answer.code != http.StatusOK {
+			line += " " + strings.TrimSpace(string(answer.start))
+		} else if r.URL.Path == "/api/connect" {
+			st := s.Engine.Status()
+			line += fmt.Sprintf(", %s over %s", st.Mode, st.ActiveLabel)
+		}
+		applog.Foreign("app asked", line)
 	}
 }
+
+// answerWriter remembers how a request ended, for the log.
+type answerWriter struct {
+	http.ResponseWriter
+	code  int
+	start []byte
+}
+
+func (w *answerWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *answerWriter) Write(p []byte) (int, error) {
+	if room := 400 - len(w.start); room > 0 {
+		w.start = append(w.start, p[:min(room, len(p))]...)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// Unwrap gives http.ResponseController the real writer.
+func (w *answerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})

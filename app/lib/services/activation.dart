@@ -216,7 +216,7 @@ class ActivationService {
       if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 1));
       Map<String, dynamic> json;
       try {
-        json = await _post(code).timeout(timeout);
+        json = await _post({'code': code}).timeout(timeout);
       } catch (_) {
         continue;
       }
@@ -233,15 +233,69 @@ class ActivationService {
     throw const ActivationException(ActivationFailure.network);
   }
 
+  HttpClient? _polling;
+
+  void closePolling() {
+    _polling?.close(force: true);
+    _polling = null;
+  }
+
+  /// The ID of the admin's open request for this user's logs, or '', and the
+  /// seconds to wait before asking again. Also shows the admin who is online.
+  Future<({String id, int? next})> pendingLogRequest(
+    String code,
+    String device,
+  ) async {
+    // One open connection, because a new one for each question costs far more
+    // data than the question.
+    final http = _polling ??= HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..idleTimeout = const Duration(seconds: 90);
+    try {
+      final json = await _post({
+        'code': code,
+        'service': 'logs',
+        'device': device,
+      }, http: http).timeout(const Duration(seconds: 30));
+      return (
+        id: json['request'] as String? ?? '',
+        next: json['next'] as int?,
+      );
+    } catch (_) {
+      closePolling();
+      rethrow;
+    }
+  }
+
+  Future<void> sendLogs(
+    String code,
+    String request,
+    String device,
+    List<int> gzipped,
+  ) async {
+    final json = await _post({
+      'code': code,
+      'service': 'logs',
+      'request': request,
+      'device': device,
+      'data': base64Encode(gzipped),
+    }).timeout(const Duration(minutes: 2));
+    if (json['ok'] != true) throw const HttpException('logs were refused');
+  }
+
   /// Apps Script answers a POST with a 302 that must be followed with a GET.
-  Future<Map<String, dynamic>> _post(String code) async {
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+  Future<Map<String, dynamic>> _post(
+    Map<String, dynamic> body, {
+    HttpClient? http,
+  }) async {
+    final own = http == null;
+    http ??= HttpClient()..connectionTimeout = const Duration(seconds: 12);
     try {
       var uri = Uri.parse(url);
       var request = await http.postUrl(uri);
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
-      request.write(jsonEncode({'code': code}));
+      request.add(utf8.encode(jsonEncode(body)));
       var response = await request.close();
       // response.isRedirect is false for a POST answered with 302.
       const redirects = {301, 302, 303, 307, 308};
@@ -258,13 +312,13 @@ class ActivationService {
         request.followRedirects = false;
         response = await request.close();
       }
-      final body = await response.transform(utf8.decoder).join();
+      final answer = await response.transform(utf8.decoder).join();
       if (response.statusCode != 200) {
         throw HttpException('HTTP ${response.statusCode}');
       }
-      return jsonDecode(body) as Map<String, dynamic>;
+      return jsonDecode(answer) as Map<String, dynamic>;
     } finally {
-      http.close(force: true);
+      if (own) http.close(force: true);
     }
   }
 }

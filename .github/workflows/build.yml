@@ -145,6 +145,22 @@ jobs:
           if (Test-Path "$dir\chori.exe") { throw "Old copy was left behind" }
           if ((Get-Process chori).Path -ne "$new\chori.exe") { throw "App did not open from the new folder" }
           "Moved to $new"
+
+          $data = "$env:APPDATA\ChoriConnect", "$env:APPDATA\Chori", "$env:LOCALAPPDATA\chori"
+          if (-not (Test-Path $data[0])) { throw "Moving the app lost its settings" }
+          $data | ForEach-Object { New-Item -ItemType Directory -Force "$_\left" | Out-Null }
+          New-Item -Force HKCU:\Software\ChoriConnect | Out-Null
+          netsh advfirewall firewall add rule name=chori-core dir=in action=block "program=$new\chori-core.exe" | Out-Null
+          $uninstaller = (Get-ItemProperty "HKLM:\$key").UninstallString.Trim('"')
+          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLEAN'
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep 1
+            $left = @($data + $new + "HKCU:\Software\ChoriConnect" + "HKLM:\$key" | Where-Object { Test-Path $_ })
+            $rules = @(Get-NetFirewallApplicationFilter -Program "$new\chori-core.exe" -ErrorAction SilentlyContinue)
+          } while (($left -or $rules) -and (Get-Date) -lt $deadline)
+          if ($left -or $rules) { throw "Uninstalling left $left, $($rules.Count) firewall rules" }
+          "Uninstalled without leftovers"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows

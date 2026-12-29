@@ -2,17 +2,22 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
+	"github.com/choriconnect/chori-core/pkg/diag"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/server"
+	"github.com/choriconnect/chori-core/pkg/sysproxy"
 	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
@@ -20,7 +25,22 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address for local control API")
 	watchStdin := flag.Bool("watch-stdin", false, "exit cleanly when stdin closes (parent GUI exited)")
 	unblock := flag.Bool("unblock", false, "give apps their network back after a crash in VPN mode, then exit")
+	clean := flag.Bool("clean", false, "undo every change to the system before chori is uninstalled, then exit")
+	askFirewall := flag.Bool(tun.AskFirewallFlag, false, "make Windows Firewall ask about chori-core, until stdin closes")
 	flag.Parse()
+	if *askFirewall {
+		if err := tun.WaitForFirewallAnswer(os.Stdin); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if *clean {
+		if err := errors.Join(sysproxy.New().Clear(), tun.RemoveTraces()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *unblock {
 		mgr := tun.New()
 		if !mgr.Blocked() {
@@ -33,6 +53,12 @@ func main() {
 		return
 	}
 
+	if err := diag.OpenLog(); err != nil {
+		applog.Logf("no log file: %v", err)
+	}
+	applog.Logf("======== chori-core started, process %d", os.Getpid())
+	defer applog.Logf("chori-core stopped")
+	log.SetOutput(io.MultiWriter(applog.Writer{}, os.Stderr))
 	eng := engine.New()
 	var closeOnce sync.Once
 	safeClose := func() {

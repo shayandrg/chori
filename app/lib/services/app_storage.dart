@@ -18,6 +18,7 @@ const int kDefaultPingTimeoutMs = 3200;
 const int kDefaultSpeedTimeoutMs = 10000;
 const int kDefaultProxyPort = 2020;
 const bool kDefaultAllowLan = true;
+const bool kDefaultSendLogs = true;
 const bool kDefaultRunAtStartup = false;
 const CloseButtonBehavior kDefaultCloseBehavior =
     CloseButtonBehavior.minimizeToTray;
@@ -38,6 +39,7 @@ class AppSettingsData {
     this.speedTimeoutMs = kDefaultSpeedTimeoutMs,
     this.proxyPort = kDefaultProxyPort,
     this.allowLan = kDefaultAllowLan,
+    this.sendLogs = kDefaultSendLogs,
     this.runAtStartup = kDefaultRunAtStartup,
     this.closeBehavior = kDefaultCloseBehavior,
     this.routing = kDefaultIranDirectRouting,
@@ -58,6 +60,7 @@ class AppSettingsData {
   final int speedTimeoutMs;
   final int proxyPort;
   final bool allowLan;
+  final bool sendLogs;
   final bool runAtStartup;
   final CloseButtonBehavior closeBehavior;
   final RoutingConfig routing;
@@ -78,6 +81,7 @@ class AppSettingsData {
     int? speedTimeoutMs,
     int? proxyPort,
     bool? allowLan,
+    bool? sendLogs,
     bool? runAtStartup,
     CloseButtonBehavior? closeBehavior,
     RoutingConfig? routing,
@@ -98,6 +102,7 @@ class AppSettingsData {
       speedTimeoutMs: speedTimeoutMs ?? this.speedTimeoutMs,
       proxyPort: proxyPort ?? this.proxyPort,
       allowLan: allowLan ?? this.allowLan,
+      sendLogs: sendLogs ?? this.sendLogs,
       runAtStartup: runAtStartup ?? this.runAtStartup,
       closeBehavior: closeBehavior ?? this.closeBehavior,
       routing: routing ?? this.routing,
@@ -157,6 +162,7 @@ class AppSettingsData {
           ? rawPort
           : kDefaultProxyPort,
       allowLan: (json['allowLan'] as bool?) ?? kDefaultAllowLan,
+      sendLogs: (json['sendLogs'] as bool?) ?? kDefaultSendLogs,
       runAtStartup: (json['runAtStartup'] as bool?) ?? kDefaultRunAtStartup,
       closeBehavior: CloseButtonBehavior.fromWire(
         json['closeBehavior'] as String?,
@@ -188,6 +194,7 @@ class AppSettingsData {
     'speedTimeoutMs': speedTimeoutMs,
     'proxyPort': proxyPort,
     'allowLan': allowLan,
+    'sendLogs': sendLogs,
     'runAtStartup': runAtStartup,
     'closeBehavior': closeBehavior.wireValue,
     'routing': routing.toJson(),

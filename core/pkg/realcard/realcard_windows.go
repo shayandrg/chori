@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
@@ -96,6 +98,21 @@ func currentRoutes() ([]route, error) {
 	return fresh, nil
 }
 
+// Ways lists the interfaces with a default route, except chori's card.
+func Ways(v4 bool) []uint32 {
+	all, err := currentRoutes()
+	if err != nil {
+		return nil
+	}
+	var ways []uint32
+	for _, r := range all {
+		if r.luid != card.Load() && r.prefix.Bits() == 0 && r.prefix.Addr().Is4() == v4 && !slices.Contains(ways, r.index) {
+			ways = append(ways, r.index)
+		}
+	}
+	return ways
+}
+
 // Index is the interface that leads to dst without chori's card, or 0.
 func Index(dst netip.Addr) uint32 {
 	r, ok := routeTo(dst)
@@ -125,12 +142,15 @@ func bind(c syscall.RawConn, dst netip.Addr) error {
 	}
 	r, ok := routeTo(dst)
 	if !ok {
+		applog.Changed(fmt.Sprint("way ", dst.Is4()), "no network card leads to an address, IPv4=%v", dst.Is4())
 		return fmt.Errorf("no network leads to %s", dst)
 	}
 	if r.index == loopbackIndex {
 		return nil
 	}
-	return Bind(c, r.index, dst.Is4())
+	err := Bind(c, r.index, dst.Is4())
+	applog.Changed(fmt.Sprint("way ", dst.Is4()), "chori's own connections use card %d, route %s metric %d: %v", r.index, r.prefix, r.metric, err)
+	return err
 }
 
 // Bind ties a socket to an interface.

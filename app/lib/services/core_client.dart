@@ -22,6 +22,28 @@ class DaemonEndpoint {
   final String token;
 }
 
+/// What Windows Firewall refuses to chori.
+class FirewallState {
+  const FirewallState({this.incoming = false, this.outgoing = false});
+
+  factory FirewallState.fromJson(Map<String, dynamic> json) => FirewallState(
+    incoming: json['in'] == true,
+    outgoing: json['out'] == true,
+  );
+
+  /// chori-core was not accepted in the popup Windows shows.
+  final bool incoming;
+
+  /// A rule stops connections to the internet.
+  final bool outgoing;
+
+  bool get blocked => incoming || outgoing;
+
+  /// Only sharing takes incoming connections. The VPN works without them.
+  FirewallState when({required bool sharing}) =>
+      FirewallState(incoming: incoming && sharing, outgoing: outgoing);
+}
+
 class CoreClient {
   CoreClient(this.endpoint)
     : _http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
@@ -491,6 +513,39 @@ class CoreClient {
       },
     );
   }
+
+  /// The logs without the sites the user visits.
+  Future<String> diagnostics() async =>
+      (await _request('GET', '/api/diag'))['text'] as String;
+
+  /// The log from line [after] on, the number of the line after those, and
+  /// which run of the core counts them.
+  Future<({List<String> lines, int next, int run})> logLines(int after) async {
+    final json = await _request('GET', '/api/log', query: {'after': '$after'});
+    return (
+      lines: (json['lines'] as List).cast<String>(),
+      next: json['next'] as int,
+      run: json['run'] as int,
+    );
+  }
+
+  Future<void> addLog(String text) =>
+      _request('POST', '/api/log', body: {'text': text});
+
+  Future<FirewallState> getFirewall() async =>
+      FirewallState.fromJson(await _request('GET', '/api/firewall'));
+
+  /// Makes Windows show its firewall popup for chori-core again.
+  Future<FirewallState> askFirewall() async =>
+      FirewallState.fromJson(await _request('POST', '/api/firewall/ask'));
+
+  Future<FirewallState> allowOutgoing() async => FirewallState.fromJson(
+    await _request(
+      'POST',
+      '/api/firewall/allow-outgoing',
+      timeout: const Duration(seconds: 30),
+    ),
+  );
 
   Future<PortFreeResult> freePort({
     required int port,

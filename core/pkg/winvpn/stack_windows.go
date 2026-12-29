@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
@@ -54,13 +55,15 @@ type gvisorBridge struct {
 	policyMgr  policy.Manager
 	onWriteL3  func(l3 []byte)
 
-	ep          *linkEndpoint
-	stack       *stack.Stack
-	udpHandler  *udpConnHandler
-	mu          sync.Mutex
-	closed      bool
-	activeConns map[net.Conn]tcpip.Endpoint
-	ownConns    map[net.Conn]tcpip.Endpoint // chori's own, kept when the tunnel changes
+	ep                               *linkEndpoint
+	stack                            *stack.Stack
+	udpHandler                       *udpConnHandler
+	mu                               sync.Mutex
+	closed                           bool
+	activeConns                      map[net.Conn]tcpip.Endpoint
+	tunneled, direct, owned, refused atomic.Int64 // connections, for the log
+
+	ownConns map[net.Conn]tcpip.Endpoint // chori's own, kept when the tunnel changes
 
 	programs programs
 	apps     Apps
@@ -240,6 +243,16 @@ func (b *gvisorBridge) handleConnection(conn net.Conn, ep tcpip.Endpoint, destin
 	b.coreMu.RUnlock()
 
 	flow := b.programs.judge(b.life, origConn, addrPort(from), destination, apps, disp != nil)
+	switch {
+	case flow.verdict == drop:
+		b.refused.Add(1)
+	case flow.own:
+		b.owned.Add(1)
+	case flow.verdict == relay:
+		b.direct.Add(1)
+	default:
+		b.tunneled.Add(1)
+	}
 	switch flow.verdict {
 	case drop:
 		if ep != nil {
@@ -380,6 +393,13 @@ func (b *gvisorBridge) relay(conn net.Conn, ep tcpip.Endpoint, destination xnet.
 			return
 		}
 		dst = netip.AddrPortFrom(server, dst.Port())
+	}
+	if own {
+		began := time.Now()
+		applog.Logf("chori's own %s %s -> %s came in over the card", destination.Network.SystemString(), conn.RemoteAddr(), dst)
+		defer func() {
+			applog.Logf("chori's own %s -> %s ended after %v", destination.Network.SystemString(), dst, time.Since(began).Round(time.Millisecond))
+		}()
 	}
 	relayDirect(b.life, conn, dst, destination.Network)
 }

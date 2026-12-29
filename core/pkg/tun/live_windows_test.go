@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
@@ -173,6 +174,9 @@ func TestLiveHelper(t *testing.T) {
 				err = m.VerifyTunnelHealth()
 			case "down":
 				err = m.Teardown()
+				if path := os.Getenv("CHORI_LIVE_LOG"); path != "" {
+					_ = os.WriteFile(path, []byte(applog.Text(1 << 20)), 0o600)
+				}
 			}
 			fmt.Printf("done %v\n", err)
 		}

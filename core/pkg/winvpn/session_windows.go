@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/policy"
@@ -53,6 +54,7 @@ type Session struct {
 	reader  sync.WaitGroup
 	routed  atomic.Bool
 	failed  atomic.Pointer[error]
+	count   counters
 
 	mu     sync.RWMutex // held for reading while a packet is written
 	ring   wintun.Session
@@ -66,18 +68,27 @@ func Open(name string, inst *core.Instance, apps Apps, nameServers func() []stri
 	if err != nil {
 		return nil, err
 	}
+	began := time.Now()
 	adapter, err := wintun.CreateAdapter(name, cardKind, &cardGUID)
+	_ = applog.Step("create the card", began, err)
+	if version, err := wintun.RunningVersion(); err == nil {
+		applog.Logf("wintun driver %d.%d", version>>16, version&0xffff)
+	} else {
+		applog.Logf("wintun driver version: %v", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create the VPN network card: %w", err)
 	}
 	s := &Session{adapter: adapter, luid: winipcfg.LUID(adapter.LUID())}
 	realcard.Enter(uint64(s.luid))
+	applog.Logf("card luid=%#x", uint64(s.luid))
 	fail := func(err error) (*Session, error) {
 		realcard.Leave()
 		_ = adapter.Close()
 		return nil, err
 	}
-	if err := s.configure(); err != nil {
+	began = time.Now()
+	if err := applog.Step("set the card's addresses and DNS server", began, s.configure()); err != nil {
 		return fail(fmt.Errorf("set up the VPN network card: %w", err))
 	}
 	if s.stop, err = windows.CreateEvent(nil, 1, 0, nil); err != nil {
@@ -88,7 +99,9 @@ func Open(name string, inst *core.Instance, apps Apps, nameServers func() []stri
 		return fail(fmt.Errorf("start the VPN network stack: %w", err))
 	}
 	s.bridge.apps, s.bridge.nameServers = apps, nameServers
-	if s.ring, err = adapter.StartSession(ringSize); err != nil {
+	began = time.Now()
+	s.ring, err = adapter.StartSession(ringSize)
+	if applog.Step("start the card", began, err) != nil {
 		s.bridge.Close()
 		_ = windows.CloseHandle(s.stop)
 		return fail(fmt.Errorf("start the VPN network card: %w", err))
@@ -118,7 +131,11 @@ func (s *Session) configure() error {
 		return fmt.Errorf("DNS server: %w", err)
 	}
 	// Without IPv6 on this PC there is nothing to carry.
-	if err := s.configureFamily(windows.AF_INET6, cardAddr6); err != nil && !missing(err) {
+	err := s.configureFamily(windows.AF_INET6, cardAddr6)
+	if err != nil {
+		applog.Logf("IPv6 on the card: %v", err)
+	}
+	if err != nil && !missing(err) {
 		return err
 	}
 	return nil
@@ -179,7 +196,9 @@ func (s *Session) Route() error {
 			if _, err := s.luid.Route(prefix, hop); err == nil {
 				continue
 			}
-			if err := s.luid.AddRoute(prefix, hop, 0); err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
+			err := s.luid.AddRoute(prefix, hop, 0)
+			applog.Logf("add route %s: %v", prefix, err)
+			if err != nil && !errors.Is(err, windows.ERROR_OBJECT_ALREADY_EXISTS) {
 				return fmt.Errorf("route %s: %w", prefix, err)
 			}
 		}
@@ -246,6 +265,7 @@ func (s *Session) read() {
 		packet, err := s.ring.ReceivePacket()
 		switch {
 		case err == nil:
+			s.count.fromApps.Add(1)
 			if forInternet(packet) {
 				s.bridge.DeliverL3(packet) // copies it
 			}
@@ -276,6 +296,7 @@ func (s *Session) stopping(wait uint32) bool {
 
 func (s *Session) fail(err error) {
 	err = fmt.Errorf("the VPN network card stopped: %w", err)
+	applog.Logf("%v", err)
 	s.failed.Store(&err)
 }
 
@@ -288,10 +309,13 @@ func (s *Session) write(l3 []byte) {
 	// A full ring drops the packet, like any busy card.
 	packet, err := s.ring.AllocateSendPacket(len(l3))
 	if err != nil {
+		s.count.lost.Add(1)
+		applog.Changed("card write", "a packet to apps was dropped: %v", err)
 		return
 	}
 	copy(packet, l3)
 	s.ring.SendPacket(packet)
+	s.count.toApps.Add(1)
 }
 
 // Close removes the card.
@@ -302,6 +326,7 @@ func (s *Session) Close() error {
 	if closed {
 		return nil
 	}
+	applog.Logf("close the card. %s", s.Traffic())
 	// Without its routes first, programs would reconnect over a card that goes.
 	s.routed.Store(false)
 	for _, prefix := range cardRoutes4 {
@@ -322,7 +347,19 @@ func (s *Session) Close() error {
 	s.ring.End()
 	s.mu.Unlock()
 	err := s.adapter.Close()
+	applog.Logf("card removed: %v", err)
 	realcard.Leave()
 	_ = windows.CloseHandle(s.stop)
 	return err
+}
+
+// counters are only for the log.
+type counters struct{ fromApps, toApps, lost atomic.Int64 }
+
+// Traffic sums up what went over the card.
+func (s *Session) Traffic() string {
+	b := s.bridge
+	return fmt.Sprintf("packets from apps=%d to apps=%d dropped=%d; connections tunneled=%d direct=%d chori's own=%d refused=%d",
+		s.count.fromApps.Load(), s.count.toApps.Load(), s.count.lost.Load(),
+		b.tunneled.Load(), b.direct.Load(), b.owned.Load(), b.refused.Load())
 }

@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	xraylog "github.com/xtls/xray-core/common/log"
 )
 
@@ -34,6 +35,7 @@ func (h *ringLogHandler) Handle(msg xraylog.Message) {
 }
 
 func (h *ringLogHandler) add(severity, message string) {
+	applog.Foreign("xray", message)
 	entry := LogEntry{TimestampMs: time.Now().UnixMilli(), Severity: severity, Message: message}
 	h.mu.Lock()
 	if len(h.entries) >= maxCapturedLogs {

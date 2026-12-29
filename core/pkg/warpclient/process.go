@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/choriconnect/chori-core/pkg/applog"
 )
 
 var live sync.Map // pid (uint32) -> struct{}
@@ -110,6 +112,7 @@ func (l *logTail) Write(b []byte) (int, error) {
 			continue
 		}
 		raw = deviceID.ReplaceAllString(raw, "<device>")
+		applog.Foreign("aether", raw)
 		if m := edge.FindStringSubmatch(raw); m != nil {
 			l.edge = m[1]
 		}

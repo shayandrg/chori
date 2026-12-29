@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 )
@@ -207,8 +208,10 @@ func (g *gate) arm(selected bool, paths []string) error {
 		return g.blockLocked(selected, paths)
 	}()
 	if err == nil {
+		applog.Logf("firewall: closed, selected apps only=%v, %d programs blocked", selected, g.blocked)
 		return nil
 	}
+	applog.Logf("firewall: FAILED: %v", err)
 	if fresh && g.live != nil {
 		g.live.Close()
 		g.live = nil
@@ -253,7 +256,9 @@ func (g *gate) openLocked() error {
 			return fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
 		for _, id := range ids {
-			if _, err := g.addLive("allow "+filepath.Base(path), weightSelf, wf.ActionPermit, equal(wf.FieldALEAppID, id)); err != nil {
+			_, err := g.addLive("allow "+filepath.Base(path), weightSelf, wf.ActionPermit, equal(wf.FieldALEAppID, id))
+			applog.Logf("firewall: always allow %s: %v", id, err)
+			if err != nil {
 				return err
 			}
 		}
@@ -451,6 +456,7 @@ func (g *gate) allowLocked(luids []uint64) error {
 		}
 		ids, err := g.addLive("allow an adapter", weightAdapter, wf.ActionPermit, equal(wf.FieldIPLocalInterface, luid))
 		g.adapter[luid] = ids
+		applog.Logf("firewall: let apps use the card with luid %#x: %v", luid, err)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -477,7 +483,8 @@ func (g *gate) release() error {
 	return g.releaseLocked()
 }
 
-func (g *gate) releaseLocked() error {
+func (g *gate) releaseLocked() (err error) {
+	defer func() { applog.Logf("firewall: released: %v", err) }()
 	if g.live == nil {
 		// Another copy of chori may be using the block.
 		if left, _, err := blockLeftBehind(); err != nil || !left {

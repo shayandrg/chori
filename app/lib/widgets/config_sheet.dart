@@ -28,6 +28,7 @@ class SourceSettingsResult {
     this.speedTimeoutMs = kDefaultSpeedTimeoutMs,
     this.proxyPort = kDefaultProxyPort,
     this.allowLan = kDefaultAllowLan,
+    this.sendLogs = kDefaultSendLogs,
     this.runAtStartup = kDefaultRunAtStartup,
     this.closeBehavior = kDefaultCloseBehavior,
   });
@@ -46,6 +47,7 @@ class SourceSettingsResult {
   final int speedTimeoutMs;
   final int proxyPort;
   final bool allowLan;
+  final bool sendLogs;
   final bool runAtStartup;
   final CloseButtonBehavior closeBehavior;
 }
@@ -64,6 +66,8 @@ class SettingsPage extends StatelessWidget {
     this.showTunnelMode,
     this.onOpenRouting,
     this.routingFocus,
+    this.onOpenLogs,
+    this.logsFocus,
     this.vpnBlock,
     this.onChangeCode,
     this.accountName,
@@ -85,6 +89,8 @@ class SettingsPage extends StatelessWidget {
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
   final FocusNode? routingFocus;
+  final VoidCallback? onOpenLogs;
+  final FocusNode? logsFocus;
 
   /// Android's own block for apps without the VPN, see [VpnBlockSetting].
   final Widget? vpnBlock;
@@ -118,6 +124,7 @@ class SettingsPage extends StatelessWidget {
       speedTimeoutMs: settings.speedTimeoutMs,
       proxyPort: settings.proxyPort,
       allowLan: settings.allowLan,
+      sendLogs: settings.sendLogs,
       runAtStartup: settings.runAtStartup,
       closeBehavior: settings.closeBehavior,
       focusProxyPortTrigger: focusProxyPortTrigger,
@@ -130,6 +137,8 @@ class SettingsPage extends StatelessWidget {
       showTunnelMode: showTunnelMode,
       onOpenRouting: onOpenRouting,
       routingFocus: routingFocus,
+      onOpenLogs: onOpenLogs,
+      logsFocus: logsFocus,
       vpnBlock: vpnBlock,
       onChangeCode: onChangeCode,
       accountName: accountName,
@@ -157,6 +166,7 @@ class ConfigSettingsDialog extends StatelessWidget {
     this.speedTimeoutMs = kDefaultSpeedTimeoutMs,
     this.proxyPort = kDefaultProxyPort,
     this.allowLan = kDefaultAllowLan,
+    this.sendLogs = kDefaultSendLogs,
     this.runAtStartup = kDefaultRunAtStartup,
     this.closeBehavior = kDefaultCloseBehavior,
   });
@@ -175,6 +185,7 @@ class ConfigSettingsDialog extends StatelessWidget {
   final int speedTimeoutMs;
   final int proxyPort;
   final bool allowLan;
+  final bool sendLogs;
   final bool runAtStartup;
   final CloseButtonBehavior closeBehavior;
 
@@ -212,6 +223,7 @@ class ConfigSettingsDialog extends StatelessWidget {
           speedTimeoutMs: speedTimeoutMs,
           proxyPort: proxyPort,
           allowLan: allowLan,
+          sendLogs: sendLogs,
           runAtStartup: runAtStartup,
           closeBehavior: closeBehavior,
           showDialogHeader: true,
@@ -240,6 +252,7 @@ class _SettingsForm extends StatefulWidget {
     required this.speedTimeoutMs,
     required this.proxyPort,
     required this.allowLan,
+    required this.sendLogs,
     required this.runAtStartup,
     required this.closeBehavior,
     required this.showDialogHeader,
@@ -254,6 +267,8 @@ class _SettingsForm extends StatefulWidget {
     this.showTunnelMode,
     this.onOpenRouting,
     this.routingFocus,
+    this.onOpenLogs,
+    this.logsFocus,
     this.vpnBlock,
     this.onResetDefaults,
     this.onChangeCode,
@@ -284,6 +299,7 @@ class _SettingsForm extends StatefulWidget {
   final int speedTimeoutMs;
   final int proxyPort;
   final bool allowLan;
+  final bool sendLogs;
   final bool runAtStartup;
   final CloseButtonBehavior closeBehavior;
   final bool showDialogHeader;
@@ -297,6 +313,8 @@ class _SettingsForm extends StatefulWidget {
   final bool? showTunnelMode;
   final VoidCallback? onOpenRouting;
   final FocusNode? routingFocus;
+  final VoidCallback? onOpenLogs;
+  final FocusNode? logsFocus;
   final Widget? vpnBlock;
   final void Function(SourceSettingsResult result, {bool immediate}) onSubmit;
   final VoidCallback? onResetDefaults;
@@ -322,6 +340,7 @@ class _SettingsFormState extends State<_SettingsForm> {
   late final TextEditingController _speedTimeoutCtrl;
   late final TextEditingController _proxyPortCtrl;
   late bool _allowLan;
+  late bool _sendLogs;
   late bool _runAtStartup;
   late CloseButtonBehavior _closeBehavior;
   SourceSettingsResult? _lastSubmitted;
@@ -376,6 +395,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     _speedTimeoutCtrl = TextEditingController(text: '${widget.speedTimeoutMs}');
     _proxyPortCtrl = TextEditingController(text: '${widget.proxyPort}');
     _allowLan = widget.allowLan;
+    _sendLogs = widget.sendLogs;
     _runAtStartup = widget.runAtStartup;
     _closeBehavior = widget.closeBehavior;
     if (_canLoadLanIp(widget)) unawaited(_refreshLanIp());
@@ -404,6 +424,7 @@ class _SettingsFormState extends State<_SettingsForm> {
         oldWidget.speedTimeoutMs != widget.speedTimeoutMs ||
         oldWidget.proxyPort != widget.proxyPort ||
         oldWidget.allowLan != widget.allowLan ||
+        oldWidget.sendLogs != widget.sendLogs ||
         oldWidget.runAtStartup != widget.runAtStartup ||
         oldWidget.closeBehavior != widget.closeBehavior) {
       if (_lastSubmitted != null && _matchesWidget(_lastSubmitted!)) {
@@ -427,6 +448,7 @@ class _SettingsFormState extends State<_SettingsForm> {
       _speedTimeoutCtrl.text = '${widget.speedTimeoutMs}';
       _proxyPortCtrl.text = '${widget.proxyPort}';
       _allowLan = widget.allowLan;
+      _sendLogs = widget.sendLogs;
       _runAtStartup = widget.runAtStartup;
       _closeBehavior = widget.closeBehavior;
     }
@@ -467,6 +489,7 @@ class _SettingsFormState extends State<_SettingsForm> {
         r.speedTimeoutMs == widget.speedTimeoutMs &&
         r.proxyPort == widget.proxyPort &&
         r.allowLan == widget.allowLan &&
+        r.sendLogs == widget.sendLogs &&
         r.runAtStartup == widget.runAtStartup &&
         r.closeBehavior == widget.closeBehavior;
   }
@@ -504,6 +527,7 @@ class _SettingsFormState extends State<_SettingsForm> {
       _selectedPreset = MainConfigPreset.cloudflare;
       _customMainCtrl.clear();
       _allowLan = kDefaultAllowLan;
+      _sendLogs = kDefaultSendLogs;
       _runAtStartup = kDefaultRunAtStartup;
       _closeBehavior = kDefaultCloseBehavior;
     });
@@ -537,6 +561,13 @@ class _SettingsFormState extends State<_SettingsForm> {
 
   void _setAllowLan(bool value) {
     setState(() => _allowLan = value);
+    if (_isAutoSave) {
+      _submit(immediate: true);
+    }
+  }
+
+  void _setSendLogs(bool value) {
+    setState(() => _sendLogs = value);
     if (_isAutoSave) {
       _submit(immediate: true);
     }
@@ -628,6 +659,7 @@ class _SettingsFormState extends State<_SettingsForm> {
       speedTimeoutMs: speedTimeoutMs,
       proxyPort: proxyPort,
       allowLan: _allowLan,
+      sendLogs: _sendLogs,
       runAtStartup: _runAtStartup,
       closeBehavior: _closeBehavior,
     );
@@ -897,11 +929,11 @@ class _SettingsFormState extends State<_SettingsForm> {
             ],
           ),
         ],
-        if (showCloseBehavior) ...[
-          const SizedBox(height: 20),
-          _Group(
-            title: 'App',
-            children: [
+        const SizedBox(height: 20),
+        _Group(
+          title: 'App',
+          children: [
+            if (showCloseBehavior) ...[
               _SwitchRow(
                 switchKey: const ValueKey('run_at_startup_switch'),
                 label: 'Run at startup',
@@ -981,8 +1013,30 @@ class _SettingsFormState extends State<_SettingsForm> {
                 ),
               ),
             ],
-          ),
-        ],
+            if (widget.onOpenLogs != null)
+              _PlainRow(
+                key: const ValueKey('open_logs_row'),
+                label: 'Logs',
+                onTap: widget.onOpenLogs,
+                focusNode: widget.logsFocus,
+                trailing: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: p.subtleInk,
+                  ),
+                ),
+              ),
+            _SwitchRow(
+              switchKey: const ValueKey('send_logs_switch'),
+              label: 'Send logs to the admin',
+              note: 'Only when the admin asks. Site names are removed.',
+              value: _sendLogs,
+              onChanged: _setSendLogs,
+            ),
+          ],
+        ),
         const SizedBox(height: 20),
         Glass(
           radius: 20,

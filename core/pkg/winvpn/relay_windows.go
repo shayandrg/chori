@@ -3,11 +3,14 @@ package winvpn
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"github.com/choriconnect/chori-core/pkg/realcard"
 	xnet "github.com/xtls/xray-core/common/net"
 )
@@ -31,10 +34,12 @@ func relayDirect(ctx context.Context, conn net.Conn, dst netip.AddrPort, network
 	dialer := net.Dialer{Timeout: relayDial, Control: realcard.Control}
 	up, err := dialer.DialContext(ctx, "tcp", dst.String())
 	if err != nil {
+		applog.Changed("relay tcp", "a connection past the VPN failed: %v", reason(err))
 		return
 	}
 	defer context.AfterFunc(ctx, func() { up.Close(); conn.Close() })()
 	defer up.Close()
+	applog.Changed("relay tcp", "connections past the VPN leave from %s", hostOf(up.LocalAddr()))
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
@@ -76,6 +81,7 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 	defer cancel()
 	up, err := realcard.ListenUDP(ctx, dst.Addr())
 	if err != nil {
+		applog.Changed("relay udp", "a UDP socket past the VPN failed: %v", err)
 		return
 	}
 	defer up.Close()
@@ -85,6 +91,13 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 	idle := time.AfterFunc(relayIdle, cancel)
 	defer idle.Stop()
 
+	var out, in, outErrs, inErrs atomic.Int64
+	if conn.own.Load() {
+		defer func() {
+			applog.Logf("chori's own udp -> %s: %d packets out, %d back, %d send errors, %d receive errors",
+				dst, out.Load(), in.Load(), outErrs.Load(), inErrs.Load())
+		}()
+	}
 	go func() {
 		defer cancel()
 		buf := make([]byte, 64<<10)
@@ -95,6 +108,8 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 			}
 			// Windows reports an unreachable peer as a read error here.
 			if err != nil {
+				inErrs.Add(1)
+				applog.Changed("relay udp in", "receive past the VPN: %v", reason(err))
 				time.Sleep(time.Millisecond)
 				continue
 			}
@@ -102,6 +117,9 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 				continue
 			}
 			idle.Reset(relayIdle)
+			if in.Add(1) == 1 && conn.own.Load() {
+				applog.Logf("chori's own udp -> %s: first answer after %d packets out", dst, out.Load())
+			}
 			_, _ = conn.Write(buf[:n])
 		}
 	}()
@@ -119,6 +137,27 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 			}
 		}
 		sent = time.Now()
-		_, _ = up.WriteTo(packet, to)
+		if _, err := up.WriteTo(packet, to); err != nil {
+			outErrs.Add(1)
+			applog.Changed("relay udp out", "send past the VPN: %v", reason(err))
+		}
+		out.Add(1)
 	}
+}
+
+// reason leaves out the address, which would tell what an app visits.
+func reason(err error) error {
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return op.Err
+	}
+	return err
+}
+
+func hostOf(a net.Addr) string {
+	host, _, err := net.SplitHostPort(a.String())
+	if err != nil {
+		return a.String()
+	}
+	return host
 }
