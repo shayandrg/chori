@@ -349,6 +349,8 @@ class _ProcessPickerDialogState extends State<ProcessPickerDialog> {
                           ? 'com.android.chrome'
                           : Platform.isWindows
                           ? 'chrome.exe'
+                          : Platform.isMacOS
+                          ? 'Safari'
                           : 'firefox',
                     ),
                     onChanged: (_) => setState(() {}),
@@ -679,6 +681,10 @@ class _HelperBadgeState extends State<_HelperBadge> {
     final home = _folder(widget.app.exePath);
     final folder = _folder(helper.exePath);
     if (folder == home) return 'Same folder';
+    final bundle = home.indexOf('.app/Contents');
+    if (bundle >= 0 && folder.startsWith(home.substring(0, bundle + 5))) {
+      return 'Inside the app';
+    }
     final place = folder.startsWith('$home/')
         ? folder.substring(home.length + 1)
         : folder;

@@ -278,9 +278,17 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos:
+    needs: version
+    uses: ./.github/workflows/macos.yml
+    with:
+      version: ${{ needs.version.outputs.name }}
+    secrets:
+      CHORI_BUILD_JSON: ${{ secrets.CHORI_BUILD_JSON }}
+
   release:
     if: github.ref_type == 'tag'
-    needs: [version, windows, linux, android]
+    needs: [version, windows, linux, android, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -300,7 +308,8 @@ jobs:
           jq -n --arg v "$VERSION" \
             --argjson windows "$(entry "chori-windows-$VERSION.exe")" \
             --argjson android "$(entry "chori-android-$VERSION.apk")" \
-            '{version: $v, files: {windows: $windows, android: $android}}' > latest.json
+            --argjson macos "$(entry "chori-macos-$VERSION.dmg")" \
+            '{version: $v, files: {windows: $windows, android: $android, macos: $macos}}' > latest.json
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*

@@ -577,8 +577,8 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 			e.torHop = req.Hop
 		}
 	}()
-	if req.ChainID == torID && ((runtime.GOOS != "windows" && runtime.GOOS != "android") || req.Direct) {
-		return e.Status(), fmt.Errorf("Tor requires a chained connection on Windows or Android")
+	if req.ChainID == torID && (runtime.GOOS == "linux" || req.Direct) {
+		return e.Status(), fmt.Errorf("Tor requires a chained connection on Windows, macOS or Android")
 	}
 	if req.Mode != model.ModeSystemProxy && req.Mode != model.ModeLocalProxy && req.Mode != model.ModeTun {
 		req.Mode = model.ModeLocalProxy
@@ -662,7 +662,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 
 	// Linux runs this check in the desktop user's daemon, before handing
 	// the connection to the separately privileged tunnel service.
-	if runtime.GOOS == "windows" && req.Mode == model.ModeTun {
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && req.Mode == model.ModeTun {
 		if err := e.disableProxyForVPN(); err != nil {
 			return e.Status(), err
 		}

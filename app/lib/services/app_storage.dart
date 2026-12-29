@@ -468,6 +468,12 @@ Future<Directory> resolveAppDataDir() async {
       '${File(Platform.resolvedExecutable).parent.path}${sep}data',
     );
   }
+  if (Platform.isMacOS) {
+    final home = nonEmpty(env['HOME']);
+    if (home != null) {
+      return Directory('$home/Library/Application Support/ChoriConnect');
+    }
+  }
   if (Platform.isLinux) {
     final xdg = nonEmpty(env['XDG_CONFIG_HOME']);
     if (xdg != null) return Directory('$xdg/chori-connect');

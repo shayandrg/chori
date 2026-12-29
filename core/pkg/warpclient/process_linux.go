@@ -12,6 +12,8 @@ func prepare(cmd *exec.Cmd) {
 
 func adopt(*os.Process) {}
 
+func disown(*os.Process) {}
+
 func keepReadable(string) {}
 
 // markSocket keeps a connection out of chori's own tunnel.

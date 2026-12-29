@@ -23,6 +23,9 @@ class DesktopTrayService {
 
   static final DesktopTrayService instance = DesktopTrayService._();
 
+  static final bool _supported =
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
   void Function(TunnelMode mode)? _onTunnelModeSelected;
   Future<void> Function()? _onQuitRequested;
   void Function(bool visible)? _onWindowVisibilityChanged;
@@ -47,7 +50,7 @@ class DesktopTrayService {
   }
 
   Future<void> setDevMode(bool isDev) async {
-    if (!Platform.isWindows && !Platform.isLinux) return;
+    if (!_supported) return;
     if (_lastIsDev == isDev) return;
     _lastIsDev = isDev;
     try {
@@ -65,7 +68,7 @@ class DesktopTrayService {
     bool isDev = false,
     TrayBadge badge = TrayBadge.off,
   }) async {
-    if (!Platform.isWindows && !Platform.isLinux) return;
+    if (!_supported) return;
     final modeWire = tunnelMode.wireValue;
     final closeWire = closeBehavior.wireValue;
     if (_lastTunnelMode == modeWire &&
@@ -105,7 +108,7 @@ class DesktopTrayService {
     required String title,
     required String tooltip,
   }) async {
-    if (!Platform.isWindows && !Platform.isLinux) return;
+    if (!_supported) return;
     final text = '$title\n$tooltip';
     if (_lastHoverText == text) return;
     _lastHoverText = text;
@@ -119,7 +122,7 @@ class DesktopTrayService {
   }
 
   Future<void> removeTrayIcon() async {
-    if (!Platform.isWindows && !Platform.isLinux) return;
+    if (!_supported) return;
     _lastTunnelMode = null;
     _lastBusyConnecting = null;
     _lastCloseBehavior = null;

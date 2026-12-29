@@ -4,6 +4,7 @@ analyzer:
     - android/**
     - windows/**
     - linux/**
+    - macos/**
 linter:
   rules:
     avoid_print: false

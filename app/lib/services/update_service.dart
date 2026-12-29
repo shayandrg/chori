@@ -171,9 +171,62 @@ class UpdateService {
       await quit();
       exit(0);
     }
+    if (Platform.isMacOS) {
+      await _replaceMacApp(file, quit);
+      exit(0);
+    }
     throw UnsupportedError(
       'Self-update is not supported on ${Platform.operatingSystem}',
     );
+  }
+
+  /// Copies the new app next to this one, so that only a rename is left to do
+  /// once this process has gone.
+  Future<void> _replaceMacApp(File image, Future<void> Function() quit) async {
+    final app = File(Platform.resolvedExecutable).parent.parent.parent.path;
+    final next = '$app.new';
+    final mount = await Directory.systemTemp.createTemp('chori-update');
+    await _run('/usr/bin/hdiutil', [
+      'attach',
+      image.path,
+      '-nobrowse',
+      '-readonly',
+      '-mountpoint',
+      mount.path,
+    ]);
+    try {
+      await _run('/bin/rm', ['-rf', next]);
+      await _run('/usr/bin/ditto', ['${mount.path}/chori.app', next]);
+    } finally {
+      await _run('/usr/bin/hdiutil', ['detach', mount.path, '-force']);
+      await mount.delete();
+    }
+    await Process.start('/bin/sh', [
+      '-c',
+      macSwapScript,
+      'chori-update',
+      '$pid',
+      app,
+    ], mode: ProcessStartMode.detached);
+    await quit();
+  }
+
+  /// Takes the process to wait for and the app. It puts the old app back if the
+  /// new one cannot take its place.
+  @visibleForTesting
+  static const macSwapScript = r'''
+while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+rm -rf "$2.old"
+if mv "$2" "$2.old"; then mv "$2.new" "$2" || mv "$2.old" "$2"; fi
+rm -rf "$2.old" "$2.new"
+open "$2"
+''';
+
+  Future<void> _run(String program, List<String> args) async {
+    final res = await Process.run(program, args);
+    if (res.exitCode != 0) {
+      throw StateError('Could not install the update: ${'${res.stderr}'.trim()}');
+    }
   }
 
   static bool isNewer(String a, String b) {

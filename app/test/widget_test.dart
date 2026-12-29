@@ -2854,6 +2854,27 @@ void main() {
     },
   );
 
+  test('StartupService writes and removes the macOS launch agent', () async {
+    final tempDir = await Directory.systemTemp.createTemp('chori_agents_');
+    addTearDown(() => tempDir.delete(recursive: true));
+    final service = StartupService.forTesting(macAgentsDir: tempDir);
+    await service.setMacAgent(
+      true,
+      executablePath: '/Applications/a & b/chori.app/Contents/MacOS/chori',
+    );
+    final agent = File('${tempDir.path}/dev.choriconnect.chori.plist');
+    final contents = await agent.readAsString();
+    expect(
+      contents,
+      contains(
+        '<string>/Applications/a &amp; b/chori.app/Contents/MacOS/chori</string>',
+      ),
+    );
+    expect(contents, contains('<string>--startup</string>'));
+    await service.setMacAgent(false);
+    expect(await agent.exists(), isFalse);
+  });
+
   testWidgets(
     'ConfigSettingsDialog exposes Speedtest Workers defaulting to 1 and Speedtest Timeout',
     (WidgetTester tester) async {

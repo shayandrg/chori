@@ -1,10 +1,11 @@
-// Command fetch-tor puts the pinned Tor Expert Bundle for Android into the
-// app bundle so the Tor route can run libtor.so and liblyrebird.so locally.
+// Command fetch-tor puts the pinned Tor Expert Bundle for Android or macOS into
+// the app bundle, so the Tor route can run Tor and its bridge client locally.
 //
 //	go run ./cmd/fetch-tor android <app/android/app/src/main>
+//	go run ./cmd/fetch-tor macos <core folder in the app bundle>
 //
 // Downloads are checked against the digests from Tor Project's
-// sha256sums-signed-build.txt and cached in build/tor-android, so later builds
+// sha256sums-signed-build.txt and cached in build/tor-android and build/tor-macos, so later builds
 // work offline.
 package main
 
@@ -28,7 +29,6 @@ import (
 const (
 	version = "16.0.3"
 	baseURL = "https://archive.torproject.org/tor-package-archive/torbrowser"
-	cache   = "build/tor-android"
 )
 
 type abiBundle struct {
@@ -49,26 +49,97 @@ var androidBundles = []abiBundle{
 	},
 }
 
+// scripts/build_macos.sh joins the two into universal programs.
+var macBundles = []abiBundle{
+	{
+		archive: "tor-expert-bundle-macos-aarch64-" + version + ".tar.gz",
+		sha256:  "0afc78ae11288edd5e5cbb6f3ca45ede0505f275aabd95ccccd620630ee59e28",
+		abi:     "arm64",
+	},
+	{
+		archive: "tor-expert-bundle-macos-x86_64-" + version + ".tar.gz",
+		sha256:  "57b86966733bc1abf7f2aedaad95a94f4dd79517bdadf9028260f2ac97204a8a",
+		abi:     "x86_64",
+	},
+}
+
+var macFiles = map[string]string{
+	"tor/tor":                           "tor",
+	"tor/libevent-2.1.7.dylib":          "libevent-2.1.7.dylib",
+	"tor/pluggable_transports/lyrebird": "lyrebird",
+}
+
+var macAssets = []string{"data/geoip", "data/geoip6", "tor/pluggable_transports/pt_config.json"}
+
 var sharedAssets = map[string]string{
-	"data/geoip":                           "assets/tor/geoip",
-	"data/geoip6":                          "assets/tor/geoip6",
+	"data/geoip":  "assets/tor/geoip",
+	"data/geoip6": "assets/tor/geoip6",
 	"tor/pluggable_transports/pt_config.json": "assets/tor/pt_config.json",
 }
 
 func main() {
-	if len(os.Args) != 3 || os.Args[1] != "android" {
-		fmt.Fprintln(os.Stderr, "usage: fetch-tor android <app/android/app/src/main>")
+	installers := map[string]func(string) error{"android": installAndroid, "macos": installMac}
+	if len(os.Args) != 3 || installers[os.Args[1]] == nil {
+		fmt.Fprintln(os.Stderr, "usage: fetch-tor android|macos <folder>")
 		os.Exit(2)
 	}
-	if err := installAndroid(os.Args[2]); err != nil {
+	if err := installers[os.Args[1]](os.Args[2]); err != nil {
 		fmt.Fprintln(os.Stderr, "fetch-tor:", err)
 		os.Exit(1)
 	}
 }
 
+func installMac(dest string) error {
+	dest = filepath.Join(dest, "tor")
+	for _, b := range macBundles {
+		raw, err := download(b, "build/tor-macos")
+		if err != nil {
+			return err
+		}
+		files, err := unpack(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", b.archive, err)
+		}
+		for src, name := range macFiles {
+			if err := writeEntry(files, src, filepath.Join(dest, name+"."+b.abi), 0o755); err != nil {
+				return err
+			}
+		}
+		for _, src := range macAssets {
+			if err := writeEntry(files, src, filepath.Join(dest, path.Base(src)), 0o644); err != nil {
+				return err
+			}
+		}
+		if err := writeLicenses(files, filepath.Join(dest, "licenses"), "macOS"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeLicenses(files map[string][]byte, dir, system string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	found := false
+	for name, data := range files {
+		if strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".txt") {
+			if err := os.WriteFile(filepath.Join(dir, path.Base(name)), data, 0o644); err != nil {
+				return err
+			}
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("Tor license notices missing from archive")
+	}
+	source := fmt.Sprintf("Tor Expert Bundle for %s %s, unmodified.\nDownload: %s/%s/\n", system, version, baseURL, version)
+	return os.WriteFile(filepath.Join(dir, "SOURCE.txt"), []byte(source), 0o644)
+}
+
 func installAndroid(dest string) error {
 	for i, b := range androidBundles {
-		raw, err := download(b)
+		raw, err := download(b, "build/tor-android")
 		if err != nil {
 			return err
 		}
@@ -93,24 +164,7 @@ func installAndroid(dest string) error {
 			if err := os.WriteFile(versionFile, []byte(version+"\n"), 0o644); err != nil {
 				return err
 			}
-			licensesDir := filepath.Join(dest, "assets/licenses/tor")
-			if err := os.MkdirAll(licensesDir, 0o755); err != nil {
-				return err
-			}
-			wroteLicense := false
-			for name, data := range files {
-				if strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".txt") {
-					if err := os.WriteFile(filepath.Join(licensesDir, path.Base(name)), data, 0o644); err != nil {
-						return err
-					}
-					wroteLicense = true
-				}
-			}
-			if !wroteLicense {
-				return errors.New("Tor license notices missing from archive")
-			}
-			source := fmt.Sprintf("Tor Expert Bundle for Android %s, unmodified.\nDownload: %s/%s/\n", version, baseURL, version)
-			if err := os.WriteFile(filepath.Join(licensesDir, "SOURCE.txt"), []byte(source), 0o644); err != nil {
+			if err := writeLicenses(files, filepath.Join(dest, "assets/licenses/tor"), "Android"); err != nil {
 				return err
 			}
 		}
@@ -118,7 +172,7 @@ func installAndroid(dest string) error {
 	return nil
 }
 
-func download(b abiBundle) ([]byte, error) {
+func download(b abiBundle, cache string) ([]byte, error) {
 	file := filepath.Join(cache, version, b.archive)
 	if raw, err := os.ReadFile(file); err == nil && check(raw, b.sha256) == nil {
 		return raw, nil

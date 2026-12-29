@@ -46,6 +46,8 @@ func adopt(p *os.Process) {
 	_ = windows.AssignProcessToJobObject(job, h)
 }
 
+func disown(*os.Process) {}
+
 // keepReadable gives this user access to the identity files. Aether limits them
 // to their owner, which is the Administrators group when chori runs elevated,
 // and then WARP would fail the next time chori runs normally.

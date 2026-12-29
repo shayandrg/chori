@@ -170,6 +170,10 @@ func DefaultDataDir() string {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			return filepath.Join(home, "AppData", "Roaming", "ChoriConnect", "geodata")
 		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Application Support", "ChoriConnect", "geodata")
+		}
 	case "linux":
 		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
 			return filepath.Join(xdg, "chori-connect", "geodata")

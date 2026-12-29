@@ -18,7 +18,7 @@ import (
 // rulesWithHelpers makes a rule for an app cover the programs that the app
 // brings along. It remembers where the apps are for when they are closed.
 func rulesWithHelpers(cfg *model.RoutingConfig) *model.RoutingConfig {
-	if cfg == nil || runtime.GOOS != "windows" && runtime.GOOS != "linux" || !slices.ContainsFunc(cfg.Rules, namesApps) {
+	if cfg == nil || runtime.GOOS == "android" || !slices.ContainsFunc(cfg.Rules, namesApps) {
 		return cfg
 	}
 	running, err := portproc.ListRunningProcesses()
@@ -117,6 +117,9 @@ func foldersBelow(path string) []string {
 	folders := portproc.AppFolders(path)
 	if len(folders) == 0 {
 		return nil
+	}
+	if filepath.Ext(folders[0]) == ".app" {
+		return []string{filepath.ToSlash(folders[0]) + "/"}
 	}
 	entries, err := os.ReadDir(folders[0])
 	if err != nil {

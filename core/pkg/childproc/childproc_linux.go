@@ -11,3 +11,5 @@ func prepare(cmd *exec.Cmd) {
 }
 
 func adopt(*os.Process) {}
+
+func disown(*os.Process) {}

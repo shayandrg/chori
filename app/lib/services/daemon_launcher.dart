@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import 'activation.dart';
 import 'core_client.dart';
+import 'mac_helper.dart';
 
 class _TunnelBusy implements Exception {
   const _TunnelBusy();
@@ -65,11 +66,18 @@ class DaemonLauncher {
       );
     }
 
-    final proc = await Process.start(exePath, const [
-      '--addr',
-      '127.0.0.1:0',
-      '--watch-stdin',
-    ], workingDirectory: File(exePath).parent.path);
+    final helper = macHelper;
+    final viaHelper = helper != null && await helper.isInstalled();
+    final proc = await Process.start(
+      viaHelper ? MacHelper.installedPath : exePath,
+      [
+        if (viaHelper) ...['run', exePath],
+        '--addr',
+        '127.0.0.1:0',
+        '--watch-stdin',
+      ],
+      workingDirectory: File(exePath).parent.path,
+    );
     _process = proc;
 
     final ready = Completer<DaemonEndpoint>();
@@ -392,10 +400,20 @@ class DaemonLauncher {
     }
   }
 
+  /// Null on other systems, and in builds that have no helper.
+  MacHelper? get macHelper {
+    final core = Platform.isMacOS ? _findCoreExecutable() : null;
+    if (core == null) return null;
+    final path = '${File(core).parent.path}/chori-helper';
+    return File(path).existsSync() ? MacHelper(path) : null;
+  }
+
   String? _findCoreExecutable() {
     final exeName = Platform.isWindows ? 'chori-core.exe' : 'chori-core';
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = [
+      if (Platform.isMacOS)
+        '${File(exeDir).parent.path}/Resources/core/$exeName',
       '$exeDir${Platform.pathSeparator}$exeName',
       '$exeDir${Platform.pathSeparator}bin${Platform.pathSeparator}$exeName',
       '${Directory.current.path}${Platform.pathSeparator}core${Platform.pathSeparator}build${Platform.pathSeparator}$exeName',

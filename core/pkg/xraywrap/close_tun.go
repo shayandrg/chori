@@ -1,4 +1,4 @@
-//go:build linux && !android
+//go:build (linux && !android) || darwin
 
 package xraywrap
 
@@ -14,20 +14,24 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-func releaseTun(inst *core.Instance) {
+func tunHandlers(inst *core.Instance) []*tun.Handler {
 	inbounds, ok := inst.GetFeature(inbound.ManagerType()).(inbound.Manager)
 	if !ok {
-		return
+		return nil
 	}
+	var tuns []*tun.Handler
 	for _, handler := range inbounds.ListHandlers(context.Background()) {
-		holder, ok := handler.(proxy.GetInbound)
-		if !ok {
-			continue
+		if holder, ok := handler.(proxy.GetInbound); ok {
+			if in, ok := holder.GetInbound().(*tun.Handler); ok {
+				tuns = append(tuns, in)
+			}
 		}
-		in, ok := holder.GetInbound().(*tun.Handler)
-		if !ok {
-			continue
-		}
+	}
+	return tuns
+}
+
+func releaseTun(inst *core.Instance) {
+	for _, in := range tunHandlers(inst) {
 		netStack, _ := hidden(in, "stack").(tun.Stack)
 		if netStack == nil {
 			continue
@@ -39,13 +43,17 @@ func releaseTun(inst *core.Instance) {
 			_ = ipStack.RemoveNIC(1)
 		}
 		if device, ok := hidden(netStack, "tun").(tun.Tun); ok {
-			_ = device.Close()
+			closeDevice(device)
 		}
 	}
 }
 
 // hidden reads an unexported field, as Xray offers no way to reach its device.
 func hidden(ptr any, name string) any {
+	return hiddenField(ptr, name).Interface()
+}
+
+func hiddenField(ptr any, name string) reflect.Value {
 	field := reflect.ValueOf(ptr).Elem().FieldByName(name)
-	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface()
+	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 }

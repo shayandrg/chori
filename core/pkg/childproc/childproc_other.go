@@ -1,4 +1,4 @@
-//go:build !windows && !linux
+//go:build !windows && !linux && !darwin
 
 package childproc
 
@@ -10,3 +10,5 @@ import (
 func prepare(*exec.Cmd) {}
 
 func adopt(*os.Process) {}
+
+func disown(*os.Process) {}

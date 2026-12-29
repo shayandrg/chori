@@ -43,7 +43,7 @@ func groupByName(procs []Process, apps []App) []model.RunningProcess {
 			app.ExePath = filepath.ToSlash(p.Path)
 		}
 		if p.Path != "" {
-			folder := pathKey(filepath.Dir(p.Path))
+			folder := pathKey(homeOf(p.Path))
 			inFolder[folder] = append(inFolder[folder], p)
 		}
 	}
@@ -67,7 +67,7 @@ func groupByName(procs []Process, apps []App) []model.RunningProcess {
 		}
 		if labels[name][path] == nil {
 			procs = append(procs, p)
-			folder := pathKey(filepath.Dir(p.Path))
+			folder := pathKey(homeOf(p.Path))
 			inFolder[folder] = append(inFolder[folder], p)
 		}
 		labels[name][path] = append(labels[name][path], a)
@@ -104,7 +104,7 @@ func groupByName(procs []Process, apps []App) []model.RunningProcess {
 				if owner == name || helpers[owner][name] {
 					continue
 				}
-				if i == 0 && !started(p, app) {
+				if i == 0 && !started(p, app) && (!isMain(app.Path) || isMain(p.Path)) {
 					continue
 				}
 				if helpers[owner] == nil {
@@ -174,7 +174,7 @@ func sortByName(list []model.RunningProcess) {
 // one next to it only if StartedBy says so: all of Office shares a folder.
 func AppFolders(path string) []string {
 	var folders []string
-	for dir := filepath.Dir(path); !sharedFolder(dir); dir = filepath.Dir(dir) {
+	for dir := homeOf(path); !sharedFolder(dir); dir = filepath.Dir(dir) {
 		// Steam keeps its games inside its own folder.
 		if strings.EqualFold(filepath.Base(dir), "steamapps") {
 			break
@@ -182,6 +182,22 @@ func AppFolders(path string) []string {
 		folders = append(folders, dir)
 	}
 	return folders
+}
+
+// homeOf is the folder of a program: on macOS the app bundle that has it.
+func homeOf(path string) string {
+	if runtime.GOOS == "darwin" {
+		if i := strings.Index(path, ".app/Contents/"); i >= 0 {
+			return path[:i+len(".app")]
+		}
+	}
+	return filepath.Dir(path)
+}
+
+// isMain reports whether path is the program that an app bundle starts with.
+// It brings along the other programs in the bundle.
+func isMain(path string) bool {
+	return runtime.GOOS == "darwin" && filepath.Dir(path) == filepath.Join(homeOf(path), "Contents/MacOS")
 }
 
 // StartedBy reports whether a process that fits started p, directly or not.
@@ -228,7 +244,9 @@ func sharedFolder(dir string) bool {
 			"/bin", "/sbin", "/lib", "/lib64", "/opt", "/home", "/root", "/snap", "/snap/bin", "/usr", "/usr/bin", "/usr/sbin",
 			"/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/games", "/usr/share", "/usr/local", "/usr/local/bin", "/usr/local/lib",
 			"/usr/local/sbin",
-		}, d) || above == "/home" || strings.HasSuffix(d, "/.local/bin")
+			"/Applications", "/Applications/Utilities", "/Library", "/System", "/Users", "/opt/homebrew", "/opt/homebrew/bin",
+		}, d) || above == "/home" || above == "/Users" || name == "Applications" || name == "Library" ||
+			strings.HasPrefix(d, "/System/") || strings.HasSuffix(d, "/.local/bin")
 	}
 	if len(d) < 2 || d[1] != ':' {
 		return false

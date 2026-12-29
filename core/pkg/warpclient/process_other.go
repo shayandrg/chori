@@ -1,4 +1,4 @@
-//go:build !windows && !linux
+//go:build !windows && !linux && !darwin
 
 package warpclient
 
@@ -11,6 +11,8 @@ import (
 func prepare(*exec.Cmd) {}
 
 func adopt(*os.Process) {}
+
+func disown(*os.Process) {}
 
 func keepReadable(string) {}
 

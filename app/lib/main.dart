@@ -12,6 +12,7 @@ import 'services/app_log.dart';
 import 'services/app_storage.dart';
 import 'services/core_client.dart';
 import 'services/daemon_launcher.dart';
+import 'services/mac_helper.dart';
 import 'services/live_log.dart';
 import 'services/log_request.dart';
 import 'services/desktop_tray.dart';
@@ -3022,6 +3023,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// VPN mode on macOS needs the helper, and a core that the helper started.
+  Future<void> _prepareMacConnection(TunnelMode mode, int epoch) async {
+    if (mode != TunnelMode.tun || (await _client!.getStatus()).isElevated) {
+      return;
+    }
+    final helper = _launcher.macHelper;
+    if (helper == null) {
+      throw const MacHelperException(
+        'This copy of chori has no VPN helper. Install chori again.',
+      );
+    }
+    if (!await helper.isInstalled()) await helper.install();
+    if (_disposed || epoch != _connectEpoch) {
+      throw StateError('Tunnel connection cancelled');
+    }
+    if (_status.connected) await _client!.disconnect();
+    _client!.moveTo(await _launcher.start());
+    await _client!.setGeoDataConfig(_settings.geoDataConfig);
+    if (!(await _client!.getStatus()).isElevated) {
+      throw const MacHelperException(
+        'The VPN helper did not start. Restart your Mac and try again.',
+      );
+    }
+  }
+
   void _handleConnectStage(String stage) {
     if (!mounted) return;
     if (_connectStage != null) {
@@ -3167,6 +3193,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (nextMode.transport == TunnelMode.tun) {
             await _client!.disableProxyForVpn();
           }
+        }
+        if (Platform.isMacOS && widget.clientOverride == null) {
+          await _prepareMacConnection(nextMode.transport, startEpoch);
         }
         if (nextTarget.hasHelper && mounted) {
           _starting = nextTarget;

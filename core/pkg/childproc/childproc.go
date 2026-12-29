@@ -42,6 +42,7 @@ func Start(cmd *exec.Cmd) (*Process, error) {
 		started <- nil
 		_ = cmd.Wait()
 		live.Delete(pid)
+		disown(cmd.Process)
 		close(p.exited)
 	}()
 	if err := <-started; err != nil {

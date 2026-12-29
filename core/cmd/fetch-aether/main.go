@@ -3,6 +3,7 @@
 //
 //	go run ./cmd/fetch-aether windows <bundle folder>
 //	go run ./cmd/fetch-aether linux <bundle folder>
+//	go run ./cmd/fetch-aether macos <core folder in the app bundle>
 //	go run ./cmd/fetch-aether android <app/android/app/src/main>
 //
 // Downloads are checked against the digests below and cached in
@@ -51,6 +52,11 @@ var bundles = map[string]bundle{
 	"linux": {[]asset{
 		{"aether-linux-x86_64-musl.tar.gz", "83e4461c42ce063cfa89e0c3ba4bebfbd9509fae539ca9b234c32bc3a574d465", "aether", "aether/aether"},
 	}, "aether/licenses"},
+	// scripts/build_macos.sh joins the two into one universal program.
+	"macos": {[]asset{
+		{"aether-macos-arm64.tar.gz", "5fc34b2d784584434363870ed80532a73c075f9cb8408613cf664ebf42816158", "aether", "aether/aether.arm64"},
+		{"aether-macos-x86_64.tar.gz", "0658c11e825fa57c08476575c26ac6b8b612f9e122e863ff79dc4351796b69a4", "aether", "aether/aether.x86_64"},
+	}, "aether/licenses"},
 	// Android runs only programs named lib*.so that come out of the APK.
 	"android": {[]asset{
 		{"aether-android-arm64.tar.gz", "24e5ada7cab528da4c876c6686c3b67f3500a70e4a146139f18a620800c12c5f", "aether", "jniLibs/arm64-v8a/libaether.so"},
@@ -62,7 +68,7 @@ var licenseFiles = []string{"aether-LICENSE.txt", "THIRD-PARTY-NOTICES.txt"}
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: fetch-aether windows|linux|android <folder>")
+		fmt.Fprintln(os.Stderr, "usage: fetch-aether windows|linux|macos|android <folder>")
 		os.Exit(2)
 	}
 	if err := install(os.Args[1], os.Args[2]); err != nil {

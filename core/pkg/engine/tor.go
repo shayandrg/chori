@@ -66,8 +66,8 @@ func (e *Engine) claimTor(parent context.Context, takeOver bool) (context.Contex
 
 // ScanTor finds the fastest way to reach Tor and leaves the connection alone.
 func (e *Engine) ScanTor(parent context.Context, req model.ConnectRequest) (*model.TorResult, error) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "android" {
-		return nil, fmt.Errorf("Tor is available on Windows and Android only")
+	if runtime.GOOS == "linux" {
+		return nil, fmt.Errorf("Tor is not available on Linux")
 	}
 	exit, err := torExit(req.MainConfigURI)
 	if err != nil {

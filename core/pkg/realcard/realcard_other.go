@@ -1,6 +1,7 @@
-//go:build !windows
+//go:build !windows && !darwin
 
-// Package realcard keeps chori's own connections off its VPN card on Windows.
+// Package realcard keeps chori's own connections off its VPN card on Windows
+// and macOS.
 package realcard
 
 import "syscall"

@@ -362,7 +362,13 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 		},
 	}
 
-	if mode == model.ModeTun && runtime.GOOS != "windows" {
+	if mode == model.ModeTun && runtime.GOOS == "darwin" {
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"attrs":       map[string]string{ownAttribute: "1"},
+			"outboundTag": "direct",
+		})
+	} else if mode == model.ModeTun && runtime.GOOS != "windows" {
 		rules = append(rules, map[string]interface{}{
 			"type":        "field",
 			"process":     []string{"self/"},
@@ -412,6 +418,14 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 				})
 				continue
 			}
+			if runtime.GOOS == "darwin" && r.ID == SelectedAppsRule {
+				// Without its name, a selected app would go direct.
+				rules = append(rules, map[string]interface{}{
+					"type":        "field",
+					"attrs":       map[string]string{programAttribute: "^$"},
+					"outboundTag": "block",
+				})
+			}
 			processes = NormalizeProcessPatterns(r.Processes)
 			if len(processes) == 0 {
 				continue
@@ -437,7 +451,9 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 			if len(cidrs) > 0 {
 				m["ip"] = cidrs
 			}
-			if len(processes) > 0 {
+			if len(processes) > 0 && runtime.GOOS == "darwin" {
+				m["attrs"] = map[string]string{programAttribute: programPattern(processes)}
+			} else if len(processes) > 0 {
 				m["process"] = processes
 			}
 			if ports != "" {

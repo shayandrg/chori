@@ -182,7 +182,7 @@ String? _readLinuxOsRelease() {
   return null;
 }
 
-bool get kTorSupported => Platform.isWindows || Platform.isAndroid;
+bool get kTorSupported => !Platform.isLinux;
 
 enum RouteMode {
   auto('auto', 'Auto', 'Automatically pick fastest CDN, Fragment, or Bridge'),

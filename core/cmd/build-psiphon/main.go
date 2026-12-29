@@ -3,6 +3,7 @@
 //
 //	go run ./cmd/build-psiphon windows <bundle folder>
 //	go run ./cmd/build-psiphon linux <bundle folder>
+//	go run ./cmd/build-psiphon macos <core folder in the app bundle>
 //	go run ./cmd/build-psiphon android <app/android/app/src/main>
 //
 // The source and the results are cached in build/psiphon, so later builds are
@@ -41,6 +42,11 @@ type bundle struct {
 var bundles = map[string]bundle{
 	"windows": {[]build{{goos: "windows", goarch: "amd64", dest: "psiphon/psiphon-tunnel-core.exe"}}, "psiphon/licenses"},
 	"linux":   {[]build{{goos: "linux", goarch: "amd64", dest: "psiphon/psiphon-tunnel-core"}}, "psiphon/licenses"},
+	// scripts/build_macos.sh joins the two into one universal program.
+	"macos": {[]build{
+		{goos: "darwin", goarch: "arm64", dest: "psiphon/psiphon-tunnel-core.arm64"},
+		{goos: "darwin", goarch: "amd64", dest: "psiphon/psiphon-tunnel-core.x86_64"},
+	}, "psiphon/licenses"},
 	// Android runs only programs named lib*.so that come out of the APK.
 	"android": {[]build{
 		{goos: "android", goarch: "arm64", clang: "aarch64-linux-android", dest: "jniLibs/arm64-v8a/libpsiphon.so"},
@@ -50,7 +56,7 @@ var bundles = map[string]bundle{
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: build-psiphon windows|linux|android <folder>")
+		fmt.Fprintln(os.Stderr, "usage: build-psiphon windows|linux|macos|android <folder>")
 		os.Exit(2)
 	}
 	if err := install(os.Args[1], os.Args[2]); err != nil {

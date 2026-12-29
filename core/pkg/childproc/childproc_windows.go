@@ -43,3 +43,5 @@ func adopt(p *os.Process) {
 	defer windows.CloseHandle(h)
 	_ = windows.AssignProcessToJobObject(job, h)
 }
+
+func disown(*os.Process) {}
