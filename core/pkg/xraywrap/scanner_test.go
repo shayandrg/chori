@@ -442,11 +442,22 @@ func TestDefaultSpeedTestMirrorsUses10MBPayloadAndHasDiverseFallbacks(t *testing
 }
 
 func TestScannerKeepsScanningPastMaxWorkingChainsAndEvictsPoorest(t *testing.T) {
+	// Make each successive /speed call faster so eviction is exercised deterministically
+	// even though speedtests run lowest-ping-first.
+	var speedCall atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/generate_204":
 			w.WriteHeader(http.StatusNoContent)
 		case "/speed":
+			call := speedCall.Add(1)
+			perChunk := time.Duration(0)
+			switch call {
+			case 1:
+				perChunk = 70 * time.Millisecond
+			case 2:
+				perChunk = 25 * time.Millisecond
+			}
 			w.WriteHeader(http.StatusOK)
 			chunk := make([]byte, 32*1024)
 			for i := 0; i < 12; i++ {
@@ -456,7 +467,9 @@ func TestScannerKeepsScanningPastMaxWorkingChainsAndEvictsPoorest(t *testing.T) 
 				if fl, ok := w.(http.Flusher); ok {
 					fl.Flush()
 				}
-				time.Sleep(25 * time.Millisecond)
+				if perChunk > 0 {
+					time.Sleep(perChunk)
+				}
 			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -466,11 +479,12 @@ func TestScannerKeepsScanningPastMaxWorkingChainsAndEvictsPoorest(t *testing.T) 
 
 	mainAddr, closeMain := startTestHTTPConnectProxy(t, "", 0)
 	defer closeMain()
-	slowHopAddr, closeSlowHop := startTestHTTPConnectProxy(t, "", 70*time.Millisecond)
+	// Give SlowHop the lowest ping so it is speedtested 1st (and evicted by 3rd).
+	slowHopAddr, closeSlowHop := startDelayedHTTPConnectProxy(t, 0, nil)
 	defer closeSlowHop()
-	medHopAddr, closeMedHop := startTestHTTPConnectProxy(t, "", 25*time.Millisecond)
+	medHopAddr, closeMedHop := startDelayedHTTPConnectProxy(t, 40*time.Millisecond, nil)
 	defer closeMedHop()
-	fastHopAddr, closeFastHop := startTestHTTPConnectProxy(t, "", 0)
+	fastHopAddr, closeFastHop := startDelayedHTTPConnectProxy(t, 80*time.Millisecond, nil)
 	defer closeFastHop()
 
 	raw := strings.Join([]string{
@@ -1198,5 +1212,228 @@ func TestMeasureRealDelayFallbackBehavior(t *testing.T) {
 	}
 	if primaryHits.Load() != 3 || fallbackHits.Load() != 2 {
 		t.Fatalf("expected primary=3 fallback=2 with timeout fallback enabled, got primary=%d fallback=%d", primaryHits.Load(), fallbackHits.Load())
+	}
+}
+
+func startDelayedHTTPConnectProxy(t *testing.T, delay time.Duration, onSpeedReq func()) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				if req.Method != http.MethodConnect {
+					_, _ = io.WriteString(c, "HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+					return
+				}
+				if delay > 0 {
+					time.Sleep(delay)
+				}
+				if onSpeedReq != nil && strings.Contains(req.Host, "127.0.0.1") {
+					onSpeedReq()
+				}
+				up, err := net.DialTimeout("tcp", req.Host, 2*time.Second)
+				if err != nil {
+					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					return
+				}
+				defer up.Close()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				var copyWG sync.WaitGroup
+				copyWG.Add(2)
+				go func() {
+					defer copyWG.Done()
+					_, _ = io.Copy(up, br)
+				}()
+				go func() {
+					defer copyWG.Done()
+					_, _ = io.Copy(c, up)
+				}()
+				copyWG.Wait()
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		wg.Wait()
+	}
+}
+
+func TestScannerCapsSpeedtestsTo50LowestPingBridges(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/generate_204"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/speed":
+			w.WriteHeader(http.StatusOK)
+			chunk := make([]byte, 32*1024)
+			_, _ = w.Write(chunk)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Start 55 fast hops (0ms) and 10 slow hops (220ms). Because the scanner runs
+	// chain_test on all 65 hops first, sorts by lowest chainDelayMs, and caps at 50,
+	// none of the 10 slow hops should ever be speedtested.
+	mainAddr, closeMain := startTestHTTPConnectProxy(t, "", 0)
+	defer closeMain()
+
+	var lines []string
+	for i := 0; i < 10; i++ {
+		addr, closeFn := startDelayedHTTPConnectProxy(t, 220*time.Millisecond, nil)
+		defer closeFn()
+		lines = append(lines, fmt.Sprintf("http://%s#Slow%d", addr, i))
+	}
+	for i := 0; i < 55; i++ {
+		addr, closeFn := startDelayedHTTPConnectProxy(t, 0, nil)
+		defer closeFn()
+		lines = append(lines, fmt.Sprintf("http://%s#Fast%d", addr, i))
+	}
+
+	done := make(chan model.ScanProgress, 1)
+	scanner := NewScanner()
+	err := scanner.Start(context.Background(), model.ScanRequest{
+		RawContent:       strings.Join(lines, "\n"),
+		MainConfigURI:    fmt.Sprintf("http://%s#TestExit", mainAddr),
+		TestURL:          srv.URL + "/generate_204",
+		SpeedTestURL:     srv.URL + "/speed",
+		SkipTcpPrefilter: true,
+		PingWorkers:      4,
+		PingConcurrency:  16,
+		ChainConcurrency: 16,
+		SpeedWorkers:     1,
+		SpeedTimeoutMs:   2000,
+	}, ScanCallbacks{
+		OnProgress: func(p model.ScanProgress) {
+			if !p.Running && (p.Phase == "done" || p.Phase == "error" || p.Phase == "stopped") {
+				select {
+				case done <- p:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("scanner.Start failed: %v", err)
+	}
+
+	var final model.ScanProgress
+	select {
+	case final = <-done:
+	case <-time.After(30 * time.Second):
+		scanner.Stop()
+		t.Fatal("timed out waiting for scan completion")
+	}
+
+	if final.Phase != "done" {
+		t.Fatalf("expected phase done, got %q (err=%s)", final.Phase, final.Error)
+	}
+	if final.ChainHealthy != 65 {
+		t.Fatalf("expected 65 chain-healthy bridges, got %d", final.ChainHealthy)
+	}
+	if final.SpeedTotal != 50 {
+		t.Fatalf("expected SpeedTotal=50, got %d", final.SpeedTotal)
+	}
+	if final.SpeedChecked != 50 || final.SpeedHealthy != 50 {
+		t.Fatalf("expected exactly 50 speedtested bridges, got checked=%d healthy=%d", final.SpeedChecked, final.SpeedHealthy)
+	}
+	for _, ch := range scanner.Chains() {
+		if strings.HasPrefix(ch.Hop.Remark, "Slow") {
+			t.Fatalf("expected slow high-ping bridge %q to be excluded from top 50 speedtests", ch.Hop.Remark)
+		}
+	}
+}
+
+func TestMeasureBridgeChainSpeedCapsBytesAndFailsFastOnSlowHeaders(t *testing.T) {
+	var bytesServed atomic.Int64
+	var mirror1Hits, mirror2Hits atomic.Int64
+	var mode atomic.Int32 // 0 = serve 10MB, 1 = stall headers
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/m1":
+			mirror1Hits.Add(1)
+			if mode.Load() == 1 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(6 * time.Second):
+				}
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			chunk := make([]byte, 32*1024)
+			for i := 0; i < 320; i++ { // 10 MB
+				n, err := w.Write(chunk)
+				bytesServed.Add(int64(n))
+				if err != nil {
+					return
+				}
+			}
+		case "/m2":
+			mirror2Hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(make([]byte, 64*1024))
+		}
+	}))
+	defer srv.Close()
+
+	mainAddr, closeMain := startTestHTTPConnectProxy(t, "", 0)
+	defer closeMain()
+	hopAddr, closeHop := startTestHTTPConnectProxy(t, "", 0)
+	defer closeHop()
+
+	hopNode, _, _ := parser.ParseURI(fmt.Sprintf("http://%s#Hop", hopAddr))
+	mainNode, _, _ := parser.ParseURI(fmt.Sprintf("http://%s#Main", mainAddr))
+	hopOb, _ := BuildOutboundDetour(hopNode, "hop", "", "", 0, "")
+	mainOb, _ := BuildOutboundDetour(mainNode, "main-exit", "", "", 0, "")
+
+	p, err := NewProber("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.speedTestURLs = []string{srv.URL + "/m1", srv.URL + "/m2"}
+
+	// Fast bridge stops near 2 MB cap instead of downloading full 10 MB.
+	bps, err := p.MeasureBridgeChainSpeed(context.Background(), hopOb, mainOb, 4*time.Second)
+	if err != nil || bps <= 0 {
+		t.Fatalf("expected MeasureBridgeChainSpeed to succeed, got bps=%d err=%v", bps, err)
+	}
+	if served := bytesServed.Load(); served > 4*1024*1024 {
+		t.Fatalf("expected bridge speedtest to cap download near 2 MB, served %d bytes", served)
+	}
+
+	// Stalled headers fail fast (~2.5s) and do not retry mirror2.
+	mode.Store(1)
+	mirror1Hits.Store(0)
+	mirror2Hits.Store(0)
+	start := time.Now()
+	_, err = p.MeasureBridgeChainSpeed(context.Background(), hopOb, mainOb, 4*time.Second)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected error on stalled headers")
+	}
+	if mirror1Hits.Load() != 1 || mirror2Hits.Load() != 0 {
+		t.Fatalf("expected no fallback mirror retry on header timeout, got m1=%d m2=%d", mirror1Hits.Load(), mirror2Hits.Load())
+	}
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("expected fast header timeout (~2.5s), took %v", elapsed)
 	}
 }

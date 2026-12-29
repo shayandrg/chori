@@ -94,6 +94,7 @@ type ScanProgress struct {
 	ChainHealthy           int    `json:"chainHealthy"`
 	SpeedChecked           int    `json:"speedChecked"`
 	SpeedHealthy           int    `json:"speedHealthy"`
+	SpeedTotal             int    `json:"speedTotal,omitempty"`
 	DirectSpeedBytesPerSec int64  `json:"directSpeedBytesPerSec"`
 	ElapsedMs              int64  `json:"elapsedMs"`
 	Running                bool   `json:"running"`

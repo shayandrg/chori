@@ -1386,6 +1386,7 @@ class ScanProgress {
     this.chainHealthy = 0,
     this.speedChecked = 0,
     this.speedHealthy = 0,
+    this.speedTotal = 0,
     this.directSpeedBytesPerSec = 0,
     this.elapsedMs = 0,
     this.running = false,
@@ -1406,6 +1407,7 @@ class ScanProgress {
   final int chainHealthy;
   final int speedChecked;
   final int speedHealthy;
+  final int speedTotal;
   final int directSpeedBytesPerSec;
   final int elapsedMs;
   final bool running;
@@ -1437,7 +1439,7 @@ class ScanProgress {
       if (phase == 'real_ping' && tcpAlive > 0) return tcpAlive;
       if (phase == 'chain_test' && pingHealthy > 0) return pingHealthy;
       if (phase == 'speed_test') {
-        if (chainHealthy > 0) return chainHealthy;
+        if (chainHealthy > 0) return speedTotal > 0 ? speedTotal : chainHealthy;
         if (pingHealthy > 0) return pingHealthy;
       }
       return totalUnique;
@@ -1462,6 +1464,7 @@ class ScanProgress {
       chainHealthy: (json['chainHealthy'] as num?)?.toInt() ?? 0,
       speedChecked: (json['speedChecked'] as num?)?.toInt() ?? 0,
       speedHealthy: (json['speedHealthy'] as num?)?.toInt() ?? 0,
+      speedTotal: (json['speedTotal'] as num?)?.toInt() ?? 0,
       directSpeedBytesPerSec:
           (json['directSpeedBytesPerSec'] as num?)?.toInt() ?? 0,
       elapsedMs: (json['elapsedMs'] as num?)?.toInt() ?? 0,

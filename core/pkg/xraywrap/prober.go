@@ -487,15 +487,79 @@ func (p *Prober) MeasureChainSpeed(ctx context.Context, hopOb *conf.OutboundDeto
 	})
 }
 
+const (
+	defaultMaxSpeedTestBytes   int64 = 10 * 1024 * 1024
+	bridgeMaxSpeedTestBytes    int64 = 2 * 1024 * 1024
+	bridgeSpeedHeaderTimeout         = 2500 * time.Millisecond
+	bridgeSpeedReadIdleTimeout       = 1500 * time.Millisecond
+	bridgeSpeedExtraBudget           = 1 * time.Second
+)
+
+type speedMeasureOptions struct {
+	maxBytes            int64
+	headerTimeout       time.Duration
+	readIdleTimeout     time.Duration
+	skipTimeoutFallback bool
+	extraBudget         time.Duration
+}
+
+func defaultSpeedOptions() speedMeasureOptions {
+	return speedMeasureOptions{
+		maxBytes:    defaultMaxSpeedTestBytes,
+		extraBudget: 3 * time.Second,
+	}
+}
+
+func bridgeSpeedOptions() speedMeasureOptions {
+	return speedMeasureOptions{
+		maxBytes:            bridgeMaxSpeedTestBytes,
+		headerTimeout:       bridgeSpeedHeaderTimeout,
+		readIdleTimeout:     bridgeSpeedReadIdleTimeout,
+		skipTimeoutFallback: true,
+		extraBudget:         bridgeSpeedExtraBudget,
+	}
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// MeasureBridgeChainSpeed measures 2-hop bridge throughput quickly with a 2 MB cap,
+// tight header/stall timeouts, and no slow mirror retries on timeouts.
+func (p *Prober) MeasureBridgeChainSpeed(ctx context.Context, hopOb *conf.OutboundDetourConfig, mainOb *conf.OutboundDetourConfig, timeout time.Duration) (int64, error) {
+	return p.measureSpeedWithDialerOptions(ctx, timeout, bridgeSpeedOptions(), func(fn func(inst *core.Instance, tag string) error) error {
+		return p.withChainTag(hopOb, mainOb, fn)
+	})
+}
+
 func (p *Prober) measureSpeedWithDialer(ctx context.Context, timeout time.Duration, withTag func(fn func(inst *core.Instance, tag string) error) error) (int64, error) {
+	return p.measureSpeedWithDialerOptions(ctx, timeout, defaultSpeedOptions(), withTag)
+}
+
+func (p *Prober) measureSpeedWithDialerOptions(ctx context.Context, timeout time.Duration, opts speedMeasureOptions, withTag func(fn func(inst *core.Instance, tag string) error) error) (int64, error) {
 	if len(p.speedTestURLs) == 0 {
 		return 0, fmt.Errorf("no speedtest URL configured")
 	}
 	overallBudget := timeout
 	if len(p.speedTestURLs) > 1 {
-		overallBudget = timeout + 3*time.Second
-		if overallBudget > 13*time.Second {
-			overallBudget = 13 * time.Second
+		extra := opts.extraBudget
+		if extra <= 0 {
+			extra = 3 * time.Second
+		}
+		overallBudget = timeout + extra
+		maxBudget := 13 * time.Second
+		if opts.skipTimeoutFallback {
+			maxBudget = timeout + extra
+		}
+		if overallBudget > maxBudget {
+			overallBudget = maxBudget
 		}
 		if overallBudget < timeout {
 			overallBudget = timeout
@@ -523,7 +587,7 @@ func (p *Prober) measureSpeedWithDialer(ctx context.Context, timeout time.Durati
 
 		var bps int64
 		err := withTag(func(inst *core.Instance, tag string) error {
-			speed, err := p.httpSpeedViaTag(ctx, overallCtx, inst, tag, targetURL, attemptTimeout)
+			speed, err := p.httpSpeedViaTagOptions(ctx, overallCtx, inst, tag, targetURL, attemptTimeout, opts)
 			bps = speed
 			return err
 		})
@@ -534,6 +598,9 @@ func (p *Prober) measureSpeedWithDialer(ctx context.Context, timeout time.Durati
 		lastErr = err
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
+		}
+		if opts.skipTimeoutFallback && isTimeoutError(err) {
+			break
 		}
 	}
 	if lastErr == nil {
@@ -638,17 +705,34 @@ func (p *Prober) httpProbeSingle(ctx context.Context, inst *core.Instance, tag s
 	return ms, nil
 }
 
-func (p *Prober) httpSpeedViaTag(parentCtx context.Context, budgetCtx context.Context, inst *core.Instance, tag string, targetURL string, timeout time.Duration) (int64, error) {
+func (p *Prober) httpSpeedViaTagOptions(parentCtx context.Context, budgetCtx context.Context, inst *core.Instance, tag string, targetURL string, timeout time.Duration, opts speedMeasureOptions) (int64, error) {
 	reqCtx := context.WithValue(budgetCtx, probeDialTargetKey{}, probeDialTarget{inst: inst, tag: tag})
-	return measureHTTPSpeedWithWindow(parentCtx, reqCtx, p.speedClient, targetURL, timeout)
+	return measureHTTPSpeedWithOptions(parentCtx, reqCtx, p.speedClient, targetURL, timeout, opts)
 }
 
 func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Context, client *http.Client, targetURL string, timeout time.Duration) (int64, error) {
+	return measureHTTPSpeedWithOptions(parentCtx, baseCtx, client, targetURL, timeout, defaultSpeedOptions())
+}
+
+func measureHTTPSpeedWithOptions(parentCtx context.Context, baseCtx context.Context, client *http.Client, targetURL string, timeout time.Duration, opts speedMeasureOptions) (int64, error) {
 	attemptCtx, attemptCancel := context.WithCancel(baseCtx)
 	defer attemptCancel()
 
-	timer := time.AfterFunc(timeout, attemptCancel)
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		attemptCancel()
+	})
 	defer timer.Stop()
+
+	var headerTimer *time.Timer
+	if opts.headerTimeout > 0 && opts.headerTimeout < timeout {
+		headerTimer = time.AfterFunc(opts.headerTimeout, func() {
+			timedOut.Store(true)
+			attemptCancel()
+		})
+		defer headerTimer.Stop()
+	}
 
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -658,7 +742,13 @@ func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Conte
 
 	reqStart := time.Now()
 	resp, err := client.Do(req)
+	if headerTimer != nil {
+		headerTimer.Stop()
+	}
 	if err != nil {
+		if timedOut.Load() && parentCtx.Err() == nil {
+			return 0, context.DeadlineExceeded
+		}
 		return 0, err
 	}
 	defer resp.Body.Close()
@@ -675,6 +765,9 @@ func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Conte
 	}
 	remaining := time.Until(reqStart.Add(timeout))
 	minBodyWindow := 1500 * time.Millisecond
+	if opts.headerTimeout > 0 {
+		minBodyWindow = 500 * time.Millisecond
+	}
 	if timeout < minBodyWindow {
 		minBodyWindow = timeout
 	}
@@ -686,11 +779,24 @@ func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Conte
 	}
 	timer.Reset(remaining)
 
+	var idleTimer *time.Timer
+	if opts.readIdleTimeout > 0 && opts.readIdleTimeout < remaining {
+		idleTimer = time.AfterFunc(opts.readIdleTimeout, func() {
+			timedOut.Store(true)
+			attemptCancel()
+		})
+		defer idleTimer.Stop()
+	}
+
+	maxSpeedTestBytes := opts.maxBytes
+	if maxSpeedTestBytes <= 0 {
+		maxSpeedTestBytes = defaultMaxSpeedTestBytes
+	}
+
 	dlStart := time.Now()
 	buf := make([]byte, 32*1024)
 	var totalBytes int64
 	var readErr error
-	const maxSpeedTestBytes int64 = 10 * 1024 * 1024
 	for totalBytes < maxSpeedTestBytes {
 		toRead := len(buf)
 		if rem := maxSpeedTestBytes - totalBytes; rem < int64(toRead) {
@@ -699,6 +805,9 @@ func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Conte
 		n, err := resp.Body.Read(buf[:toRead])
 		if n > 0 {
 			totalBytes += int64(n)
+			if idleTimer != nil {
+				idleTimer.Reset(opts.readIdleTimeout)
+			}
 		}
 		if err != nil {
 			readErr = err
@@ -714,6 +823,9 @@ func measureHTTPSpeedWithWindow(parentCtx context.Context, baseCtx context.Conte
 		return 0, readErr
 	}
 	if totalBytes == 0 {
+		if timedOut.Load() {
+			return 0, context.DeadlineExceeded
+		}
 		if readErr != nil {
 			return 0, readErr
 		}

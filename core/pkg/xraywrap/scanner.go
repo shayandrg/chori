@@ -116,6 +116,11 @@ func (s *Scanner) emitProgress(cb ScanCallbacks, startTime time.Time, fn func(*m
 	}
 }
 
+const (
+	maxBridgeSpeedtests   = 50
+	bridgeSpeedMaxTimeout = 4 * time.Second
+)
+
 func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHints, cb ScanCallbacks) {
 	startTime := time.Now()
 	defer func() {
@@ -152,6 +157,9 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 	speedTimeout := time.Duration(clampInt(req.SpeedTimeoutMs, 1500, 30000, 10000)) * time.Millisecond
 	directBps := req.DirectSpeedBytesPerSec
 	isRetest := len(req.Items) > 0
+	if !isRetest && speedTimeout > bridgeSpeedMaxTimeout {
+		speedTimeout = bridgeSpeedMaxTimeout
+	}
 
 	// Apply defaults tuned for 11k config throughput
 	tcpConc, pingWorkers, pingConc, chainConc := resolveScanConcurrency(req)
@@ -399,11 +407,13 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 	var chainHealthy atomic.Int64
 	var speedChecked atomic.Int64
 	var speedHealthy atomic.Int64
+	var speedTotal atomic.Int64
 	var chainIndex atomic.Int64
 	var candidateCount atomic.Int64
-	var chainDone atomic.Bool
 
-	speedQueue := newPriorityCandidateQueue(scanCtx)
+	var chainPassedMu sync.Mutex
+	var chainPassed []candidate
+
 	chainQueue := newCandidateQueue(scanCtx)
 	pingJobs := make(chan candidate, pingConc*2)
 
@@ -425,124 +435,14 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 					p.ChainHealthy = int(chainHealthy.Load())
 					p.SpeedChecked = int(speedChecked.Load())
 					p.SpeedHealthy = int(speedHealthy.Load())
+					p.SpeedTotal = int(speedTotal.Load())
 				})
 			}
 		}
 	}()
 
-	// Speedtest workers consume bridges that got ping (default 1 at a time to avoid bandwidth contention).
-	var speedWG sync.WaitGroup
-	for i := 0; i < speedWorkers; i++ {
-		workerProber := speedProbers[i%len(speedProbers)]
-		speedWG.Add(1)
-		go func(prober *Prober) {
-			defer speedWG.Done()
-			for {
-				cand, ok := speedQueue.Pop()
-				if !ok || scanCtx.Err() != nil {
-					return
-				}
-				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
-				if err != nil {
-					speedChecked.Add(1)
-					continue
-				}
-				speedBps, err := prober.MeasureChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
-				speedChecked.Add(1)
-				prober.MaybeRecycle()
-				if err == nil && speedBps > 0 {
-					speedHealthy.Add(1)
-					place := entryPlace(scanCtx, cand.node, cand.resolvedIP)
-
-					var addedItem *model.ProxyChainItem
-					var updatedSnapshot []model.ProxyChainItem
-					evicted := false
-					reachedBestQuality := false
-
-					s.mu.Lock()
-					capN := req.MaxWorkingChains
-					if isRetest {
-						capN = 0
-					}
-					canAdd := capN <= 0 || len(s.chains) < capN
-					canEvict := !canAdd && isBetterBridge(speedBps, cand.chainDelayMs, s.chains[len(s.chains)-1])
-					if canAdd || canEvict {
-						idx := cand.origIndex
-						label := cand.origLabel
-						if label == "" {
-							idx = int(chainIndex.Add(1))
-							label = fmt.Sprintf("Bridge %d", idx)
-						}
-						item := model.ProxyChainItem{
-							Index:            idx,
-							Label:            label,
-							Hop:              cand.node,
-							HopDelayMs:       cand.hopDelayMs,
-							ChainDelayMs:     cand.chainDelayMs,
-							SpeedBytesPerSec: speedBps,
-							TestedAt:         time.Now().UnixMilli(),
-							Country:          place.Country,
-							Cloudflare:       place.Cloudflare,
-						}
-						s.chains = append(s.chains, item)
-						sortChainsBestFirst(s.chains)
-						if canEvict {
-							s.chains = s.chains[:capN]
-							updatedSnapshot = make([]model.ProxyChainItem, len(s.chains))
-							copy(updatedSnapshot, s.chains)
-							evicted = true
-						}
-						addedItem = &item
-					}
-					if capN > 0 && directBps > 0 && len(s.chains) >= capN {
-						minBestSpeed := (directBps * 9) / 10
-						if minBestSpeed < 1 {
-							minBestSpeed = directBps
-						}
-						if s.chains[capN-1].SpeedBytesPerSec >= minBestSpeed {
-							reachedBestQuality = true
-						}
-					}
-					s.mu.Unlock()
-
-					if addedItem != nil {
-						if evicted {
-							if cb.OnChains != nil {
-								cb.OnChains(updatedSnapshot)
-							} else if cb.OnChain != nil {
-								cb.OnChain(*addedItem)
-							}
-						} else if cb.OnChain != nil {
-							cb.OnChain(*addedItem)
-						}
-					}
-					if reachedBestQuality {
-						scanCancel()
-						return
-					}
-				}
-				if !isRetest && req.MaxWorkingChains > 0 {
-					s.mu.Lock()
-					kept := len(s.chains)
-					s.mu.Unlock()
-					if kept >= req.MaxWorkingChains {
-						checked := int(speedChecked.Load())
-						healthy := int(speedHealthy.Load())
-						minHealthy := max(req.MaxWorkingChains*2, 20)
-						minChecked := max(req.MaxWorkingChains*5, 50)
-						if healthy >= minHealthy ||
-							(chainDone.Load() && checked >= minChecked) ||
-							checked >= max(req.MaxWorkingChains*8, 80) {
-							scanCancel()
-							return
-						}
-					}
-				}
-			}
-		}(workerProber)
-	}
-
-	// Chain workers verify bridge ping on healthy Stage-1B nodes and forward bridges that got ping to speedtest.
+	// Chain workers verify bridge ping on healthy Stage-1B nodes and collect passing bridges
+	// so speedtest only runs on the lowest-ping candidates (capped at maxBridgeSpeedtests).
 	var chainWG sync.WaitGroup
 	for i := 0; i < chainConc; i++ {
 		workerProber := chainProbers[i%len(chainProbers)]
@@ -568,7 +468,9 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 					if scanCtx.Err() != nil {
 						return
 					}
-					speedQueue.Push(cand)
+					chainPassedMu.Lock()
+					chainPassed = append(chainPassed, cand)
+					chainPassedMu.Unlock()
 				}
 			}
 		}(workerProber)
@@ -637,15 +539,32 @@ pingEnqueueDone:
 			p.ChainHealthy = int(chainHealthy.Load())
 			p.SpeedChecked = int(speedChecked.Load())
 			p.SpeedHealthy = int(speedHealthy.Load())
-			p.Message = "Testing bridge ping & speedtest..."
+			p.Message = "Testing bridge ping..."
 		})
 	}
 
 	chainQueue.Close()
 	chainWG.Wait()
-	chainDone.Store(true)
 
-	if scanCtx.Err() == nil {
+	sort.SliceStable(chainPassed, func(i, j int) bool {
+		if chainPassed[i].chainDelayMs != chainPassed[j].chainDelayMs {
+			return chainPassed[i].chainDelayMs < chainPassed[j].chainDelayMs
+		}
+		return chainPassed[i].hopDelayMs < chainPassed[j].hopDelayMs
+	})
+	if !isRetest && len(chainPassed) > maxBridgeSpeedtests {
+		chainPassed = chainPassed[:maxBridgeSpeedtests]
+	}
+	speedTotal.Store(int64(len(chainPassed)))
+
+	speedQueue := newCandidateQueue(scanCtx)
+	for _, cand := range chainPassed {
+		speedQueue.Push(cand)
+	}
+	chainPassed = nil
+	speedQueue.Close()
+
+	if scanCtx.Err() == nil && speedTotal.Load() > 0 {
 		s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 			p.Phase = "speed_test"
 			p.PingChecked = int(pingChecked.Load())
@@ -654,15 +573,129 @@ pingEnqueueDone:
 			p.ChainHealthy = int(chainHealthy.Load())
 			p.SpeedChecked = int(speedChecked.Load())
 			p.SpeedHealthy = int(speedHealthy.Load())
-			p.Message = fmt.Sprintf("Speedtesting bridges (%d worker)...", len(speedProbers))
+			p.SpeedTotal = int(speedTotal.Load())
+			p.Message = fmt.Sprintf("Speedtesting top %d lowest-ping bridges (%d worker)...", speedTotal.Load(), len(speedProbers))
 			if len(speedProbers) > 1 {
-				p.Message = fmt.Sprintf("Speedtesting bridges (%d workers)...", len(speedProbers))
+				p.Message = fmt.Sprintf("Speedtesting top %d lowest-ping bridges (%d workers)...", speedTotal.Load(), len(speedProbers))
 			}
 		})
-	}
 
-	speedQueue.Close()
-	speedWG.Wait()
+		// Speedtest workers consume the lowest-ping bridges (default 1 at a time to avoid bandwidth contention).
+		var speedWG sync.WaitGroup
+		for i := 0; i < speedWorkers; i++ {
+			workerProber := speedProbers[i%len(speedProbers)]
+			speedWG.Add(1)
+			go func(prober *Prober) {
+				defer speedWG.Done()
+				for {
+					cand, ok := speedQueue.Pop()
+					if !ok || scanCtx.Err() != nil {
+						return
+					}
+					hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, hints.DirectSockMark, "")
+					if err != nil {
+						speedChecked.Add(1)
+						continue
+					}
+					var speedBps int64
+					if isRetest {
+						speedBps, err = prober.MeasureChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
+					} else {
+						speedBps, err = prober.MeasureBridgeChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
+					}
+					speedChecked.Add(1)
+					prober.MaybeRecycle()
+					if err == nil && speedBps > 0 {
+						speedHealthy.Add(1)
+						place := entryPlace(scanCtx, cand.node, cand.resolvedIP)
+
+						var addedItem *model.ProxyChainItem
+						var updatedSnapshot []model.ProxyChainItem
+						evicted := false
+						reachedBestQuality := false
+
+						s.mu.Lock()
+						capN := req.MaxWorkingChains
+						if isRetest {
+							capN = 0
+						}
+						canAdd := capN <= 0 || len(s.chains) < capN
+						canEvict := !canAdd && isBetterBridge(speedBps, cand.chainDelayMs, s.chains[len(s.chains)-1])
+						if canAdd || canEvict {
+							idx := cand.origIndex
+							label := cand.origLabel
+							if label == "" {
+								idx = int(chainIndex.Add(1))
+								label = fmt.Sprintf("Bridge %d", idx)
+							}
+							item := model.ProxyChainItem{
+								Index:            idx,
+								Label:            label,
+								Hop:              cand.node,
+								HopDelayMs:       cand.hopDelayMs,
+								ChainDelayMs:     cand.chainDelayMs,
+								SpeedBytesPerSec: speedBps,
+								TestedAt:         time.Now().UnixMilli(),
+								Country:          place.Country,
+								Cloudflare:       place.Cloudflare,
+							}
+							s.chains = append(s.chains, item)
+							sortChainsBestFirst(s.chains)
+							if canEvict {
+								s.chains = s.chains[:capN]
+								updatedSnapshot = make([]model.ProxyChainItem, len(s.chains))
+								copy(updatedSnapshot, s.chains)
+								evicted = true
+							}
+							addedItem = &item
+						}
+						if capN > 0 && directBps > 0 && len(s.chains) >= capN {
+							minBestSpeed := (directBps * 9) / 10
+							if minBestSpeed < 1 {
+								minBestSpeed = directBps
+							}
+							if s.chains[capN-1].SpeedBytesPerSec >= minBestSpeed {
+								reachedBestQuality = true
+							}
+						}
+						s.mu.Unlock()
+
+						if addedItem != nil {
+							if evicted {
+								if cb.OnChains != nil {
+									cb.OnChains(updatedSnapshot)
+								} else if cb.OnChain != nil {
+									cb.OnChain(*addedItem)
+								}
+							} else if cb.OnChain != nil {
+								cb.OnChain(*addedItem)
+							}
+						}
+						if reachedBestQuality {
+							scanCancel()
+							return
+						}
+					}
+					if !isRetest && req.MaxWorkingChains > 0 {
+						s.mu.Lock()
+						kept := len(s.chains)
+						s.mu.Unlock()
+						if kept >= req.MaxWorkingChains {
+							checked := int(speedChecked.Load())
+							healthy := int(speedHealthy.Load())
+							minHealthy := max(req.MaxWorkingChains*2, 20)
+							minChecked := max(req.MaxWorkingChains*5, maxBridgeSpeedtests)
+							if healthy >= minHealthy || checked >= minChecked {
+								scanCancel()
+								return
+							}
+						}
+					}
+				}
+			}(workerProber)
+		}
+		speedWG.Wait()
+	}
 	close(stopTicker)
 
 	s.mu.Lock()
@@ -690,6 +723,7 @@ pingEnqueueDone:
 		p.ChainHealthy = int(chainHealthy.Load())
 		p.SpeedChecked = int(speedChecked.Load())
 		p.SpeedHealthy = int(speedHealthy.Load())
+		p.SpeedTotal = int(speedTotal.Load())
 		p.Message = finalMsg
 	})
 }
