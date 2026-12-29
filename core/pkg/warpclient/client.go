@@ -549,6 +549,53 @@ func (c *Client) Check(ctx context.Context, timeout time.Duration) error {
 	return nil
 }
 
+const (
+	reviveTries   = 3
+	reviveTimeout = 3 * time.Second
+	reviveStart   = 10 * time.Second
+)
+
+// Revive starts Aether again if the tunnel carries nothing. Aether itself takes
+// very long to notice that the network dropped its connection.
+func (c *Client) Revive() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-c.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	carries := func(limit time.Duration) bool {
+		for deadline := time.Now().Add(limit); ctx.Err() == nil; {
+			if c.Check(ctx, reviveTimeout) == nil {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		return true // stopped, so there is nothing to revive
+	}
+	wait := reviveTimeout
+	for range reviveTries {
+		if carries(wait) {
+			return
+		}
+		c.opts.OnLog("WARP carries nothing over " + c.Transport + " and will reconnect")
+		c.childM.Lock()
+		child := c.child
+		c.childM.Unlock()
+		_ = child.cmd.Process.Kill()
+		wait = reviveStart
+	}
+}
+
 func (c *Client) supervise(p *process) {
 	defer close(c.done)
 	if c.relay != nil {

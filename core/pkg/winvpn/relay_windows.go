@@ -79,7 +79,17 @@ func stunRequest() []byte {
 func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	up, err := realcard.ListenUDP(ctx, dst.Addr())
+	var up net.PacketConn
+	err := errors.ErrUnsupported
+	own := conn.own.Load()
+	if own {
+		up, err = realcard.TakeOverUDP(ctx, dst.Addr(), uint16(conn.src.Port))
+		applog.Logf("chori's own udp -> %s keeps port %d: %v", dst, conn.src.Port, err)
+	}
+	moved := own && err != nil
+	if err != nil {
+		up, err = realcard.ListenUDP(ctx, dst.Addr())
+	}
 	if err != nil {
 		applog.Changed("relay udp", "a UDP socket past the VPN failed: %v", err)
 		return
@@ -92,7 +102,7 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 	defer idle.Stop()
 
 	var out, in, outErrs, inErrs atomic.Int64
-	if conn.own.Load() {
+	if own {
 		defer func() {
 			applog.Logf("chori's own udp -> %s: %d packets out, %d back, %d send errors, %d receive errors",
 				dst, out.Load(), in.Load(), outErrs.Load(), inErrs.Load())
@@ -117,7 +127,7 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 				continue
 			}
 			idle.Reset(relayIdle)
-			if in.Add(1) == 1 && conn.own.Load() {
+			if in.Add(1) == 1 && own {
 				applog.Logf("chori's own udp -> %s: first answer after %d packets out", dst, out.Load())
 			}
 			_, _ = conn.Write(buf[:n])
@@ -131,7 +141,7 @@ func relayUDP(ctx context.Context, conn *udpConn, dst netip.AddrPort) {
 			return
 		}
 		idle.Reset(relayIdle)
-		if conn.own.Load() && time.Since(sent) > flowMemory && quicUnderWay(packet) {
+		if moved && time.Since(sent) > flowMemory && quicUnderWay(packet) {
 			for range 2 {
 				_, _ = up.WriteTo(stunRequest(), to)
 			}

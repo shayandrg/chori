@@ -24,7 +24,7 @@ func TestNetworkIsLogged(t *testing.T) {
 	if os.Getenv("CHORI_SHOW_LOG") != "" {
 		logWaysOut("in a test")
 		logDrops()
-		t.Log("\n" + applog.Text(1 << 20))
+		t.Log("\n" + applog.Text(1<<20))
 	}
 }
 

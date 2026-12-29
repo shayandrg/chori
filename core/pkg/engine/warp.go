@@ -117,6 +117,10 @@ func (e *Engine) settleWarp(next *warpclient.Client, st model.EngineStatus, err 
 		e.stopWarp()
 		return
 	}
+	if err == nil && st.Mode == model.ModeTun {
+		// The VPN just took over the connection that WARP already had.
+		go e.warp.Revive()
+	}
 	e.publishWarpCountry()
 }
 

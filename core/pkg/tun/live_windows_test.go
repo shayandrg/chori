@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -143,10 +145,15 @@ func TestLiveHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		m := New().(*windowsTunManager)
+		var held heldUDP
 		in := bufio.NewScanner(os.Stdin)
 		for in.Scan() {
 			var err error
 			switch in.Text() {
+			case "open UDP":
+				err = held.open()
+			case "same UDP":
+				err = held.same()
 			case "up", "up for all", "up without names", "up for all without UDP":
 				apps, tag, names := &[]string{"picked.exe"}, "tun-selected", "direct"
 				if in.Text() == "up without names" {
@@ -175,7 +182,7 @@ func TestLiveHelper(t *testing.T) {
 			case "down":
 				err = m.Teardown()
 				if path := os.Getenv("CHORI_LIVE_LOG"); path != "" {
-					_ = os.WriteFile(path, []byte(applog.Text(1 << 20)), 0o600)
+					_ = os.WriteFile(path, []byte(applog.Text(1<<20)), 0o600)
 				}
 			}
 			fmt.Printf("done %v\n", err)
@@ -183,6 +190,69 @@ func TestLiveHelper(t *testing.T) {
 	default:
 		t.Skip("only runs as a helper")
 	}
+}
+
+// heldUDP stands in for a helper such as WARP, which has an open connection when
+// the VPN starts or stops. A STUN server tells which address that comes from.
+type heldUDP struct {
+	conn   *net.UDPConn
+	server *net.UDPAddr
+	seen   string
+}
+
+func (h *heldUDP) open() error {
+	var err error
+	if h.conn, err = net.ListenUDP("udp4", nil); err != nil {
+		return err
+	}
+	for _, host := range []string{"stun.cloudflare.com:3478", "stun.l.google.com:19302"} {
+		if h.server, err = net.ResolveUDPAddr("udp4", host); err != nil {
+			continue
+		}
+		if h.seen, err = h.ask(); err == nil {
+			return nil
+		}
+	}
+	fmt.Println("no STUN server answers, so UDP is not checked")
+	h.seen = ""
+	return nil
+}
+
+func (h *heldUDP) same() error {
+	if h.seen == "" {
+		return nil
+	}
+	now, err := h.ask()
+	if err == nil && now != h.seen {
+		err = fmt.Errorf("an open UDP connection moved to another address")
+	}
+	return err
+}
+
+func (h *heldUDP) ask() (string, error) {
+	var err error
+	for range 5 {
+		request := make([]byte, 20)
+		copy(request, "\x00\x01\x00\x00\x21\x12\xa4\x42")
+		_, _ = rand.Read(request[8:])
+		if _, err = h.conn.WriteToUDP(request, h.server); err != nil {
+			continue
+		}
+		_ = h.conn.SetReadDeadline(time.Now().Add(time.Second))
+		answer := make([]byte, 512)
+		var n int
+		if n, _, err = h.conn.ReadFromUDP(answer); err != nil {
+			continue
+		}
+		// The address is in the attribute 0x0020, after type, length and family.
+		for at := 20; at+12 <= n; at += 4 + (int(binary.BigEndian.Uint16(answer[at+2:]))+3)&^3 {
+			if binary.BigEndian.Uint16(answer[at:]) == 0x20 {
+				return string(answer[at+6 : at+12]), nil
+			}
+		}
+		err = fmt.Errorf("the STUN answer has no address")
+	}
+	return "", err
 }
 
 // liveRig runs copies of this binary: ordinary programs, and one that holds
@@ -525,8 +595,10 @@ func TestWholePCLive(t *testing.T) {
 	}
 	app, holder := r.program("app.exe"), r.program("core.exe")
 	r.start(holder)
+	r.tell("open UDP")
 	r.tell("up for all")
 	r.check("connected", map[string]string{app: liveTunneled})
+	r.tell("same UDP")
 	r.tell("block")
 	r.check("VPN dropped", map[string]string{app: lost})
 	r.tell("up for all")
@@ -543,5 +615,10 @@ func TestWholePCLive(t *testing.T) {
 	r.tell("up for all")
 	r.tell("down")
 	r.checkSoon("disconnected", 20*time.Second, map[string]string{app: liveFree})
+	r.tell("open UDP")
+	r.tell("up for all")
+	r.tell("same UDP")
+	r.tell("down")
+	r.tell("same UDP")
 	r.clean()
 }

@@ -180,6 +180,21 @@ func Control(_, address string, c syscall.RawConn) error {
 	return bind(c, dst.Addr())
 }
 
+// TakeOverUDP opens a socket that sends to dst from port, which a helper still
+// holds. Windows gives the answers to the socket with the exact address, so the
+// helper's connection goes on and the network sees no change.
+func TakeOverUDP(ctx context.Context, dst netip.Addr, port uint16) (net.PacketConn, error) {
+	// Connecting sends nothing. It only makes Windows choose the address.
+	probe, err := (&net.Dialer{Control: Control}).DialContext(ctx, "udp", netip.AddrPortFrom(dst.Unmap(), 9).String())
+	if err != nil {
+		return nil, err
+	}
+	from := probe.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
+	probe.Close()
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error { return bind(c, dst) }}
+	return lc.ListenPacket(ctx, "udp", netip.AddrPortFrom(from, port).String())
+}
+
 // ListenUDP opens an unconnected socket for packets to dst.
 func ListenUDP(ctx context.Context, dst netip.Addr) (net.PacketConn, error) {
 	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error { return bind(c, dst) }}

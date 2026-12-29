@@ -199,9 +199,71 @@ func TestRelayCarriesDatagrams(t *testing.T) {
 	}
 }
 
-// A helper such as WARP connects before the card takes the routes, so its open
-// connection goes on over a new socket.
-func TestOpenHelperConnectionsStartWithSTUN(t *testing.T) {
+// A helper such as WARP connects before the card takes the routes. Its open
+// connection has to go on from the same address, or the network may drop it.
+func TestHelperConnectionKeepsItsPort(t *testing.T) {
+	server, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	helper, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Close()
+	port := helper.LocalAddr().(*net.UDPAddr).Port
+	buf := make([]byte, 64)
+	from := func(want string) net.Addr {
+		t.Helper()
+		_ = server.SetReadDeadline(time.Now().Add(3 * time.Second))
+		n, addr, err := server.ReadFrom(buf)
+		if err != nil || string(buf[:n]) != want || addr.(*net.UDPAddr).Port != port {
+			t.Fatalf("got %q from %v, %v", buf[:n], addr, err)
+		}
+		return addr
+	}
+	_, _ = helper.WriteTo([]byte("A before"), server.LocalAddr())
+	from("A before")
+
+	answers := make(chan string, 1)
+	conn := testUDP(443)
+	conn.src.Port = xnet.Port(port)
+	conn.own.Store(true)
+	conn.handler = newUDPConnHandler(nil, func(data []byte, _, _ xnet.Destination) error {
+		answers <- string(data)
+		return nil
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		relayDirect(ctx, conn, netip.MustParseAddrPort(server.LocalAddr().String()), xnet.Network_UDP)
+	}()
+	conn.egress <- []byte("A with the VPN")
+	_, _ = server.WriteTo([]byte("answer"), from("A with the VPN"))
+	select {
+	case got := <-answers:
+		if got != "answer" {
+			t.Fatalf("got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the answer did not come back over the card")
+	}
+
+	// Without the card the helper's own socket gets the answers again.
+	cancel()
+	<-ended
+	_, _ = helper.WriteTo([]byte("A after"), server.LocalAddr())
+	_, _ = server.WriteTo([]byte("direct"), from("A after"))
+	_ = helper.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, _, err := helper.ReadFrom(buf); err != nil || string(buf[:n]) != "direct" {
+		t.Fatalf("got %q, %v", buf[:n], err)
+	}
+}
+
+func TestMovedHelperConnectionsStartWithSTUN(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		first byte
@@ -219,7 +281,14 @@ func TestOpenHelperConnectionsStartWithSTUN(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer server.Close()
+			// Its port on this address is taken, so the connection has to move.
+			taken, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer taken.Close()
 			conn := testUDP(443)
+			conn.src.Port = xnet.Port(taken.LocalAddr().(*net.UDPAddr).Port)
 			conn.own.Store(c.own)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

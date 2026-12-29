@@ -173,3 +173,39 @@ func TestMarkAndLogs(t *testing.T) {
 		t.Fatalf("last line %q", got)
 	}
 }
+
+func TestReviveReplacesATunnelThatCarriesNothing(t *testing.T) {
+	c := start(t, testOptions(t, "register,h2"))
+	child := func() *process {
+		c.childM.Lock()
+		defer c.childM.Unlock()
+		return c.child
+	}
+	first := child()
+	c.Revive()
+	if child() != first {
+		t.Fatal("restarted a tunnel that works")
+	}
+
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if child() == first {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer web.Close()
+	c.opts.ProbeURL = web.URL
+	c.Revive()
+	if child() == first || c.Check(context.Background(), 5*time.Second) != nil {
+		t.Fatal("the dead tunnel was not replaced")
+	}
+
+	c.opts.ProbeURL = "http://127.0.0.1:1"
+	ended := make(chan struct{})
+	go func() { c.Revive(); close(ended) }()
+	c.Stop()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still running after Stop")
+	}
+}
