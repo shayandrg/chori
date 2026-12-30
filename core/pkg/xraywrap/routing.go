@@ -363,11 +363,14 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 	}
 
 	if mode == model.ModeTun && runtime.GOOS == "darwin" {
-		rules = append(rules, map[string]interface{}{
+		// chori's own lookups would come back forever through the DNS rule. Clients
+		// of the local proxy can set attributes, so only the card's count.
+		rules = append([]interface{}{map[string]interface{}{
 			"type":        "field",
+			"inboundTag":  []string{"tun-in"},
 			"attrs":       map[string]string{ownAttribute: "1"},
 			"outboundTag": "direct",
-		})
+		}}, rules...)
 	} else if mode == model.ModeTun && runtime.GOOS != "windows" {
 		rules = append(rules, map[string]interface{}{
 			"type":        "field",

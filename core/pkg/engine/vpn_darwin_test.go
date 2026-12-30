@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -69,9 +70,7 @@ func TestVPNLive(t *testing.T) {
 	if t.Failed() {
 		explainVPN(t)
 	}
-	if err := live.eng.tunMgr.Block(); err != nil {
-		t.Fatal(err)
-	}
+	live.eng.vpnDropped(live.eng.xrayInst, errors.New("test"))
 	picked.expect("VPN dropped", cut)
 	live.connect(nil)
 	picked.expect("VPN back", tunneled)
@@ -197,6 +196,8 @@ func newLiveVPN(t *testing.T) *liveVPN {
 	}
 	eng := newQuietEngine(t)
 	t.Cleanup(eng.Close)
+	// Reconnecting at once would hide whether the block works.
+	eng.tunnelLost = func() {}
 	return &liveVPN{t, eng, model.ConnectRequest{
 		ChainID:       hop.ID,
 		Hop:           hop,
