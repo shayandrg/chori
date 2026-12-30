@@ -50,6 +50,45 @@ func readRoutes() ([]route, error) {
 	return fresh, nil
 }
 
+// Default is one of the IPv4 default routes.
+type Default struct {
+	Card    string
+	Gateway netip.Addr // invalid when the card needs none
+	Scoped  bool       // only for sockets that are tied to the card
+}
+
+func Defaults() ([]Default, error) {
+	dump, err := rib.FetchRIB(unix.AF_INET, unix.NET_RT_DUMP, 0)
+	if err != nil {
+		return nil, err
+	}
+	messages, err := rib.ParseRIB(unix.NET_RT_DUMP, dump)
+	if err != nil {
+		return nil, err
+	}
+	var found []Default
+	for _, m := range messages {
+		message, ok := m.(*rib.RouteMessage)
+		if !ok || message.Flags&unix.RTF_UP == 0 || message.Flags&unix.RTF_REJECT != 0 {
+			continue
+		}
+		prefix, ok := prefixOf(message)
+		if !ok || prefix != netip.PrefixFrom(netip.IPv4Unspecified(), 0) {
+			continue
+		}
+		card, err := net.InterfaceByIndex(message.Index)
+		if err != nil {
+			continue
+		}
+		d := Default{Card: card.Name, Scoped: message.Flags&unix.RTF_IFSCOPE != 0}
+		if message.Flags&unix.RTF_GATEWAY != 0 && len(message.Addrs) > unix.RTAX_GATEWAY {
+			d.Gateway, _ = address(message.Addrs[unix.RTAX_GATEWAY])
+		}
+		found = append(found, d)
+	}
+	return found, nil
+}
+
 func prefixOf(m *rib.RouteMessage) (netip.Prefix, bool) {
 	if len(m.Addrs) <= unix.RTAX_DST {
 		return netip.Prefix{}, false

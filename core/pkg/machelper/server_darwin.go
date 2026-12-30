@@ -24,6 +24,9 @@ type session struct {
 	lock   *os.File
 	tunnel string // the card that this session opened
 	active bool
+
+	scope         scopedRoute // added by this session
+	stopFollowing func()
 }
 
 // guardState outlives the helper, so that a later session can lift the block.
@@ -170,6 +173,12 @@ func (s *session) start(dns string) error {
 		return err
 	}
 	s.active = true
+	if s.stopFollowing == nil {
+		if err := s.syncScope(); err != nil {
+			return err
+		}
+		s.followNetwork()
+	}
 	// Two halves win over the default route, which stays for chori's own sockets.
 	for _, half := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 		if err := run("/sbin/route", "-q", "-n", "add", "-inet", half, "-interface", s.tunnel); err != nil {
@@ -206,6 +215,7 @@ func (s *session) release() error {
 
 // end takes the routes and the DNS setting back.
 func (s *session) end() {
+	s.dropScope()
 	// The routes go away with the card. For a missing card, route would ask DNS
 	// for its name and wait.
 	if _, err := net.InterfaceByName(s.tunnel); err == nil {
