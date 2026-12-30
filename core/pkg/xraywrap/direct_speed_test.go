@@ -290,6 +290,15 @@ func TestMeasureDirectMultiStreamGivesUpQuicklyWhenBlocked(t *testing.T) {
 	}
 }
 
+// buffered is how much more a test server may send than the client reads, as
+// macOS lets each socket hold several MB. Other systems get the given limit.
+func buffered(limit int64) int64 {
+	if runtime.GOOS == "darwin" {
+		return 32 * 1024 * 1024
+	}
+	return limit
+}
+
 func TestMeasureDirectMultiStreamStopsAt10MiBCap(t *testing.T) {
 	var served atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,13 +318,7 @@ func TestMeasureDirectMultiStreamStopsAt10MiBCap(t *testing.T) {
 	if err != nil || bps <= 0 {
 		t.Fatalf("expected valid speed, got bps=%d err=%v", bps, err)
 	}
-	// The server also counts what the sockets of the 4 workers still buffer.
-	// macOS lets each of them hold several MB.
-	margin := int64(2 * 1024 * 1024)
-	if runtime.GOOS == "darwin" {
-		margin = 32 * 1024 * 1024
-	}
-	if got := served.Load(); got > directSpeedMaxBytes+margin {
+	if got := served.Load(); got > directSpeedMaxBytes+buffered(2*1024*1024) {
 		t.Fatalf("expected download to stop near %d bytes, served %d bytes", directSpeedMaxBytes, got)
 	}
 }

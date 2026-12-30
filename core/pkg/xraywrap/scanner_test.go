@@ -1364,7 +1364,7 @@ func TestScannerCapsSpeedtestsTo50LowestPingBridges(t *testing.T) {
 func TestMeasureBridgeChainSpeedCapsBytesAndFailsFastOnSlowHeaders(t *testing.T) {
 	var bytesServed atomic.Int64
 	var mirror1Hits, mirror2Hits atomic.Int64
-	var mode atomic.Int32 // 0 = serve 10MB, 1 = stall headers
+	var mode atomic.Int32 // 0 = serve 64MB, 1 = stall headers
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1379,7 +1379,7 @@ func TestMeasureBridgeChainSpeedCapsBytesAndFailsFastOnSlowHeaders(t *testing.T)
 			}
 			w.WriteHeader(http.StatusOK)
 			chunk := make([]byte, 32*1024)
-			for i := 0; i < 320; i++ { // 10 MB
+			for i := 0; i < 2048; i++ { // 64 MB
 				n, err := w.Write(chunk)
 				bytesServed.Add(int64(n))
 				if err != nil {
@@ -1411,12 +1411,12 @@ func TestMeasureBridgeChainSpeedCapsBytesAndFailsFastOnSlowHeaders(t *testing.T)
 	defer p.Close()
 	p.speedTestURLs = []string{srv.URL + "/m1", srv.URL + "/m2"}
 
-	// Fast bridge stops near 2 MB cap instead of downloading full 10 MB.
+	// Fast bridge stops near 2 MB cap instead of downloading full 64 MB.
 	bps, err := p.MeasureBridgeChainSpeed(context.Background(), hopOb, mainOb, 4*time.Second)
 	if err != nil || bps <= 0 {
 		t.Fatalf("expected MeasureBridgeChainSpeed to succeed, got bps=%d err=%v", bps, err)
 	}
-	if served := bytesServed.Load(); served > 4*1024*1024 {
+	if served := bytesServed.Load(); served > 2*1024*1024+buffered(2*1024*1024) {
 		t.Fatalf("expected bridge speedtest to cap download near 2 MB, served %d bytes", served)
 	}
 
