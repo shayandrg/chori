@@ -102,24 +102,7 @@ func TestSTUNOpenerPassesFilter(t *testing.T) {
 // self-signed certificate.
 func startHysteriaServer(t *testing.T) (*net.UDPAddr, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"other.example"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
-	cert, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := func(kind string, der []byte) []string {
-		return strings.Split(strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))), "\n")
-	}
-
+	cert, key, pin := testCertificate(t, "other.example")
 	free, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +120,7 @@ func startHysteriaServer(t *testing.T) (*net.UDPAddr, string) {
 				"network": "hysteria", "security": "tls",
 				"hysteriaSettings": m{"version": 2, "auth": "p@ss"},
 				"tlsSettings": m{"alpn": []string{"h3"}, "certificates": []m{{
-					"certificate": lines("CERTIFICATE", cert), "key": lines("PRIVATE KEY", keyDER),
+					"certificate": cert, "key": key,
 				}}},
 			},
 		}},
@@ -158,8 +141,32 @@ func startHysteriaServer(t *testing.T) (*net.UDPAddr, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { inst.Close() })
-	pin := sha256.Sum256(cert)
-	return addr, hex.EncodeToString(pin[:])
+	return addr, pin
+}
+
+// testCertificate returns a self-signed certificate and its key as Xray wants
+// them, and the certificate's hash.
+func testCertificate(t *testing.T, name string) (certLines, keyLines []string, pin string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := func(kind string, der []byte) []string {
+		return strings.Split(strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))), "\n")
+	}
+	sum := sha256.Sum256(cert)
+	return lines("CERTIFICATE", cert), lines("PRIVATE KEY", keyDER), hex.EncodeToString(sum[:])
 }
 
 // startSTUNFilter relays UDP to server and returns its port.

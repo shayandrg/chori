@@ -259,6 +259,7 @@ class DaemonLauncher {
     'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
     'mode': mode.wireValue,
     'direct': direct,
+    'earlyData': ActiveConfigs.takesEarlyData(mainConfigUri, direct: direct),
     'socksPort': proxyPort,
     'httpPort': proxyPort,
     'allowLan': allowLan,

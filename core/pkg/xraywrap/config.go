@@ -376,12 +376,12 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 	var err error
 	if req.Direct && req.Hop.Fragment != nil {
 		hopMap = BuildFragmentFreedomOutboundMap("hop", req.Hop.Fragment, sockMark, bindIface)
-		proxyMap, err = BuildOutboundMap(req.Hop, "proxy", "hop", hopResolvedIP, 0, "")
+		proxyMap, err = BuildOutboundMap(ExitNode(req, mainNode), "proxy", "hop", hopResolvedIP, 0, "")
 		if err != nil {
 			return nil, fmt.Errorf("invalid fragment proxy node: %w", err)
 		}
 	} else if req.Direct {
-		proxyMap, err = BuildOutboundMap(req.Hop, "proxy", "", hopResolvedIP, sockMark, bindIface)
+		proxyMap, err = BuildOutboundMap(ExitNode(req, mainNode), "proxy", "", hopResolvedIP, sockMark, bindIface)
 		if err != nil {
 			return nil, fmt.Errorf("invalid CDN node: %w", err)
 		}
@@ -395,7 +395,7 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 			return nil, fmt.Errorf("invalid hop node: %w", err)
 		}
 		// Main exit chains over "hop" using v2rayN's dialerProxy mechanism.
-		proxyMap, err = BuildOutboundMap(mainNode, "proxy", "hop", "", 0, "")
+		proxyMap, err = BuildOutboundMap(ExitNode(req, mainNode), "proxy", "hop", "", 0, "")
 		if err != nil {
 			return nil, fmt.Errorf("invalid main config: %w", err)
 		}

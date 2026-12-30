@@ -74,6 +74,15 @@ void main() {
     expect(ActiveConfigs.resolve('trojan://mine'), 'trojan://mine');
   });
 
+  test('only our own exits take early data', () {
+    bool takes(String uri, {bool direct = false}) =>
+        ActiveConfigs.takesEarlyData(uri, direct: direct);
+    expect(takes(kCloudflareMainConfigUri), isTrue);
+    expect(takes('trojan://mine'), isFalse);
+    // Fragment and CDN routes lead to our exit whatever the main config is.
+    expect(takes('trojan://mine', direct: true), isTrue);
+  });
+
   test('normalizeCode accepts 8-char readable and legacy 32-char hex codes', () {
     expect(ActivationService.normalizeCode(' k7m9p2xq '), 'K7M9P2XQ');
     expect(ActivationService.normalizeCode('k7m9-p2xq'), 'K7M9P2XQ');

@@ -133,6 +133,11 @@ class ActiveConfigs {
     kFastlyMainConfigUri => current?.fastly ?? '',
     final custom => custom,
   };
+
+  /// Whether the exit server is chori's own, which can take the first data
+  /// inside the WebSocket request. [direct] routes always lead to one.
+  static bool takesEarlyData(String uri, {required bool direct}) =>
+      direct || MainConfigPreset.fromUri(uri) != MainConfigPreset.custom;
 }
 
 class ActivationService {

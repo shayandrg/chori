@@ -193,6 +193,7 @@ type ConnectRequest struct {
 	MainConfigURI string         `json:"mainConfigUri,omitempty"`
 	Mode          TunnelMode     `json:"mode"`
 	Direct        bool           `json:"direct,omitempty"`
+	EarlyData     bool           `json:"earlyData,omitempty"` // the exit is chori's own, see xraywrap.ExitNode
 	SocksPort     int            `json:"socksPort,omitempty"`
 	HttpPort      int            `json:"httpPort,omitempty"`
 	AllowLan      *bool          `json:"allowLan,omitempty"`

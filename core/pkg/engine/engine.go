@@ -1045,7 +1045,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 			rawHopHandler = xraywrap.WrapTLSRecordSplitHandler(rawHopHandler, req.Hop.Fragment.TLSMode, sni)
 		}
 		hopHandler = newClosingOutboundHandler(rawHopHandler)
-		proxyDetour, err = xraywrap.BuildOutboundDetour(req.Hop, "proxy", "hop", hopIP, 0, "")
+		proxyDetour, err = xraywrap.BuildOutboundDetour(xraywrap.ExitNode(req, mainNode), "proxy", "hop", hopIP, 0, "")
 		if err != nil {
 			_ = hopHandler.Close()
 			return e.status, fmt.Errorf("invalid fragment proxy node: %w", err)
@@ -1055,7 +1055,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 		if err != nil {
 			return e.status, fmt.Errorf("build placeholder hop outbound: %w", err)
 		}
-		proxyDetour, err = xraywrap.BuildOutboundDetour(req.Hop, "proxy", "", hopIP, e.activeSockMark, e.activeBindIface)
+		proxyDetour, err = xraywrap.BuildOutboundDetour(xraywrap.ExitNode(req, mainNode), "proxy", "", hopIP, e.activeSockMark, e.activeBindIface)
 		if err != nil {
 			_ = hopHandler.Close()
 			return e.status, fmt.Errorf("invalid CDN node: %w", err)
@@ -1069,7 +1069,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 		if err != nil {
 			return e.status, fmt.Errorf("build hop outbound: %w", err)
 		}
-		proxyDetour, err = xraywrap.BuildOutboundDetour(mainNode, "proxy", "hop", "", 0, "")
+		proxyDetour, err = xraywrap.BuildOutboundDetour(xraywrap.ExitNode(req, mainNode), "proxy", "hop", "", 0, "")
 		if err != nil {
 			_ = hopHandler.Close()
 			return e.status, fmt.Errorf("invalid main config: %w", err)
