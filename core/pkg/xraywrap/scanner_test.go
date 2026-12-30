@@ -1289,7 +1289,7 @@ func TestScannerCapsSpeedtestsTo50LowestPingBridges(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Start 55 fast hops (0ms) and 10 slow hops (220ms). Because the scanner runs
+	// Start 55 fast hops (0ms) and 10 slow hops (1s, far above what a busy PC adds). Because the scanner runs
 	// chain_test on all 65 hops first, sorts by lowest chainDelayMs, and caps at 50,
 	// none of the 10 slow hops should ever be speedtested.
 	mainAddr, closeMain := startTestHTTPConnectProxy(t, "", 0)
@@ -1297,7 +1297,7 @@ func TestScannerCapsSpeedtestsTo50LowestPingBridges(t *testing.T) {
 
 	var lines []string
 	for i := 0; i < 10; i++ {
-		addr, closeFn := startDelayedHTTPConnectProxy(t, 220*time.Millisecond, nil)
+		addr, closeFn := startDelayedHTTPConnectProxy(t, time.Second, nil)
 		defer closeFn()
 		lines = append(lines, fmt.Sprintf("http://%s#Slow%d", addr, i))
 	}
@@ -1319,7 +1319,9 @@ func TestScannerCapsSpeedtestsTo50LowestPingBridges(t *testing.T) {
 		PingConcurrency:  16,
 		ChainConcurrency: 16,
 		SpeedWorkers:     1,
-		SpeedTimeoutMs:   2000,
+		SpeedTimeoutMs:   4000,
+		PingTimeoutMs:    10000,
+		ChainTimeoutMs:   15000,
 	}, ScanCallbacks{
 		OnProgress: func(p model.ScanProgress) {
 			if !p.Running && (p.Phase == "done" || p.Phase == "error" || p.Phase == "stopped") {
