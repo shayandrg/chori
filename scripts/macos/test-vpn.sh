@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TEST="$1"
-HELPER="$ROOT/app/build/macos/Build/Products/Release/chori.app/Contents/Resources/core/chori-helper"
+HELPER="${2:-$ROOT/app/build/macos/Build/Products/Release/chori.app/Contents/Resources/core/chori-helper}"
 LABEL=dev.choriconnect.helper
 INSTALLED="/Library/PrivilegedHelperTools/$LABEL"
 

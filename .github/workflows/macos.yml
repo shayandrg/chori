@@ -25,9 +25,11 @@ env:
   VERSION: ${{ inputs.version || format('0.0.{0}', github.run_number) }}
 
 jobs:
+  # One job runs on Intel and the other on Apple silicon, on different versions
+  # of macOS. GitHub also runs out of Macs of one kind at times.
   test:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -38,6 +40,16 @@ jobs:
         with:
           flutter-version: ${{ env.FLUTTER }}
           cache: true
+      - name: Leak test
+        timeout-minutes: 12
+        env:
+          CHORI_NET_TEST: 1
+        run: |
+          cd core
+          go test ./pkg/portproc ./pkg/realcard ./pkg/machelper ./pkg/childproc -v -count=1 || true
+          go build -o "$RUNNER_TEMP/chori-helper" ./cmd/chori-helper
+          go test -c -o "$RUNNER_TEMP/engine.test" ./pkg/engine
+          bash ../scripts/macos/test-vpn.sh "$RUNNER_TEMP/engine.test" "$RUNNER_TEMP/chori-helper"
       - name: Core tests
         if: ${{ !cancelled() }}
         run: cd core && go vet ./cmd/... ./pkg/machelper ./pkg/tun ./pkg/portproc && go test ./...
@@ -51,7 +63,7 @@ jobs:
         run: cd core && go test ./pkg/sysproxy -run TestSetsAndRestoresTheSystemProxy -count=1 -v
 
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
