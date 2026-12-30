@@ -130,6 +130,16 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
+enum _FullScanStage {
+  idle,
+  direct,
+  cdn,
+  fragment,
+  managedBeforeBridges,
+  bridges,
+  vpnGate,
+}
+
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final DaemonLauncher _launcher =
       widget.launcherOverride ?? DaemonLauncher();
@@ -205,9 +215,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _autoPreferredKind = '';
   bool _isFullScan = false;
 
-  /// A full scan has reached WARP, Psiphon, VPN Gate and Tor, which report on
-  /// their own.
-  bool _scanningExtras = false;
+  /// Current stage of a full scan so repeated SSE snapshots cannot advance or
+  /// cut short the wrong step.
+  _FullScanStage _fullScanStage = _FullScanStage.idle;
   int _fullScanRun = 0;
   bool _isRetestingAll = false;
 
@@ -1225,7 +1235,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           // A reconnected event stream repeats the state of every scan. Only
           // the end of the running stage moves a full scan on.
-          if (wasRunning && !p.running && _isFullScan && !_scanningExtras) {
+          if (wasRunning &&
+              !p.running &&
+              _isFullScan &&
+              _fullScanStage == _FullScanStage.bridges) {
             _onFullScanBridgesDone(p.phase);
           } else if (!p.running && _isRetestingAll && _retestAllStage == 2) {
             if (p.phase == 'stopped') {
@@ -1338,12 +1351,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               (_cdnItems.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
-          if (wasRunning && !p.running && _isFullScan) {
+          if (wasRunning &&
+              !p.running &&
+              _isFullScan &&
+              _fullScanStage == _FullScanStage.cdn) {
             if (p.phase == 'stopped') {
               _isFullScan = false;
+              _fullScanStage = _FullScanStage.idle;
               _autoConnectAfterFullScan = false;
               _scheduleUiRefresh();
             } else {
+              _fullScanStage = _FullScanStage.fragment;
               unawaited(_startFragmentScan());
             }
           } else if (!p.running && _isRetestingAll && _retestAllStage == 0) {
@@ -1462,14 +1480,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               (_fragmentItems.isNotEmpty || _persistDebounceTimer != null)) {
             _persistState();
           }
-          if (wasRunning && !p.running && _isFullScan) {
-            if (p.phase == 'stopped') {
-              _isFullScan = false;
-              _autoConnectAfterFullScan = false;
-              _scheduleUiRefresh();
-            } else {
-              unawaited(_startScan());
-            }
+          if (wasRunning &&
+              !p.running &&
+              _isFullScan &&
+              _fullScanStage == _FullScanStage.fragment) {
+            _onFullScanFragmentDone(p.phase);
           } else if (!p.running && _isRetestingAll && _retestAllStage == 1) {
             if (p.phase == 'stopped') {
               _isRetestingAll = false;
@@ -1576,12 +1591,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _persistState();
           }
           // The Tor scan runs a speed test of its own.
-          if (!ds.running && wasRunning && _isFullScan && !_scanningExtras) {
+          if (!ds.running &&
+              wasRunning &&
+              _isFullScan &&
+              _fullScanStage == _FullScanStage.direct) {
             if (ds.error == 'stopped') {
               _isFullScan = false;
+              _fullScanStage = _FullScanStage.idle;
               _autoConnectAfterFullScan = false;
               _scheduleUiRefresh();
             } else {
+              _fullScanStage = _FullScanStage.cdn;
               unawaited(_startCdnScan());
             }
           }
@@ -1841,7 +1861,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
         _progressNotifier.value = _progress;
       });
-      if (_isFullScan) {
+      if (_isFullScan && _fullScanStage == _FullScanStage.bridges) {
         _onFullScanBridgesDone('error');
       } else if (_isRetestingAll && _retestAllStage == 2) {
         unawaited(_advanceRetestAll(3));
@@ -1889,7 +1909,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _cdnProgress = ScanProgress(phase: 'error', error: e.toString());
         _cdnProgressNotifier.value = _cdnProgress;
       });
-      if (_isFullScan) {
+      if (_isFullScan && _fullScanStage == _FullScanStage.cdn) {
+        _fullScanStage = _FullScanStage.fragment;
         unawaited(_startFragmentScan());
       } else if (_isRetestingAll && _retestAllStage == 0) {
         unawaited(_advanceRetestAll(1));
@@ -1899,6 +1920,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _stopCdnScan() async {
     _isFullScan = false;
+    _fullScanStage = _FullScanStage.idle;
     _isRetestingAll = false;
     _autoConnectAfterFullScan = false;
     try {
@@ -1948,8 +1970,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _fragmentProgress = ScanProgress(phase: 'error', error: e.toString());
         _fragmentProgressNotifier.value = _fragmentProgress;
       });
-      if (_isFullScan) {
-        unawaited(_startScan());
+      if (_isFullScan && _fullScanStage == _FullScanStage.fragment) {
+        _onFullScanFragmentDone('error');
       } else if (_isRetestingAll && _retestAllStage == 1) {
         unawaited(_advanceRetestAll(2));
       }
@@ -1958,6 +1980,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _stopFragmentScan() async {
     _isFullScan = false;
+    _fullScanStage = _FullScanStage.idle;
     _isRetestingAll = false;
     _autoConnectAfterFullScan = false;
     try {
@@ -1989,7 +2012,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       });
       _persistState();
-      if (_isFullScan) {
+      if (_isFullScan && _fullScanStage == _FullScanStage.direct) {
+        _fullScanStage = _FullScanStage.cdn;
         unawaited(_startCdnScan());
       }
     }
@@ -1997,6 +2021,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _stopDirectSpeedTest() async {
     _isFullScan = false;
+    _fullScanStage = _FullScanStage.idle;
     _autoConnectAfterFullScan = false;
     try {
       await _client?.stopDirectSpeedTest();
@@ -2085,6 +2110,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_client == null) return;
     setState(() {
       _isFullScan = false;
+      _fullScanStage = _FullScanStage.idle;
       _isRetestingAll = true;
       _cancelMethodRetest = false;
       _autoConnectAfterFullScan = false;
@@ -2376,7 +2402,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _fullScanRun++;
     setState(() {
       _isFullScan = true;
-      _scanningExtras = false;
+      _fullScanStage = _FullScanStage.direct;
       _isRetestingAll = false;
       _autoConnectAfterFullScan = autoConnect || _hasNoScannedRoutes;
       _autoPreferredKind = '';
@@ -2385,40 +2411,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _startDirectSpeedTest();
   }
 
-  void _onFullScanBridgesDone(String phase) {
-    final bool connectNext = _autoConnectAfterFullScan;
-    _autoConnectAfterFullScan = false;
-    if (phase != 'stopped') {
-      if (connectNext && !_status.connected && !_connectInFlight) {
-        final target = _effectiveTarget;
-        if (target != null) {
-          unawaited(
-            _connectBridge(
-              target.item,
-              _selectedMode,
-              direct: target.isCdn || target.isFragment,
-            ),
-          );
-        }
-      }
-      unawaited(
-        _scanManagedRoutes(
-          bridgesFailed: phase == 'error',
-          autoConnect: connectNext,
-        ),
-      );
+  void _onFullScanFragmentDone(String phase) {
+    if (phase == 'stopped') {
+      _isFullScan = false;
+      _fullScanStage = _FullScanStage.idle;
+      _autoConnectAfterFullScan = false;
+      _persistState();
+      _scheduleUiRefresh();
       return;
     }
-    _isFullScan = false;
-    _persistState();
-    _scheduleUiRefresh();
+    if (_autoConnectAfterFullScan && !_status.connected && !_connectInFlight) {
+      final target = _effectiveTarget;
+      if (target != null) {
+        unawaited(
+          _connectBridge(
+            target.item,
+            _selectedMode,
+            direct: target.isCdn || target.isFragment,
+          ),
+        );
+      }
+    }
+    unawaited(_scanManagedBeforeBridges());
   }
 
-  /// The slow end of a full scan: each can take minutes on a blocked network.
-  Future<void> _scanManagedRoutes({
-    required bool bridgesFailed,
-    bool autoConnect = false,
-  }) async {
+  Future<void> _scanManagedBeforeBridges() async {
     final int run = _fullScanRun;
     bool stopped() =>
         !mounted || _disposed || !_isFullScan || run != _fullScanRun;
@@ -2428,25 +2445,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     }
 
-    _scanningExtras = true;
+    _fullScanStage = _FullScanStage.managedBeforeBridges;
     await connectSettled();
     if (stopped()) return;
     await _testWarp(inFullScan: true);
     await connectSettled();
     if (stopped()) return;
     await _testPsiphon(inFullScan: true);
-    await connectSettled();
-    if (stopped()) return;
-    await _testVpnGate(inFullScan: true);
     if (kTorSupported) {
       await connectSettled();
       if (stopped()) return;
       await _scanTor(inFullScan: true);
     }
+    await connectSettled();
     if (stopped()) return;
+    _fullScanStage = _FullScanStage.bridges;
+    await _startScan();
+  }
+
+  void _onFullScanBridgesDone(String phase) {
+    if (phase == 'stopped') {
+      _isFullScan = false;
+      _fullScanStage = _FullScanStage.idle;
+      _autoConnectAfterFullScan = false;
+      _persistState();
+      _scheduleUiRefresh();
+      return;
+    }
+    _fullScanStage = _FullScanStage.vpnGate;
+    unawaited(_scanVpnGateAndFinish(bridgesFailed: phase == 'error'));
+  }
+
+  /// Runs VPN Gate as the last stage of a full scan (after bridges).
+  Future<void> _scanVpnGateAndFinish({required bool bridgesFailed}) async {
+    final int run = _fullScanRun;
+    bool stopped() =>
+        !mounted || _disposed || !_isFullScan || run != _fullScanRun;
+    Future<void> connectSettled() async {
+      while (!stopped() && _connectInFlight) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+    }
+
+    await connectSettled();
+    if (stopped()) return;
+    await _testVpnGate(inFullScan: true);
+    if (stopped()) return;
+    final bool autoConnect = _autoConnectAfterFullScan;
     setState(() {
       _isFullScan = false;
-      _scanningExtras = false;
+      _fullScanStage = _FullScanStage.idle;
+      _autoConnectAfterFullScan = false;
       if (!bridgesFailed) {
         _allScannedAt = DateTime.now().millisecondsSinceEpoch;
       }
@@ -2477,7 +2526,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _stopScan() async {
     _isFullScan = false;
-    _scanningExtras = false;
+    _fullScanStage = _FullScanStage.idle;
     _isRetestingAll = false;
     _cancelMethodRetest = true;
     _autoConnectAfterFullScan = false;

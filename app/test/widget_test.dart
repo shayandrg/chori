@@ -4064,15 +4064,16 @@ void main() {
               req.uri.path == '/api/psiphon/test' ||
               req.uri.path == '/api/vpngate/test' ||
               req.uri.path == '/api/tor/scan') {
-            if (req.uri.path == '/api/tor/scan' ||
-                (!kTorSupported && req.uri.path == '/api/vpngate/test')) {
-              extrasDone = true;
-            }
             req.response
               ..statusCode = HttpStatus.ok
               ..headers.contentType = ContentType.json
               ..write('{}')
               ..close();
+            if (req.uri.path == '/api/vpngate/test') {
+              Future<void>.delayed(const Duration(milliseconds: 50), () {
+                extrasDone = true;
+              });
+            }
             return;
           }
           req.response.statusCode = HttpStatus.notFound;
@@ -4121,7 +4122,12 @@ void main() {
 
         // The scan keeps running after connecting, let it finish.
         for (int i = 0; i < 40; i++) {
-          if (extrasDone && find.text('Connected').evaluate().isNotEmpty) {
+          if (extrasDone &&
+              find.text('Connected').evaluate().isNotEmpty &&
+              find
+                  .byKey(const ValueKey('nav_scan_scanning_row'))
+                  .evaluate()
+                  .isEmpty) {
             break;
           }
           await tester.pump(const Duration(milliseconds: 100));
@@ -4130,6 +4136,11 @@ void main() {
           );
           await tester.pump();
         }
+        expect(extrasDone, isTrue);
+        expect(
+          find.byKey(const ValueKey('nav_scan_scanning_row')),
+          findsNothing,
+        );
         expect(scanOrder, ['speedtest', 'cdn', 'fragment', 'bridges']);
         expect(connectPayload, isNotNull);
         expect(connectPayload?['chainId'], 'cdn-cf-cdn1.test');

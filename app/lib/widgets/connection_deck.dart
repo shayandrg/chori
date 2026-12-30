@@ -278,8 +278,10 @@ class ConnectionDeck extends StatelessWidget {
         effectiveCdns.length +
         effectiveFragments.length;
 
+    final bool showTorScan = onStopTor != null && !(isFullScanning && isConnected);
+
     final String statusTitle;
-    if (onStopTor != null) {
+    if (showTorScan) {
       statusTitle = 'Scanning Tor';
     } else if (disconnecting) {
       statusTitle = 'Disconnecting';
@@ -301,7 +303,7 @@ class ConnectionDeck extends StatelessWidget {
         .copyWith(color: p.subtleInk, fontSize: 13);
 
     final Widget subline;
-    if (onStopTor != null) {
+    if (showTorScan) {
       final progress = torProgress;
       final direct = progress?.direct ?? 0;
       subline = FittedBox(
@@ -838,13 +840,13 @@ class ConnectionDeck extends StatelessWidget {
                               _MainActionButton(
                                 disconnecting: disconnecting,
                                 busy: busyConnecting &&
-                                    onStopTor == null &&
+                                    !showTorScan &&
                                     !startingHelper,
                                 connected: isConnected &&
-                                    onStopTor == null &&
+                                    !showTorScan &&
                                     !startingHelper,
                                 scanning: isScanningAny ||
-                                    onStopTor != null ||
+                                    showTorScan ||
                                     startingHelper,
                                 cancelSemantics: startingHelper
                                     ? 'Cancel ${selectedRouteMode.label}'
@@ -852,8 +854,9 @@ class ConnectionDeck extends StatelessWidget {
                                 scanAndConnect: activeTarget == null ||
                                     (activeTarget.isTor &&
                                         activeTarget.torMethod.isEmpty),
-                                onPressed: onStopTor ??
-                                    (startingHelper
+                                onPressed: showTorScan
+                                    ? onStopTor
+                                    : (startingHelper
                                         ? onCancelStart
                                         : busyConnecting
                                         ? null

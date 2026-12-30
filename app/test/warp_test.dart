@@ -1027,7 +1027,7 @@ void main() {
       (core, until) async {
         final rescan = find.byKey(const ValueKey('full_scan_button'));
         final stop = find.byKey(const ValueKey('full_scan_stop_button'));
-        const before = ['direct', 'cdn', 'fragment', 'bridge', 'warp'];
+        const before = ['direct', 'cdn', 'fragment', 'warp'];
         await until(() => powerSays('Disconnect'));
         await tester.tap(find.text('Routes').hitTestable());
         await tester.pump(const Duration(milliseconds: 500));
@@ -1044,8 +1044,9 @@ void main() {
         expect(core.scans, [
           ...before,
           'psiphon',
-          'vpngate',
           if (kTorSupported) 'tor',
+          'bridge',
+          'vpngate',
         ]);
         expect(core.active, 'hop-1');
 
@@ -1217,22 +1218,32 @@ void main() {
           testedAt: 1,
         );
         await tester.tap(rescan);
-        await until(() => core.active == 'hop-2' && core.testWaiting);
+        await until(
+          () =>
+              core.scans.isNotEmpty &&
+              core.scans.last == 'warp' &&
+              core.testWaiting,
+        );
         core.finishTest('WARP is not reachable on this network');
         await until(() => core.scans.last == 'psiphon' && core.testWaiting);
         core.finishTest('Psiphon could not connect');
-        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        await until(
+          () =>
+              core.active == 'hop-2' &&
+              core.scans.last == 'vpngate' &&
+              core.testWaiting,
+        );
         core.finishTest('No VPN Gate server answered');
         await until(() => rescan.evaluate().isNotEmpty);
         expect(core.scans, [
           'direct',
           'cdn',
           'fragment',
-          'bridge',
           'warp',
           'psiphon',
-          'vpngate',
           if (kTorSupported) 'tor',
+          'bridge',
+          'vpngate',
         ]);
         expect(core.active, 'hop-2');
       },
@@ -1251,7 +1262,7 @@ void main() {
       active: 'hop-1',
       (core, until) async {
         final rescan = find.byKey(const ValueKey('full_scan_button'));
-        const before = ['direct', 'cdn', 'fragment', 'bridge', 'warp'];
+        const before = ['direct', 'cdn', 'fragment', 'warp'];
         await until(() => powerSays('Disconnect'));
         await tester.tap(find.text('Routes').hitTestable());
         await tester.pump(const Duration(milliseconds: 500));
@@ -1277,8 +1288,9 @@ void main() {
         expect(core.scans, [
           ...before,
           'psiphon',
-          'vpngate',
           if (kTorSupported) 'tor',
+          'bridge',
+          'vpngate',
         ]);
       },
     );
@@ -1315,11 +1327,11 @@ void main() {
           'direct',
           'cdn',
           'fragment',
-          'bridge',
           'warp',
           'psiphon',
-          'vpngate',
           if (kTorSupported) 'tor',
+          'bridge',
+          'vpngate',
         ]);
       },
     );
