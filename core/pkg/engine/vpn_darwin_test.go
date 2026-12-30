@@ -66,6 +66,9 @@ func TestVPNLive(t *testing.T) {
 	live := newLiveVPN(t)
 	live.connect(nil)
 	picked.expect("connected", tunneled)
+	if t.Failed() {
+		explainVPN(t)
+	}
 	if err := live.eng.tunMgr.Block(); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +119,60 @@ func TestVPNLive(t *testing.T) {
 	picked.expect("chori is back", tunneled)
 	live.eng.Disconnect()
 	picked.expect("disconnected at the end", free)
+}
+
+// explainVPN shows where chori's own connections get lost.
+func explainVPN(t *testing.T) {
+	const site = "1.1.1.1:80"
+	sniff := func(card string) func() {
+		cmd := exec.Command("sudo", "-n", "tcpdump", "-nli", card, "-c", "40", "host 1.1.1.1 or host 1.0.0.1 or port 53")
+		var out strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &out
+		_ = cmd.Start()
+		return func() {
+			_ = exec.Command("sudo", "-n", "pkill", "-f", "tcpdump -nli "+card).Run()
+			_ = cmd.Wait()
+			t.Logf("packets on %s:\n%s", card, out.String())
+		}
+	}
+	cards := []func(){}
+	interfaces, _ := net.Interfaces()
+	for _, i := range interfaces {
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			if i.Name == "en0" || strings.HasPrefix(a.String(), "172.19.") {
+				cards = append(cards, sniff(i.Name))
+				break
+			}
+		}
+	}
+	time.Sleep(2 * time.Second)
+	for name, control := range map[string]func(string, string, syscall.RawConn) error{
+		"on the physical card": realcard.Control, "without a card": nil,
+	} {
+		began := time.Now()
+		conn, err := (&net.Dialer{Timeout: 4 * time.Second, Control: control}).Dial("tcp4", site)
+		from := ""
+		if err == nil {
+			from = conn.LocalAddr().String()
+			conn.Close()
+		}
+		t.Logf("chori's own socket %s: from %q, error %v, %v", name, from, err, time.Since(began))
+	}
+	for _, done := range cards {
+		done()
+	}
+	index := realcard.Index(netip.MustParseAddr("1.1.1.1"))
+	physical, _ := net.InterfaceByIndex(int(index))
+	t.Logf("physical card %d %+v, group %d", index, physical, os.Getegid())
+	for _, line := range []string{
+		"pfctl -a com.apple/000.dev.choriconnect -vvs rules", "pfctl -vvs rules", "netstat -rnf inet",
+		"route -n get 1.1.1.1", "route -n get -ifscope en0 1.1.1.1", "netstat -anp tcp", "ps -Ao pid,gid,rgid,%cpu,comm -r",
+	} {
+		out, err := exec.Command("sudo", append([]string{"-n"}, strings.Fields(line)...)...).CombinedOutput()
+		rows := strings.SplitAfter(string(out), "\n")
+		t.Logf("%s: %v\n%s", line, err, strings.Join(rows[:min(len(rows), 60)], ""))
+	}
 }
 
 type liveVPN struct {

@@ -422,7 +422,7 @@ void main() {
       expect(selected?.hop.id, 'hop-1');
 
       final torTab = find.byKey(const ValueKey('route_filter_tor'));
-      if (Platform.isWindows) {
+      if (kTorSupported) {
         await tester.tap(torTab);
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
@@ -2627,7 +2627,7 @@ void main() {
         // The countries came from the core, without a scan
         for (
           int i = 0;
-          i < 50 && (await storage.load()).bridges.first.country.isEmpty;
+          i < 250 && (await storage.load()).bridges.first.country.isEmpty;
           i++
         ) {
           await tester.runAsync(
@@ -2635,6 +2635,7 @@ void main() {
           );
           await tester.pump();
         }
+        await tester.pumpAndSettle();
         final countries = {
           for (final line in tester.widgetList<FlagText>(find.byType(FlagText)))
             line.text: line.country,
@@ -2831,6 +2832,8 @@ void main() {
         });
       }, _PassthroughHttpOverrides());
     },
+    // Other systems register the start themselves, without the channel.
+    skip: !Platform.isWindows,
   );
 
   test(

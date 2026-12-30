@@ -124,7 +124,11 @@ func TestProcessRulesOnlyApplyInVPNModeAndNormalizeCasing(t *testing.T) {
 		t.Fatalf("tun mode build failed: %v", err)
 	}
 	vpnStr := string(vpnBytes)
-	if !strings.Contains(vpnStr, `"discord.exe"`) || !strings.Contains(vpnStr, `"Discord.exe"`) {
+	want := []string{`"discord.exe"`, `"Discord.exe"`}
+	if runtime.GOOS == "darwin" {
+		want = []string{`"program":`, `discord\\.exe`}
+	}
+	if !strings.Contains(vpnStr, want[0]) || !strings.Contains(vpnStr, want[1]) {
 		t.Fatalf("expected normalized process variants in TUN mode, got %s", vpnStr)
 	}
 	if _, err := core.LoadConfig("json", strings.NewReader(vpnStr)); err != nil {

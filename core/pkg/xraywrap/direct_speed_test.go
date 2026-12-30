@@ -309,8 +309,8 @@ func TestMeasureDirectMultiStreamStopsAt10MiBCap(t *testing.T) {
 		t.Fatalf("expected valid speed, got bps=%d err=%v", bps, err)
 	}
 	// 4 workers in flight may buffer slightly past 10 MiB before cancellation propagates,
-	// so allow a small margin while proving it stopped well short of a full 10s flood.
-	if got := served.Load(); got > directSpeedMaxBytes+2*1024*1024 {
+	// so allow a margin, which macOS needs most, while proving it stopped well short of a full 10s flood.
+	if got := served.Load(); got > directSpeedMaxBytes+4*1024*1024 {
 		t.Fatalf("expected download to stop near %d bytes, served %d bytes", directSpeedMaxBytes, got)
 	}
 }

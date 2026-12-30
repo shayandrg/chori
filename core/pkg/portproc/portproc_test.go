@@ -51,8 +51,8 @@ func testPortAvailable(port int, allowLan bool) bool {
 }
 
 func TestFindProcessesProtectsSelf(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
-		t.Skip("port process inspection only implemented on windows and linux")
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("port process inspection not implemented here")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -80,8 +80,8 @@ func TestFindProcessesProtectsSelf(t *testing.T) {
 }
 
 func TestFreePortFindsAndKillsSubprocess(t *testing.T) {
-	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
-		t.Skip("port process inspection only implemented on windows and linux")
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("port process inspection not implemented here")
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperPortListener$")
