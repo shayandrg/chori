@@ -58,3 +58,15 @@ func TestOwnerOfFindsThisProcess(t *testing.T) {
 		t.Errorf("programPath = %q, want %q", got, self)
 	}
 }
+
+func TestAnUnreadableTableIsNotAVirtualMachine(t *testing.T) {
+	broken := tcp4
+	broken.class = 99
+	if _, err := broken.read(); err == nil {
+		t.Fatal("Windows knows this table")
+	}
+	src := netip.MustParseAddrPort("127.0.0.1:1")
+	if pid, known := ownerIn([]socketTable{broken}, src, src); pid != 0 || !known {
+		t.Errorf("got %d %v", pid, known)
+	}
+}

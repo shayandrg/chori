@@ -17,6 +17,7 @@ import (
 	"github.com/choriconnect/chori-core/pkg/parser"
 	"github.com/choriconnect/chori-core/pkg/portproc"
 	"github.com/choriconnect/chori-core/pkg/psiphonclient"
+	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/choriconnect/chori-core/pkg/sysproxy"
 	"github.com/choriconnect/chori-core/pkg/torclient"
 	"github.com/choriconnect/chori-core/pkg/tun"
@@ -42,10 +43,10 @@ type Engine struct {
 	torCancel       context.CancelFunc
 	torDone         chan struct{}
 	torHop          model.ConfigNode
-	warp            *warpclient.Client
+	warp            helperRoute[*warpclient.Client]
 	startWarp       func(ctx context.Context, opts warpclient.Options) (*warpclient.Client, error)
-	startMu         sync.Mutex
-	warpCancel      context.CancelFunc
+	startMu         sync.Mutex // guards cancelStart and routeTest
+	cancelStart     context.CancelFunc
 	psiphon         *psiphonRoute
 	vpnGate         *vpnGateRoute
 	routeTest       *routeTest
@@ -120,16 +121,67 @@ func New() *Engine {
 // adoptBlock takes over the block of a VPN session whose process died, so the
 // app shows it and Disconnect can lift it.
 func (e *Engine) adoptBlock() {
-	if !e.tunMgr.Blocked() {
+	const why = "chori stopped while the VPN was on"
+	if e.tunMgr.Blocked() {
+		e.showBlockLocked(why)
+	} else if other, ok := e.tunMgr.(tun.BlockSettler); ok {
+		go func() {
+			if other.SettleBlock(e.geoCtx) {
+				e.adoptLateBlock(why)
+			}
+		}()
+	}
+}
+
+// adoptLateBlock takes over the block of a copy that ended while this one was
+// already running.
+func (e *Engine) adoptLateBlock(why string) {
+	e.connectMu.Lock()
+	defer e.connectMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.geoCtx.Err() != nil || e.status.Mode == model.ModeTun || !e.tunMgr.Blocked() {
 		return
 	}
+	if e.status.Connected { // over a proxy, which never cuts the internet
+		_ = e.releaseAppsLocked()
+		return
+	}
+	e.showBlockLocked(why)
+	e.broadcast(model.EventEnvelope{Type: "status", Payload: e.status})
+}
+
+// showBlockLocked puts a block without a VPN into the status, where Disconnect
+// can lift it.
+func (e *Engine) showBlockLocked(why string) {
+	e.status.Connected = false
 	e.status.Mode = model.ModeTun
 	e.status.KillSwitchActive = true
 	e.status.KillSwitchLocked = true
-	e.status.Error = "chori stopped while the VPN was on, so all traffic is blocked"
-	if e.blocksSelectedOnly() {
-		e.status.SelectedAppsOnly = true
-		e.status.Error = "chori stopped while the VPN was on, so your selected apps are blocked"
+	e.status.SelectedAppsOnly = e.blocksSelectedOnly()
+	covered := "all traffic is blocked"
+	if e.status.SelectedAppsOnly {
+		covered = "your selected apps are blocked"
+	}
+	e.status.Error = why + ", so " + covered
+}
+
+// releaseAppsLocked ends the VPN and gives apps their direct network back. It
+// returns an error only if they are still blocked.
+func (e *Engine) releaseAppsLocked() error {
+	for try := 1; ; try++ {
+		err := e.tunMgr.Teardown()
+		if err == nil {
+			return nil
+		}
+		xraywrap.LogInfo(fmt.Sprintf("Ending the VPN: %v", err))
+		if try == 3 {
+			if !e.tunMgr.Blocked() {
+				return nil
+			}
+			return fmt.Errorf("The VPN did not end cleanly (%w)", err)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -193,7 +245,7 @@ func (e *Engine) ValidateRouting(routingCfg *model.RoutingConfig, mode model.Tun
 	if err != nil {
 		return err
 	}
-	if _, err := core.LoadConfig("json", strings.NewReader(string(cfgBytes))); err != nil {
+	if _, err := xraywrap.LoadConfig(cfgBytes); err != nil {
 		return fmt.Errorf("invalid routing rule: %w", err)
 	}
 	return nil
@@ -204,7 +256,7 @@ func (e *Engine) Subscribe() (int, <-chan model.EventEnvelope) {
 	defer e.subMu.Unlock()
 	e.subID++
 	id := e.subID
-	ch := make(chan model.EventEnvelope, 64)
+	ch := make(chan model.EventEnvelope, 256)
 	e.subs[id] = ch
 	return id, ch
 }
@@ -221,10 +273,14 @@ func (e *Engine) Unsubscribe(id int) {
 func (e *Engine) broadcast(ev model.EventEnvelope) {
 	e.subMu.Lock()
 	defer e.subMu.Unlock()
-	for _, ch := range e.subs {
+	for id, ch := range e.subs {
 		select {
 		case ch <- ev:
 		default:
+			// Skipping one event could hide a dropped VPN from the app for good.
+			// It opens a new stream when this one ends, and gets everything again.
+			delete(e.subs, id)
+			close(ch)
 		}
 	}
 }
@@ -242,6 +298,7 @@ func (e *Engine) StartScan(ctx context.Context, req model.ScanRequest) error {
 		SystemProxyForURL: e.sysProxy.SystemProxyForURL,
 		DirectBindIfIndex: e.tunMgr.PhysicalInterfaceIndex(),
 		DirectSockMark:    e.tunMgr.DirectSocketMark(),
+		ThroughVPN:        realcard.Marking(),
 	}
 
 	return e.scanner.StartWithHints(ctx, req, hints, xraywrap.ScanCallbacks{
@@ -255,6 +312,15 @@ func (e *Engine) StartScan(ctx context.Context, req model.ScanRequest) error {
 			e.broadcast(model.EventEnvelope{Type: "chains_snapshot", Payload: items})
 		},
 	})
+}
+
+// ShareMarker is for the VPN service on Linux. The core that scans has no right
+// to mark its own sockets, so its tests would go through the VPN.
+func (e *Engine) ShareMarker() (realcard.Marker, error) {
+	if !e.tunMgr.IsElevated() {
+		return realcard.Marker{}, errors.New("this core cannot mark sockets")
+	}
+	return realcard.ShareMarker(linuxBypassMark)
 }
 
 func (e *Engine) StopScan() {
@@ -523,6 +589,8 @@ func parseExit(uri string) (model.ConfigNode, error) {
 func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recovering bool) (result model.EngineStatus, connectErr error) {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
+	ctx, endStart := e.beginStart(ctx)
+	defer endStart()
 	if !recovering {
 		e.released.Store(false)
 	}
@@ -537,6 +605,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	var nextWarp *warpclient.Client
 	defer func() {
 		e.settleWarp(nextWarp, result, connectErr)
+		e.publishWarpRoute()
 		if connectErr == nil {
 			result.WarpRoute = e.Status().WarpRoute
 		}
@@ -609,13 +678,14 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		}
 	}
 
+	// A route, or one proxy mode for the other, can change while the port stays
+	// open. The routing key keeps a VPN and a proxy mode apart.
 	canHotSwapLocked := func() bool {
 		return e.xrayInst != nil &&
 			(e.status.Connected || (e.status.KillSwitchLocked && e.hasSwappableSlotsLocked())) &&
 			// A fresh Android VpnService descriptor needs a new inbound even
 			// when Android recycles the same descriptor number.
 			req.TunFD == 0 &&
-			e.canHotSwitchModeLocked(e.status.Mode, req.Mode) &&
 			e.status.HttpPort == proxyPort &&
 			e.status.AllowLan == allowLan &&
 			e.activeTunName == req.TunName &&
@@ -633,6 +703,12 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		}
 	}
 
+	if w, ok := e.tunMgr.(tun.NetworkWaiter); ok && req.Mode == model.ModeTun && !e.hasTunnel() {
+		if err := w.WaitForNetwork(ctx); err != nil {
+			return e.Status(), err
+		}
+	}
+
 	if req.ChainID == torID {
 		if err := e.prepareTor(ctx, &req); err != nil {
 			return e.Status(), err
@@ -642,14 +718,14 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	if req.ChainID == warpID {
 		var err error
 		if nextWarp, err = e.prepareWarp(ctx, &req); err != nil {
-			return e.Status(), err
+			return e.startFailed(req, e.warp.client == nil, err)
 		}
 	}
 	if req.ChainID == psiphonID {
 		e.endRouteTest()
 		var err error
 		if nextPsiphon, err = e.psiphon.prepare(ctx, &req, mainNode); err != nil {
-			return e.Status(), err
+			return e.startFailed(req, e.psiphon.client == nil, err)
 		}
 	}
 	if req.ChainID == vpnGateID {
@@ -671,7 +747,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	// Pre-resolve hop address before acquiring e.mu or bringing up VPN / hot-swapping to avoid DNS loops and lock contention.
 	hopIP := req.Hop.Address
 	if net.ParseIP(req.Hop.Address) == nil && req.Hop.Address != "" {
-		rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		rCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		hopIP = xraywrap.ResolveIPv4Resilient(
 			rCtx,
 			req.Hop.Address,
@@ -686,6 +762,9 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 			e.hopIPs[req.Hop.Address] = hopIP
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return e.Status(), err
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -694,9 +773,6 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		s.SelectApps(req.SelectedApps)
 	}
 
-	// Seamless bridge + mode hot-swap when proxy port, LAN binding, and DNS are unchanged
-	// and either mode is unchanged, switching between local/system proxy, or using
-	// the Windows network card, where Xray's inbounds remain identical across all 3 modes.
 	if canHotSwapLocked() {
 		return e.hotSwapModeAndOutboundsLocked(req, mainNode, hopIP, proxyPort, allowLan)
 	}
@@ -762,24 +838,28 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 
 	setFailureStatus := func(err error) (model.EngineStatus, error) {
 		leavingVPN := prevMode == model.ModeTun && req.Mode != model.ModeTun
+		var stuck error
 		if leavingVPN || req.Mode == model.ModeTun && !(wasActiveSession && prevMode == model.ModeTun) {
 			// Only a VPN that was up and is still wanted keeps apps blocked.
-			_ = e.tunMgr.Teardown()
+			stuck = e.releaseAppsLocked()
 		}
 		if wasActiveSession && !leavingVPN {
 			e.enterAppKillSwitchLocked(
 				prevMode,
 				prevPort,
 				prevAllowLan,
-				fmt.Sprintf("Tunnel reconnect failed (%v) — app proxy traffic blocked to prevent direct leaks", err),
+				fmt.Sprintf("Tunnel reconnect failed (%v), app proxy traffic blocked to prevent direct leaks", err),
 			)
-			return e.status, err
+		} else {
+			e.status.Connected = false
+			e.status.ConnectedAtMs = 0
+			e.status.KillSwitchActive = false
+			e.status.KillSwitchLocked = false
+			e.status.Error = err.Error()
 		}
-		e.status.Connected = false
-		e.status.ConnectedAtMs = 0
-		e.status.KillSwitchActive = false
-		e.status.KillSwitchLocked = false
-		e.status.Error = err.Error()
+		if stuck != nil {
+			e.showBlockLocked(stuck.Error())
+		}
 		st := e.status
 		e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
 		return st, err
@@ -812,7 +892,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		return setFailureStatus(err)
 	}
 
-	coreCfg, err := core.LoadConfig("json", strings.NewReader(string(cfgBytes)))
+	coreCfg, err := xraywrap.LoadConfig(cfgBytes)
 	if err != nil {
 		return setFailureStatus(fmt.Errorf("load xray config: %w", err))
 	}
@@ -823,10 +903,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && ohm != nil {
 		if req.Direct && req.Hop.Fragment != nil && strings.EqualFold(req.Hop.Fragment.Layer, "tls") {
 			if hopH := ohm.GetHandler("hop"); hopH != nil {
-				sni := req.Hop.SNI
-				if sni == "" {
-					sni = req.Hop.Address
-				}
+				sni := xraywrap.TLSServerName(req.Hop)
 				_ = ohm.RemoveHandler(context.Background(), "hop")
 				_ = ohm.AddHandler(context.Background(), xraywrap.WrapTLSRecordSplitHandler(hopH, req.Hop.Fragment.TLSMode, sni))
 			}
@@ -894,7 +971,16 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		e.clearSystemProxyForPortLocked(proxyPort)
 	}
 	if prevMode == model.ModeTun && req.Mode != model.ModeTun {
-		_ = e.tunMgr.Teardown()
+		if err := e.releaseAppsLocked(); err != nil {
+			_ = xraywrap.CloseInstance(inst)
+			if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && ohm != nil {
+				xraywrap.UnbindTunnelSystemDialer(ohm)
+			}
+			if req.Mode == model.ModeSystemProxy {
+				_ = e.sysProxy.Clear()
+			}
+			return setFailureStatus(err)
+		}
 	}
 
 	activeLabel := req.Hop.Remark
@@ -943,69 +1029,51 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	return st, nil
 }
 
-func (e *Engine) canHotSwitchModeLocked(prevMode, nextMode model.TunnelMode) bool {
-	if prevMode == nextMode {
-		return true
+// hasTunnel reports whether a VPN session is up or still holds its place.
+func (e *Engine) hasTunnel() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.xrayInst != nil && e.status.Mode == model.ModeTun
+}
+
+// startFailed ends a connect whose WARP or Psiphon did not start. With gone,
+// the old one had to stop first, and a connection that ran over it is over.
+func (e *Engine) startFailed(req model.ConnectRequest, gone bool, err error) (model.EngineStatus, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !gone || !e.status.Connected || e.status.ActiveChainID != req.ChainID {
+		return e.status, err
 	}
-	if prevMode != model.ModeTun && nextMode != model.ModeTun {
-		return true
+	if e.status.Mode == model.ModeTun && req.Mode != model.ModeTun {
+		e.disconnectLocked(true, false)
+		if e.status.Error == "" {
+			e.status.Error = err.Error()
+		}
+		e.broadcast(model.EventEnvelope{Type: "status", Payload: e.status})
+		return e.status, err
 	}
-	_, isUserspace := e.tunMgr.(tun.UserspaceCaptureManager)
-	return isUserspace
+	e.enterAppKillSwitchLocked(e.status.Mode, e.status.HttpPort, e.status.AllowLan,
+		fmt.Sprintf("Tunnel reconnect failed (%v), app proxy traffic blocked to prevent direct leaks", err))
+	return e.status, err
 }
 
 func (e *Engine) hotSwapModeAndOutboundsLocked(req model.ConnectRequest, mainNode model.ConfigNode, hopIP string, proxyPort int, allowLan bool) (model.EngineStatus, error) {
 	prevMode := e.status.Mode
-	if prevMode != req.Mode && req.Mode == model.ModeTun {
-		if _, _, err := e.tunMgr.PrepareBeforeStart(req.TunName, req.TunFD); err != nil {
-			return e.status, err
-		}
-	}
-
 	st, err := e.hotSwapOutboundsLocked(req, mainNode, hopIP)
 	if err != nil {
 		return st, err
 	}
 
 	if prevMode != req.Mode {
-		if prevMode == model.ModeSystemProxy {
-			_ = e.sysProxy.Clear()
-		}
-
-		switch req.Mode {
-		case model.ModeSystemProxy:
+		if req.Mode == model.ModeSystemProxy {
 			if err := e.sysProxy.Set(proxyPort, proxyPort); err != nil {
 				_ = e.sysProxy.Clear()
-				if prevMode == model.ModeTun {
-					e.disconnectLocked(true, false)
-					e.status.Error = fmt.Sprintf("set system proxy: %v", err)
-					e.broadcast(model.EventEnvelope{Type: "status", Payload: e.status})
-				} else {
-					e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to set system proxy (%v) — app proxy traffic blocked to prevent direct leaks", err))
-				}
+				e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to set system proxy (%v), app proxy traffic blocked to prevent direct leaks", err))
 				return e.status, fmt.Errorf("set system proxy: %w", err)
 			}
-		case model.ModeTun:
+		} else {
 			_ = e.sysProxy.Clear()
 			e.clearSystemProxyForPortLocked(proxyPort)
-			if na, ok := e.tunMgr.(tun.UserspaceCaptureManager); ok {
-				if err := na.AttachCore(e.xrayInst); err != nil {
-					_ = e.tunMgr.Teardown()
-					e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to start VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
-					return e.status, fmt.Errorf("start VPN: %w", err)
-				}
-			}
-			if err := e.tunMgr.ConfigureAfterStart(req.TunName, hopIP, req.DNSServer); err != nil {
-				_ = e.tunMgr.Teardown()
-				e.enterAppKillSwitchLocked(prevMode, proxyPort, allowLan, fmt.Sprintf("Failed to configure VPN (%v) — app proxy traffic blocked to prevent direct leaks", err))
-				return e.status, fmt.Errorf("configure VPN routes: %w", err)
-			}
-		default:
-			e.clearSystemProxyForPortLocked(proxyPort)
-		}
-		// Apps leave the VPN only once the new mode is in place.
-		if prevMode == model.ModeTun {
-			_ = e.tunMgr.Teardown()
 		}
 
 		e.status.Mode = req.Mode
@@ -1044,10 +1112,7 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 			return e.status, fmt.Errorf("build fragment hop outbound: %w", err)
 		}
 		if strings.EqualFold(req.Hop.Fragment.Layer, "tls") {
-			sni := req.Hop.SNI
-			if sni == "" {
-				sni = req.Hop.Address
-			}
+			sni := xraywrap.TLSServerName(req.Hop)
 			rawHopHandler = xraywrap.WrapTLSRecordSplitHandler(rawHopHandler, req.Hop.Fragment.TLSMode, sni)
 		}
 		hopHandler = newClosingOutboundHandler(rawHopHandler)
@@ -1408,7 +1473,7 @@ func wrapInstalledOutbounds(inst *core.Instance, ohm outbound.Manager, tags ...s
 }
 
 func buildRawOutbound(inst *core.Instance, detour *conf.OutboundDetourConfig) (outbound.Handler, error) {
-	built, err := detour.Build()
+	built, err := xraywrap.BuildOutbound(detour)
 	if err != nil {
 		return nil, err
 	}
@@ -1501,21 +1566,30 @@ func (e *Engine) disconnect() model.EngineStatus {
 	e.CancelStart()
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
+	return e.endSession(0, false)
+}
+
+// endSession stops the connection and then the clients it ran over. The caller
+// holds connectMu. A client that is moving to another server needs mu before
+// it can stop, so mu must be free by then.
+func (e *Engine) endSession(proxyPort int, keepBlock bool) model.EngineStatus {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	port := e.status.HttpPort
-	if port <= 0 {
-		port = e.lastProxyPort
+	if proxyPort < 1 || proxyPort > 65535 {
+		if proxyPort = e.status.HttpPort; proxyPort <= 0 {
+			proxyPort = e.lastProxyPort
+		}
 	}
-	e.disconnectLocked(true, false)
+	e.disconnectLocked(true, keepBlock)
 	e.tunnelDropped = false
-	e.stopTor()
-	e.stopWarp()
-	e.psiphon.stop()
-	e.vpnGate.stop()
-	e.clearSystemProxyForPortLocked(port)
+	e.clearSystemProxyForPortLocked(proxyPort)
 	st := e.status
 	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
+	e.mu.Unlock()
+
+	e.stopTor()
+	e.warp.stop()
+	e.psiphon.stop()
+	e.vpnGate.stop()
 	return st
 }
 
@@ -1561,13 +1635,12 @@ func (e *Engine) disconnectLocked(clearSysProxy, keepBlock bool) {
 		close(e.stopStat)
 		e.stopStat = nil
 	}
+	var stuck error
 	if e.status.Mode == model.ModeTun {
-		endVPN := e.tunMgr.Teardown
-		if keepBlock {
-			endVPN = e.tunMgr.Block
-		}
-		if err := endVPN(); err != nil {
-			xraywrap.LogInfo(fmt.Sprintf("Ending the VPN: %v", err))
+		if !keepBlock {
+			stuck = e.releaseAppsLocked()
+		} else if err := e.tunMgr.Block(); err != nil {
+			xraywrap.LogInfo(fmt.Sprintf("Blocking traffic: %v", err))
 		}
 	}
 	if clearSysProxy && e.status.Mode == model.ModeSystemProxy {
@@ -1592,6 +1665,9 @@ func (e *Engine) disconnectLocked(clearSysProxy, keepBlock bool) {
 		KillSwitchLocked: false,
 		IsElevated:       e.tunMgr.IsElevated(),
 		Platform:         runtime.GOOS,
+	}
+	if stuck != nil {
+		e.showBlockLocked(stuck.Error())
 	}
 }
 
@@ -1751,11 +1827,15 @@ func (e *Engine) vpnDropped(inst *core.Instance, cause error) {
 		model.ModeTun,
 		e.status.HttpPort,
 		e.status.AllowLan,
-		fmt.Sprintf("VPN tunnel interrupted (%v) — app proxy traffic blocked to prevent direct leaks", cause),
+		fmt.Sprintf("VPN tunnel interrupted (%v), app proxy traffic blocked to prevent direct leaks", cause),
 	)
 	e.tunnelDropped = true
 	e.mu.Unlock()
 	xraywrap.LogInfo(fmt.Sprintf("VPN dropped: %v", cause))
+	e.startRecovery()
+}
+
+func (e *Engine) startRecovery() {
 	if e.tunnelLost != nil {
 		e.tunnelLost()
 	} else {
@@ -1807,6 +1887,7 @@ func (e *Engine) startStatsLoopLocked() {
 				e.vpnDropped(inst, err)
 				return
 			case now := <-t.C:
+				e.followWarp()
 				var up, down int64
 				if sm := inst.GetFeature(stats.ManagerType()); sm != nil {
 					mgr := sm.(stats.Manager)
@@ -1915,25 +1996,7 @@ func (e *Engine) shutdown(proxyPort int, keepBlock bool) {
 
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if proxyPort < 1 || proxyPort > 65535 {
-		if e.status.HttpPort > 0 {
-			proxyPort = e.status.HttpPort
-		} else {
-			proxyPort = e.lastProxyPort
-		}
-	}
-	e.disconnectLocked(true, keepBlock)
-	e.tunnelDropped = false
-	e.stopTor()
-	e.stopWarp()
-	e.psiphon.stop()
-	e.vpnGate.stop()
-	e.clearSystemProxyForPortLocked(proxyPort)
-	st := e.status
-	e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
+	e.endSession(proxyPort, keepBlock)
 }
 
 func (e *Engine) waitForDownloads(limit time.Duration) {
@@ -1948,9 +2011,24 @@ func (e *Engine) waitForDownloads(limit time.Duration) {
 	}
 }
 
-// EndBlock gives apps their network back without waiting for the tunnel, for a
-// process that has to exit while it is still stopping.
-func (e *Engine) EndBlock() error { return e.tunMgr.Teardown() }
+// LetGo undoes what outlives a process that has to exit while it is still
+// stopping. What hangs there can hang here too, hence the limit.
+func (e *Engine) LetGo(limit time.Duration) {
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = e.sysProxy.Clear() })
+	if e.Released() {
+		wg.Go(func() { _ = e.tunMgr.Teardown() })
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+	}
+}
 
 // Released reports whether the user ended the session, so no block may stay.
 func (e *Engine) Released() bool { return e.released.Load() }

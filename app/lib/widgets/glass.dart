@@ -473,6 +473,51 @@ class GlassInputTheme extends StatelessWidget {
   }
 }
 
+/// Saves a text field once the user is done with it: on Enter, when it loses
+/// focus, and when the app is hidden while it is still being edited.
+class CommitOnBlur extends StatefulWidget {
+  const CommitOnBlur({super.key, required this.onCommit, required this.child});
+
+  final VoidCallback onCommit;
+  final Widget child;
+
+  @override
+  State<CommitOnBlur> createState() => _CommitOnBlurState();
+}
+
+class _CommitOnBlurState extends State<CommitOnBlur> {
+  bool _focused = false;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onHide: () {
+        if (_focused) widget.onCommit();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    includeSemantics: false,
+    onFocusChange: (focused) {
+      _focused = focused;
+      if (!focused) widget.onCommit();
+    },
+    child: widget.child,
+  );
+}
+
 /// Shape for a [PopupMenuButton] whose menu is a [GlassMenu]. The button's
 /// own panel is made invisible so the glass is the only surface.
 const ShapeBorder kGlassMenuShape = RoundedRectangleBorder(
@@ -550,9 +595,13 @@ class GlassMenuGap<T> extends GlassMenuItem<T> {
 /// `color: Colors.transparent`, `elevation: 0`, `menuPadding: EdgeInsets.zero`
 /// and [kGlassMenuShape].
 class GlassMenu<T> extends PopupMenuEntry<T> {
-  const GlassMenu({super.key, required this.items});
+  const GlassMenu({super.key, required this.items, this.onPicked});
 
   final List<GlassMenuItem<T>> items;
+
+  /// Runs for the chosen option even if the button has left the screen since
+  /// the menu opened. [PopupMenuButton.onSelected] is dropped in that case.
+  final ValueChanged<T>? onPicked;
 
   static const double _rowHeight = 44;
   static const double _twoLineHeight = 56;
@@ -572,8 +621,11 @@ class GlassMenu<T> extends PopupMenuEntry<T> {
     },
   );
 
-  /// Height of a menu with [rows] one-line options and no gaps.
-  static double heightFor(int rows) => 12 + rows * _rowHeight;
+  /// [height] once the rows have grown with the system's text size.
+  double heightIn(BuildContext context) {
+    final grow = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return grow <= 1 ? height : height * grow;
+  }
 
   // The menu marks its own selected row. Claiming a value here would make
   // PopupMenuButton paint a square highlight behind the whole glass panel.
@@ -597,12 +649,17 @@ class _GlassMenuState<T> extends State<GlassMenu<T>> {
         children: [
           for (final item in widget.items)
             switch (item) {
-              GlassMenuOption<T>() => _GlassMenuRow<T>(option: item),
+              GlassMenuOption<T>() => _GlassMenuRow<T>(
+                option: item,
+                onPicked: widget.onPicked,
+              ),
               GlassMenuNote<T>() => _GlassMenuNoteRow(note: item),
               GlassMenuHeading<T>(:final label, :final divider) => Semantics(
                 header: true,
                 child: Container(
-                  height: GlassMenu._headingHeight,
+                  constraints: const BoxConstraints(
+                    minHeight: GlassMenu._headingHeight,
+                  ),
                   alignment: AlignmentDirectional.centerStart,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   child: divider
@@ -722,9 +779,6 @@ class GlassMenuRow extends StatelessWidget {
           overlayColor: glassOverlay(context),
           onTap: enabled ? onTap : null,
           child: Ink(
-            height: subtitle == null
-                ? GlassMenu._rowHeight
-                : GlassMenu._twoLineHeight,
             decoration: selected
                 ? BoxDecoration(
                     color: glassSelectedColor(context),
@@ -732,74 +786,81 @@ class GlassMenuRow extends StatelessWidget {
                   )
                 : null,
             padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                if (icon case final IconData leadingIcon) ...[
-                  Icon(
-                    leadingIcon,
-                    size: 18,
-                    color: !enabled || danger
-                        ? labelColor
-                        : (selected ? p.ink : ink2),
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (labelTrailing == null)
-                        Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: titleStyle,
-                        )
-                      else
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: titleStyle,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: subtitle == null
+                    ? GlassMenu._rowHeight
+                    : GlassMenu._twoLineHeight,
+              ),
+              child: Row(
+                children: [
+                  if (icon case final IconData leadingIcon) ...[
+                    Icon(
+                      leadingIcon,
+                      size: 18,
+                      color: !enabled || danger
+                          ? labelColor
+                          : (selected ? p.ink : ink2),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (labelTrailing == null)
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: titleStyle,
+                          )
+                        else
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: titleStyle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            labelTrailing!,
-                          ],
-                        ),
-                      if (subtitle case final String sub) ...[
-                        const SizedBox(height: 2),
-                        FlagText(
-                          sub,
-                          country: country,
-                          cloudflare: cloudflare,
-                          style: subtitleStyle,
-                        ),
+                              const SizedBox(width: 8),
+                              labelTrailing!,
+                            ],
+                          ),
+                        if (subtitle case final String sub) ...[
+                          const SizedBox(height: 2),
+                          FlagText(
+                            sub,
+                            country: country,
+                            cloudflare: cloudflare,
+                            style: subtitleStyle,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                if (hint case final String hintText) ...[
-                  const SizedBox(width: 12),
-                  Text(
-                    hintText,
-                    style: textTheme.bodySmall?.copyWith(color: ink2),
-                  ),
+                  if (hint case final String hintText) ...[
+                    const SizedBox(width: 12),
+                    Text(
+                      hintText,
+                      style: textTheme.bodySmall?.copyWith(color: ink2),
+                    ),
+                  ],
+                  if (trailing case final Widget t) ...[
+                    const SizedBox(width: 8),
+                    t,
+                  ],
+                  if (showCheck && selected) ...[
+                    const SizedBox(width: 8),
+                    Icon(Icons.check_rounded, size: 18, color: p.ink),
+                  ],
                 ],
-                if (trailing case final Widget t) ...[
-                  const SizedBox(width: 8),
-                  t,
-                ],
-                if (showCheck && selected) ...[
-                  const SizedBox(width: 8),
-                  Icon(Icons.check_rounded, size: 18, color: p.ink),
-                ],
-              ],
+              ),
             ),
           ),
         ),
@@ -809,9 +870,10 @@ class GlassMenuRow extends StatelessWidget {
 }
 
 class _GlassMenuRow<T> extends StatelessWidget {
-  const _GlassMenuRow({required this.option});
+  const _GlassMenuRow({required this.option, this.onPicked});
 
   final GlassMenuOption<T> option;
+  final ValueChanged<T>? onPicked;
 
   @override
   Widget build(BuildContext context) {
@@ -828,7 +890,10 @@ class _GlassMenuRow<T> extends StatelessWidget {
       enabled: option.enabled,
       mono: option.mono,
       onTap: option.enabled
-          ? () => Navigator.of(context).pop<T>(option.value)
+          ? () {
+              Navigator.of(context).pop<T>(option.value);
+              onPicked?.call(option.value);
+            }
           : null,
     );
   }
@@ -843,9 +908,11 @@ class _GlassMenuNoteRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     return Container(
-      height: note.subtitle == null
-          ? GlassMenu._rowHeight
-          : GlassMenu._twoLineHeight,
+      constraints: BoxConstraints(
+        minHeight: note.subtitle == null
+            ? GlassMenu._rowHeight
+            : GlassMenu._twoLineHeight,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [

@@ -59,7 +59,7 @@ void main() {
     expect(tester.getSize(find.byType(FlagText)).width, 120);
   });
 
-  testWidgets('Hovering a flag names its country and the row still works', (
+  testWidgets('Hovering a flag or the logo names it and the row still works', (
     tester,
   ) async {
     var taps = 0;
@@ -83,8 +83,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Armenia'), findsOneWidget);
 
+    final logo = tester.getCenter(find.byType(CloudflareLogo));
+    expect(find.text('Cloudflare'), findsNothing);
+    await mouse.moveTo(logo);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('Cloudflare'), findsOneWidget);
+    expect(find.text('Armenia'), findsNothing);
+
     await tester.tapAt(flag);
-    expect(taps, 1);
+    await tester.tapAt(logo);
+    expect(taps, 2);
   });
 
   test('Every flag has a name', () {

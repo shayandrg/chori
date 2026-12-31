@@ -114,3 +114,62 @@ func TestUpdateNowRejectsCorruptFileWithoutClobberingSeed(t *testing.T) {
 		t.Fatalf("expected original geoip.dat untouched on failed update")
 	}
 }
+
+func TestReseededFileForgetsTheOldCodes(t *testing.T) {
+	dir := t.TempDir()
+	old := NewManager(dir, nil)
+	old.mu.Lock()
+	old.meta.GeoIPCodes = []string{"ZZ"}
+	old.meta.LastUpdatedAt = time.Now().Unix()
+	old.meta.IsSeededLite = false
+	old.saveMetaLocked()
+	old.mu.Unlock()
+	if err := os.Remove(filepath.Join(dir, "geoip.dat")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(dir, nil)
+	st := mgr.Status()
+	if mgr.HasGeoIPCode("ZZ") || !mgr.HasGeoIPCode("IR") {
+		t.Errorf("codes are not those of the new file: %v", st.GeoIPCodes)
+	}
+	if !st.IsSeededLite || st.LastUpdatedAt != 0 || !mgr.ShouldAutoUpdate(time.Now()) {
+		t.Errorf("the seeded file counts as up to date: %+v", st)
+	}
+}
+
+func TestCodesMatchGeoIPWhenGeoSiteCannotBeInstalled(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewManager(dir, nil)
+	files := map[string][]byte{}
+	for _, name := range []string{"geoip.dat", "geosite.dat"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["/"+name] = b
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(files[r.URL.Path])
+	}))
+	defer srv.Close()
+
+	geosite := filepath.Join(dir, "geosite.dat")
+	if err := os.Remove(geosite); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(geosite, "in-the-way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.meta.GeoIPCodes = []string{"ZZ"}
+	mgr.mu.Unlock()
+	mgr.SetConfig(model.GeoDataConfig{ProviderID: "custom", CustomURL: srv.URL + "/{0}.dat", AutoUpdateHours: 24})
+
+	if _, err := mgr.UpdateNow(context.Background(), DownloadHints{}); err == nil {
+		t.Fatal("expected the geosite install to fail")
+	}
+	if mgr.HasGeoIPCode("ZZ") || !mgr.HasGeoIPCode("IR") {
+		t.Errorf("codes are not those of the installed file: %v", mgr.Status().GeoIPCodes)
+	}
+}

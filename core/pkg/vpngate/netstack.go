@@ -29,6 +29,7 @@ const (
 	// A download from the other side of the world needs megabytes in flight.
 	maxWindow = 8 << 20
 	dnsTTL    = 5 * time.Minute
+	relayDNS  = 4 // servers used out of those a relay names
 )
 
 // publicDNS is asked through the tunnel when the relay names no server.
@@ -246,8 +247,12 @@ func (n *network) lookup(ctx context.Context, host string) ([]netip.Addr, error)
 	return addrs, nil
 }
 
+func nameServers(cfg linkConfig) []netip.Addr {
+	return append(slices.Clone(cfg.dns[:min(len(cfg.dns), relayDNS)]), publicDNS...)
+}
+
 func (n *network) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
-	servers := append(append([]netip.Addr(nil), n.link.config().dns...), publicDNS...)
+	servers := nameServers(n.link.config())
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	type answer struct {

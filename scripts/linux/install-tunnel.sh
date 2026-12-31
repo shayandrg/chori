@@ -6,11 +6,13 @@ core=/opt/chori/chori-core
 case "${1:-}" in
   --package)
     rules="$2/usr/share/polkit-1/rules.d"
+    pkla="$2/var/lib/polkit-1/localauthority/10-vendor.d"
     units="${2:?missing Debian staging directory}/usr/lib/systemd/system"
     ;;
   --dev|--standalone)
     [ "$1" != --dev ] || name=chori-dev-tunnel
     rules=/etc/polkit-1/rules.d
+    pkla=/etc/polkit-1/localauthority/50-local.d
     units=/etc/systemd/system
     core=/usr/local/lib/$name/chori-core
     src=$(dirname "$(readlink -f "$0")")/chori-core
@@ -29,7 +31,7 @@ case "${1:-}" in
 esac
 table=chori_dns
 [ "$name" != chori-dev-tunnel ] || table=chori_dev_dns
-mkdir -p "$rules"
+mkdir -p "$rules" "$pkla"
 # Only the dedicated service account can manage resolved link settings.
 cat > "$rules/49-$name.rules" <<RULE
 polkit.addRule(function(action, subject) {
@@ -41,6 +43,15 @@ polkit.addRule(function(action, subject) {
     }
 });
 RULE
+# polkit before 0.106, as in Ubuntu 22.04, ignores the rules file above.
+cat > "$pkla/49-$name.pkla" <<PKLA
+[chori VPN DNS]
+Identity=unix-user:$name
+Action=org.freedesktop.resolve1.set-dns-servers;org.freedesktop.resolve1.set-domains;org.freedesktop.resolve1.revert
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes
+PKLA
 install -d -m 0755 "$units"
 cat > "$units/$name.socket" <<UNIT
 [Unit]

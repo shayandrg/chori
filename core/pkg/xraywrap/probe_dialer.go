@@ -1,7 +1,6 @@
 package xraywrap
 
 import (
-	"bytes"
 	"context"
 	gotls "crypto/tls"
 	goerrors "errors"
@@ -539,17 +538,15 @@ func dialProbeSplitHTTP(ctx context.Context, dest xnet.Destination, mss *interne
 }
 
 type isolatedHTTPClient struct {
-	dest        xnet.Destination
-	cfg         *splithttp.Config
-	tlsConfig   *xtls.Config
-	realityCfg  *reality.Config
-	httpVersion string
-	mode        string
-	reqURL      url.URL
-	httpClient  *http.Client
-	dialConn    func(context.Context) (net.Conn, error)
-	handlerCtx  context.Context
-	cleanupRT   func()
+	dest       xnet.Destination
+	cfg        *splithttp.Config
+	tlsConfig  *xtls.Config
+	realityCfg *reality.Config
+	mode       string
+	reqURL     url.URL
+	httpClient *http.Client
+	handlerCtx context.Context
+	cleanupRT  func()
 
 	mu     sync.Mutex
 	closed bool
@@ -605,13 +602,12 @@ func newIsolatedHTTPClient(handlerCtx context.Context, seedCtx context.Context, 
 
 	seedID, seedOutbounds := cloneOutboundsForDialContext(seedCtx)
 	client := &isolatedHTTPClient{
-		dest:        dest,
-		cfg:         cfg,
-		tlsConfig:   tlsConfig,
-		realityCfg:  realityConfig,
-		httpVersion: httpVersion,
-		handlerCtx:  handlerCtx,
-		conns:       make(map[io.Closer]struct{}, 4),
+		dest:       dest,
+		cfg:        cfg,
+		tlsConfig:  tlsConfig,
+		realityCfg: realityConfig,
+		handlerCtx: handlerCtx,
+		conns:      make(map[io.Closer]struct{}, 4),
 	}
 
 	trackConn := func(c net.Conn) net.Conn {
@@ -690,7 +686,6 @@ func newIsolatedHTTPClient(handlerCtx context.Context, seedCtx context.Context, 
 		}
 		return tc, nil
 	}
-	client.dialConn = dialConn
 
 	var rt http.RoundTripper
 	switch httpVersion {
@@ -701,7 +696,7 @@ func newIsolatedHTTPClient(handlerCtx context.Context, seedCtx context.Context, 
 		}
 		h3rt := &http3.Transport{
 			TLSClientConfig: goTLSConfig,
-			QUICConfig:      &quic.Config{MaxIdleTimeout: idleTimeout, MaxIncomingStreams: -1},
+			QUICConfig:      &quic.Config{MaxIdleTimeout: idleTimeout, KeepAlivePeriod: xnet.QuicgoH3KeepAlivePeriod, MaxIncomingStreams: -1},
 			Dial: func(dCtx context.Context, _ string, tlsCfg *gotls.Config, qCfg *quic.Config) (*quic.Conn, error) {
 				if handlerCtx != nil && handlerCtx.Err() != nil {
 					return nil, handlerCtx.Err()
@@ -747,7 +742,14 @@ func newIsolatedHTTPClient(handlerCtx context.Context, seedCtx context.Context, 
 		rt = h3rt
 		client.cleanupRT = func() { _ = h3rt.Close() }
 	case "2":
+		// Without pings a dead path is noticed only when the system gives up on it.
+		ping := time.Duration(cfg.GetXmux().GetHKeepAlivePeriod()) * time.Second
+		if ping == 0 {
+			ping = xnet.ChromeH2KeepAlivePeriod
+		}
 		h2rt := &http2.Transport{
+			IdleConnTimeout: xnet.ConnIdleTimeout,
+			ReadIdleTimeout: max(ping, 0),
 			DialTLSContext: func(dCtx context.Context, _, _ string, _ *gotls.Config) (net.Conn, error) {
 				return dialConn(dCtx)
 			},
@@ -758,6 +760,7 @@ func newIsolatedHTTPClient(handlerCtx context.Context, seedCtx context.Context, 
 		h1rt := &http.Transport{
 			DialTLSContext:    func(dCtx context.Context, _, _ string) (net.Conn, error) { return dialConn(dCtx) },
 			DialContext:       func(dCtx context.Context, _, _ string) (net.Conn, error) { return dialConn(dCtx) },
+			IdleConnTimeout:   xnet.ConnIdleTimeout,
 			DisableKeepAlives: !persistent,
 		}
 		rt = h1rt
@@ -939,30 +942,14 @@ func (c *isolatedHTTPClient) openConn(ctx context.Context, onClose func()) (stat
 					return
 				}
 				c.cfg.FillPacketRequest(req, sessionID, seqStr, chunk)
-				if c.httpVersion == "1.1" {
-					reqBuf := new(bytes.Buffer)
-					if err := req.Write(reqBuf); err != nil {
-						return
-					}
-					rawConn, err := c.dialConn(streamCtx)
-					if err != nil {
-						return
-					}
-					_, wErr := rawConn.Write(reqBuf.Bytes())
-					_ = rawConn.Close()
-					if wErr != nil {
-						return
-					}
-				} else {
-					resp, err := c.httpClient.Do(req)
-					if err != nil {
-						return
-					}
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-					if resp.StatusCode != http.StatusOK {
-						return
-					}
+				resp, err := c.httpClient.Do(req)
+				if err != nil {
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					return
 				}
 			}
 		}

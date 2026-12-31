@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import io.flutter.plugin.common.MethodChannel
@@ -13,7 +15,7 @@ class ChoriTileService : TileService() {
         private var listening: ChoriTileService? = null
         private var connected = false
         private var busy = false
-        private var pending = false
+        private var pending: Boolean? = null
         var channel: MethodChannel? = null
 
         fun update(active: Boolean, working: Boolean) {
@@ -22,7 +24,16 @@ class ChoriTileService : TileService() {
             listening?.render()
         }
 
-        fun consume(): Boolean = pending.also { pending = false }
+        /** Can be called from any thread, when the VPN service changes state. */
+        fun refresh() {
+            Handler(Looper.getMainLooper()).post { listening?.render() }
+        }
+
+        /** The state a tap asked for while the app was closed, or null. */
+        fun consume(): Boolean? = pending.also { pending = null }
+
+        // The service can connect without the app, after a restart of the phone or an update.
+        private fun isOn() = connected || ChoriVpnService.isConnected()
     }
 
     override fun onStartListening() {
@@ -40,7 +51,7 @@ class ChoriTileService : TileService() {
         qsTile?.apply {
             state = when {
                 busy -> Tile.STATE_UNAVAILABLE
-                connected -> Tile.STATE_ACTIVE
+                isOn() -> Tile.STATE_ACTIVE
                 else -> Tile.STATE_INACTIVE
             }
             updateTile()
@@ -54,14 +65,15 @@ class ChoriTileService : TileService() {
     @Suppress("DEPRECATION")
     private fun toggle() {
         if (busy) return
+        val turnOn = !isOn()
         val bridge = channel
-        if (bridge != null && (connected || VpnService.prepare(this) == null)) {
-            bridge.invokeMethod("toggle", null)
+        if (bridge != null && (!turnOn || VpnService.prepare(this) == null)) {
+            bridge.invokeMethod("toggle", turnOn)
             return
         }
 
         // Only a tile click can queue a toggle, never an exported activity intent.
-        pending = true
+        pending = turnOn
         val launch = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (Build.VERSION.SDK_INT >= 34) {

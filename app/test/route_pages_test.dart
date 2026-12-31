@@ -185,7 +185,6 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
       onRetestItem: (c) => calls?.add('Re-test ${c.label}'),
       onRemoveItem: (c) => calls?.add('Remove ${c.label}'),
       onClearAll: () => calls?.add('Clear all'),
-      onOpenImport: () {},
     ),
   ),
 );
@@ -413,7 +412,6 @@ void main() {
               onStartFullScan: () {},
               onStopScan: () => stops.add('bridge'),
               onStopCdnScan: () => stops.add('cdn'),
-              onOpenImport: () {},
             ),
           ),
         );

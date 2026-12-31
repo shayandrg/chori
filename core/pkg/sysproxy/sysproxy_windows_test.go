@@ -5,6 +5,8 @@ package sysproxy
 import (
 	"net/url"
 	"testing"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 type fakeWinProxyStore struct {
@@ -76,6 +78,11 @@ func (f *fakeWinProxyStore) Write(enable uint32, server *string, bypass *string)
 		f.state.ProxyOverride = ""
 		f.state.HasBypass = false
 	}
+	return nil
+}
+
+func (f *fakeWinProxyStore) WriteAutomatic(configURL string, detect bool) error {
+	f.state.AutoConfigURL, f.state.AutoDetect = configURL, detect
 	return nil
 }
 
@@ -275,5 +282,74 @@ func TestWindowsManagerReconcileRemovesAnyMatchingPortProxyAndLeavesOtherPorts(t
 	}
 	if staleStore.state.ProxyEnable != 0 {
 		t.Fatalf("expected Clear() after Set over same-port stale proxy to disable proxy, got %+v", staleStore.state)
+	}
+}
+
+// Windows prefers a script and detection to a proxy, so apps would go direct.
+func TestScriptAndDetectionGiveWay(t *testing.T) {
+	const script = "http://pac.example/proxy.pac"
+	user := winProxyState{AutoConfigURL: script, AutoDetect: true}
+	for name, c := range map[string]struct {
+		meanwhile func(*fakeWinProxyStore)
+		want      winProxyState
+	}{
+		"untouched":            {func(*fakeWinProxyStore) {}, user},
+		"proxy turned off":     {func(s *fakeWinProxyStore) { s.state.ProxyEnable = 0 }, user},
+		"another script":       {func(s *fakeWinProxyStore) { s.state.AutoConfigURL = "http://new" }, winProxyState{AutoConfigURL: "http://new"}},
+		"another app's proxy":  {func(s *fakeWinProxyStore) { s.state.ProxyServer = "127.0.0.1:10808" }, winProxyState{}},
+		"connected once again": {func(s *fakeWinProxyStore) { _ = newWindowsManagerWithStore(s).ReconcileStartup(true, 2021) }, user},
+	} {
+		store := &fakeWinProxyStore{state: user}
+		if err := newWindowsManagerWithStore(store).Set(2020, 2020); err != nil {
+			t.Fatal(err)
+		}
+		if store.state.automatic() || store.state.ProxyEnable != 1 {
+			t.Errorf("%s: apps can go around the proxy: %+v", name, store.state)
+		}
+		c.meanwhile(store)
+		// Another process, as after a crash.
+		if err := newWindowsManagerWithStore(store).ReconcileStartup(false, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.state; got.AutoConfigURL != c.want.AutoConfigURL || got.AutoDetect != c.want.AutoDetect {
+			t.Errorf("%s: left %+v", name, got)
+		}
+	}
+}
+
+func TestSetRemovesAScriptThatCameBack(t *testing.T) {
+	store := &fakeWinProxyStore{}
+	m := newWindowsManagerWithStore(store)
+	for range 2 {
+		if err := m.Set(2020, 2020); err != nil {
+			t.Fatal(err)
+		}
+		if store.state.automatic() {
+			t.Fatal("the script is still on")
+		}
+		store.state.AutoConfigURL = "http://new"
+	}
+}
+
+func TestWriteAutomatic(t *testing.T) {
+	const path = `Software\ChoriConnectTest`
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.ALL_ACCESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.DeleteKey(registry.CURRENT_USER, path)
+	defer k.Close()
+	for _, c := range []struct {
+		url    string
+		detect bool
+	}{{"http://a", true}, {"", false}, {"", false}} {
+		if err := writeAutomatic(k, c.url, c.detect); err != nil {
+			t.Fatal(err)
+		}
+		url, _, _ := k.GetStringValue("AutoConfigURL")
+		detect, _, _ := k.GetIntegerValue("AutoDetect")
+		if url != c.url || (detect == 1) != c.detect {
+			t.Errorf("got %q %d, want %+v", url, detect, c)
+		}
 	}
 }

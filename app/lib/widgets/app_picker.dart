@@ -991,9 +991,11 @@ class _AppTile extends StatefulWidget {
 
 class _AppTileState extends State<_AppTile> {
   bool hover = false;
+  bool focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final shown = hover || focused;
     final mobile = Platform.isAndroid || Platform.isIOS;
     return SizedBox.square(
       dimension: 46,
@@ -1008,20 +1010,33 @@ class _AppTileState extends State<_AppTile> {
             fit: StackFit.expand,
             children: [
               Center(child: _AppIcon.of(widget.app, name: widget.name)),
-              if (hover && !mobile)
+              if (!mobile)
                 Positioned(
                   top: 0,
                   right: 0,
-                  child: IconButton.filled(
-                    tooltip: 'Remove ${widget.name}',
-                    constraints: const BoxConstraints.tightFor(
-                      width: 23,
-                      height: 23,
+                  // Always there, so that Tab reaches it.
+                  child: IgnorePointer(
+                    ignoring: !shown,
+                    child: Opacity(
+                      opacity: shown ? 1 : 0,
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        includeSemantics: false,
+                        onFocusChange: (v) => setState(() => focused = v),
+                        child: IconButton.filled(
+                          tooltip: 'Remove ${widget.name}',
+                          constraints: const BoxConstraints.tightFor(
+                            width: 23,
+                            height: 23,
+                          ),
+                          padding: EdgeInsets.zero,
+                          iconSize: 16,
+                          onPressed: widget.onRemove,
+                          icon: const Icon(Icons.close),
+                        ),
+                      ),
                     ),
-                    padding: EdgeInsets.zero,
-                    iconSize: 16,
-                    onPressed: widget.onRemove,
-                    icon: const Icon(Icons.close),
                   ),
                 ),
             ],

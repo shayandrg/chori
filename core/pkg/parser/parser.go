@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/choriconnect/chori-core/pkg/model"
 )
@@ -98,6 +99,14 @@ func ParseURI(uri string) (model.ConfigNode, string, bool) {
 	}
 }
 
+// parseLink cuts the name off first, because url.Parse refuses the whole link
+// for a bare "%" in it.
+func parseLink(uri string) (u *url.URL, name string, err error) {
+	uri, name, _ = strings.Cut(uri, "#")
+	u, err = url.Parse(uri)
+	return u, name, err
+}
+
 type vmessJSON struct {
 	V        interface{} `json:"v"`
 	Ps       string      `json:"ps"`
@@ -170,7 +179,7 @@ func parseVMess(uri string) (model.ConfigNode, string, bool) {
 	}
 
 	// Fallback URL-style vmess://uuid@host:port?...
-	u, err := url.Parse(uri)
+	u, name, err := parseLink(uri)
 	if err != nil {
 		return model.ConfigNode{}, "vmess_url", false
 	}
@@ -181,7 +190,7 @@ func parseVMess(uri string) (model.ConfigNode, string, bool) {
 	q := u.Query()
 	node := model.ConfigNode{
 		Protocol:    "vmess",
-		Remark:      sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Remark:      sanitizeRemark(name, u.Hostname(), port),
 		Address:     u.Hostname(),
 		Port:        port,
 		RawURI:      uri,
@@ -204,7 +213,7 @@ func parseVMess(uri string) (model.ConfigNode, string, bool) {
 }
 
 func parseVLESS(uri string) (model.ConfigNode, string, bool) {
-	u, err := url.Parse(uri)
+	u, name, err := parseLink(uri)
 	if err != nil || u.User == nil {
 		return model.ConfigNode{}, "vless_url", false
 	}
@@ -221,7 +230,7 @@ func parseVLESS(uri string) (model.ConfigNode, string, bool) {
 	netType := strings.ToLower(firstNonEmpty(q.Get("type"), "tcp"))
 	node := model.ConfigNode{
 		Protocol:    "vless",
-		Remark:      sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Remark:      sanitizeRemark(name, u.Hostname(), port),
 		Address:     u.Hostname(),
 		Port:        port,
 		RawURI:      uri,
@@ -250,7 +259,7 @@ func parseVLESS(uri string) (model.ConfigNode, string, bool) {
 }
 
 func parseTrojan(uri string) (model.ConfigNode, string, bool) {
-	u, err := url.Parse(uri)
+	u, name, err := parseLink(uri)
 	if err != nil || u.User == nil {
 		return model.ConfigNode{}, "trojan_url", false
 	}
@@ -269,7 +278,7 @@ func parseTrojan(uri string) (model.ConfigNode, string, bool) {
 	sec := strings.ToLower(firstNonEmpty(q.Get("security"), "tls"))
 	node := model.ConfigNode{
 		Protocol:    "trojan",
-		Remark:      sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Remark:      sanitizeRemark(name, u.Hostname(), port),
 		Address:     u.Hostname(),
 		Port:        port,
 		RawURI:      uri,
@@ -293,20 +302,12 @@ func parseTrojan(uri string) (model.ConfigNode, string, bool) {
 }
 
 func parseShadowsocks(uri string) (model.ConfigNode, string, bool) {
-	raw := strings.TrimPrefix(uri, "ss://")
-	remark := ""
-	if idx := strings.IndexByte(raw, '#'); idx >= 0 {
-		if unesc, err := url.QueryUnescape(raw[idx+1:]); err == nil {
-			remark = unesc
-		} else {
-			remark = raw[idx+1:]
+	raw, remark, _ := strings.Cut(strings.TrimPrefix(uri, "ss://"), "#")
+	rawNoQuery, query, _ := strings.Cut(raw, "?")
+	for _, kv := range strings.Split(query, "&") {
+		if plugin, ok := strings.CutPrefix(kv, "plugin="); ok && plugin != "" {
+			return model.ConfigNode{}, "ss_plugin", false
 		}
-		raw = raw[:idx]
-	}
-	// Strip plugin query if present
-	rawNoQuery := raw
-	if qIdx := strings.IndexByte(raw, '?'); qIdx >= 0 {
-		rawNoQuery = raw[:qIdx]
 	}
 
 	var method, password, host string
@@ -314,7 +315,10 @@ func parseShadowsocks(uri string) (model.ConfigNode, string, bool) {
 
 	if atIdx := strings.LastIndexByte(rawNoQuery, '@'); atIdx >= 0 {
 		userPart := rawNoQuery[:atIdx]
-		hostPart := rawNoQuery[atIdx+1:]
+		if plain, err := url.PathUnescape(userPart); err == nil {
+			userPart = plain
+		}
+		hostPart := strings.TrimSuffix(rawNoQuery[atIdx+1:], "/")
 		h, pStr, err := net.SplitHostPort(hostPart)
 		if err != nil {
 			return model.ConfigNode{}, "ss_host", false
@@ -384,7 +388,7 @@ func parseShadowsocks(uri string) (model.ConfigNode, string, bool) {
 }
 
 func parseSocksOrHTTP(uri, proto string) (model.ConfigNode, string, bool) {
-	u, err := url.Parse(uri)
+	u, name, err := parseLink(uri)
 	if err != nil {
 		return model.ConfigNode{}, proto + "_url", false
 	}
@@ -396,11 +400,12 @@ func parseSocksOrHTTP(uri, proto string) (model.ConfigNode, string, bool) {
 	pass := ""
 	if u.User != nil {
 		user = u.User.Username()
-		pass, _ = u.User.Password()
-		if pass == "" && user != "" && !strings.Contains(uri, ":") {
-			if dec, err := decodeBase64Flexible(user); err == nil && strings.Contains(dec, ":") {
-				parts := strings.SplitN(dec, ":", 2)
-				user, pass = parts[0], parts[1]
+		var hasPass bool
+		pass, hasPass = u.User.Password()
+		if proto == "socks" && !hasPass {
+			// v2rayN and v2rayNG write socks://base64(user:pass)@host:port.
+			if dec, err := decodeBase64Flexible(user); err == nil && utf8.ValidString(dec) && strings.Contains(dec, ":") {
+				user, pass, _ = strings.Cut(dec, ":")
 			}
 		}
 	}
@@ -410,7 +415,7 @@ func parseSocksOrHTTP(uri, proto string) (model.ConfigNode, string, bool) {
 	}
 	node := model.ConfigNode{
 		Protocol: proto,
-		Remark:   sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Remark:   sanitizeRemark(name, u.Hostname(), port),
 		Address:  u.Hostname(),
 		Port:     port,
 		RawURI:   uri,
@@ -428,29 +433,32 @@ func parseHysteria2(uri string) (model.ConfigNode, string, bool) {
 	if strings.HasPrefix(strings.ToLower(norm), "hy2://") {
 		norm = "hysteria2://" + norm[6:]
 	}
-	u, err := url.Parse(norm)
+	u, name, err := parseLink(norm)
 	if err != nil {
 		return model.ConfigNode{}, "hy2_url", false
 	}
-	port, err := strconv.Atoi(u.Port())
+	port, err := strconv.Atoi(firstNonEmpty(u.Port(), "443"))
 	if err != nil || port <= 0 || port > 65535 || u.Hostname() == "" {
 		return model.ConfigNode{}, "hy2_fields", false
 	}
 	auth := ""
 	if u.User != nil {
 		auth = u.User.Username()
-		if p, ok := u.User.Password(); ok {
-			auth += ":" + p
+		if pass, ok := u.User.Password(); ok {
+			auth += ":" + pass
 		}
 	}
 	q := u.Query()
+	if obfs := q.Get("obfs"); obfs != "" && obfs != "none" && obfs != "salamander" {
+		return model.ConfigNode{}, "hy2_obfs", false
+	}
 	opener := ""
 	if hasSTUNMask(q.Get("fm")) {
 		opener = model.OpenerSTUN
 	}
 	node := model.ConfigNode{
 		Protocol:   "hysteria",
-		Remark:     sanitizeRemark(u.Fragment, u.Hostname(), port),
+		Remark:     sanitizeRemark(name, u.Hostname(), port),
 		Address:    u.Hostname(),
 		Port:       port,
 		RawURI:     uri,
@@ -497,7 +505,11 @@ func sanitizeRemark(remark, host string, port int) string {
 		return net.JoinHostPort(host, strconv.Itoa(port))
 	}
 	if len(clean) > 80 {
-		clean = clean[:80]
+		end := 80
+		for !utf8.RuneStart(clean[end]) {
+			end--
+		}
+		clean = clean[:end]
 	}
 	return clean
 }

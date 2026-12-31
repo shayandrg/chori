@@ -16,6 +16,17 @@ func replaceItem(items []model.ProxyChainItem, id string, newer *model.ProxyChai
 	return out
 }
 
+// putItem adds item, or in a re-test puts it in the place of its old result.
+func putItem(items []model.ProxyChainItem, item model.ProxyChainItem, retest bool) []model.ProxyChainItem {
+	if retest {
+		items = replaceItem(items, item.Hop.ID, &item)
+	} else {
+		items = append(items, item)
+	}
+	sortChainsBestFirst(items)
+	return items
+}
+
 func (s *Scanner) Replace(id string, newer *model.ProxyChainItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

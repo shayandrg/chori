@@ -247,10 +247,10 @@ func TestGateLive(t *testing.T) {
 	left := func() bool {
 		t.Helper()
 		found, _, err := blockLeftBehind()
-		if err != nil {
+		if err != nil && err != errGateInUse {
 			t.Fatal(err)
 		}
-		return found
+		return found && err == nil
 	}
 
 	check("before connecting", true)

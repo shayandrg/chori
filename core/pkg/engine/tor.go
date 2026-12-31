@@ -377,18 +377,33 @@ func (e *Engine) watchTor(client *torclient.Client) {
 			e.publishTorCircuit()
 		}
 	}
+	if e.torDied(client) {
+		e.startRecovery()
+	}
+}
+
+// torDied blocks traffic if the connection ran over client. It reports whether
+// that was a VPN, which has to come back by itself.
+func (e *Engine) torDied(client *torclient.Client) bool {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	if e.tor != client {
-		return
+		return false
 	}
 	e.tor = nil
 	e.torHop = model.ConfigNode{}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.status.Connected && e.status.ActiveChainID == torID {
-		e.enterAppKillSwitchLocked(e.status.Mode, e.status.HttpPort, e.status.AllowLan, "Tor stopped unexpectedly. Reconnect to restore traffic.")
+	if !e.status.Connected || e.status.ActiveChainID != torID {
+		return false
 	}
+	vpn, reason := e.status.Mode == model.ModeTun, "Tor stopped unexpectedly. Reconnect to restore traffic."
+	if vpn {
+		reason = "Tor stopped unexpectedly, app proxy traffic blocked until it is back"
+	}
+	e.enterAppKillSwitchLocked(e.status.Mode, e.status.HttpPort, e.status.AllowLan, reason)
+	e.tunnelDropped = vpn
+	return vpn
 }
 
 func (e *Engine) StopTorScan() {

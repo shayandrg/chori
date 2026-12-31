@@ -17,6 +17,7 @@ import (
 	"github.com/choriconnect/chori-core/pkg/diag"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/model"
+	"github.com/choriconnect/chori-core/pkg/realcard"
 	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
@@ -109,13 +110,32 @@ func Start(eng *engine.Engine, addr string) (*Server, error) {
 	}))
 	mux.HandleFunc("POST /api/routes/forget", s.auth(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID string `json:"id"`
+			IDs []string `json:"ids"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		eng.ForgetRoute(req.ID)
+		for _, id := range req.IDs {
+			eng.ForgetRoute(id)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/marker/share", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		marker, err := eng.ShareMarker()
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, marker)
+	}))
+	mux.HandleFunc("POST /api/marker/use", s.auth(func(w http.ResponseWriter, r *http.Request) {
+		var marker realcard.Marker
+		if err := json.NewDecoder(r.Body).Decode(&marker); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		realcard.UseMarker(marker)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("/api/connect", s.auth(s.handleConnect))
@@ -610,7 +630,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		sendSSE(w, model.EventEnvelope{Type: "fragment_snapshot", Payload: fragItems})
 	}
 	ds := s.Engine.DirectSpeedSnapshot()
-	if ds.Running || ds.TestedAt > 0 || ds.SpeedBytesPerSec != 0 {
+	if ds.Running || ds.TestedAt > 0 || ds.Error != "" {
 		sendSSE(w, model.EventEnvelope{Type: "direct_speed", Payload: ds})
 	}
 	savedProg := s.Engine.SavedRetestSnapshot()

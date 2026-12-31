@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -143,9 +144,6 @@ func (r *vpnGateRoute) prepare(ctx context.Context, dial func(int32) vpngate.Dia
 	if req.Direct {
 		return nil, errors.New("VPN Gate needs an exit server")
 	}
-	ctx, end := r.begin(ctx)
-	defer end()
-
 	mark := vpnGateMark(runtime.GOOS == "linux" && req.Mode == model.ModeTun)
 	wanted := toEndpoints(req.Relays)
 	if c := r.client; c != nil && c.mark == mark && c.Connected() &&
@@ -161,13 +159,17 @@ func (r *vpnGateRoute) prepare(ctx context.Context, dial func(int32) vpngate.Dia
 	if err != nil {
 		return nil, err
 	}
+	var used atomic.Bool
 	check := func(ctx context.Context, e vpngate.Endpoint, port int) error {
 		_, err := probe.delay(ctx, e.IP, port)
+		if err != nil && used.Load() && probe.silent() {
+			// No relay can pass this now, and the tunnel must not stay down.
+			return nil
+		}
 		return err
 	}
-	used := false
 	defer func() {
-		if !used {
+		if !used.Load() {
 			_ = probe.Close()
 		}
 	}()
@@ -183,7 +185,7 @@ func (r *vpnGateRoute) prepare(ctx context.Context, dial func(int32) vpngate.Dia
 			}
 			return nil, err
 		}
-		used = true
+		used.Store(true)
 		req.Hop = vpnGateNode(c.Port)
 		return &vpnGateClient{Client: c, mark: mark, exit: probe}, nil
 	}

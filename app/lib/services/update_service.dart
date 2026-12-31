@@ -50,6 +50,7 @@ class UpdateService {
        _platform = platform ?? Platform.operatingSystem;
 
   static const _bridge = MethodChannel('dev.choriconnect/bridge');
+  static const _requestTimeout = Duration(seconds: 30);
 
   /// Local proxy port while connected, otherwise null.
   final int? Function() proxyPort;
@@ -63,6 +64,7 @@ class UpdateService {
   );
   Timer? _timer;
   File? _file;
+  String _fileHash = '';
   bool _checking = false;
   bool _manual = false;
   bool _disposed = false;
@@ -112,10 +114,7 @@ class UpdateService {
         throw HttpException('Update check answered ${res.statusCode}');
       }
       final manifest = jsonDecode(
-        await res
-            .transform(utf8.decoder)
-            .join()
-            .timeout(const Duration(seconds: 30)),
+        await res.transform(utf8.decoder).join().timeout(_requestTimeout),
       ) as Map<String, dynamic>;
       final latest = manifest['version'] as String;
       final entry = (manifest['files'] as Map<String, dynamic>)[_platform];
@@ -134,19 +133,19 @@ class UpdateService {
         return;
       }
       _set(UpdatePhase.downloading, version: latest);
-      final file = await _download(
-        http,
-        latest,
-        entry['name'] as String,
-        entry['sha256'] as String,
-      );
+      final hash = entry['sha256'] as String;
+      final file = await _download(http, latest, entry['name'] as String, hash);
       if (file == null) throw const HttpException('Update download failed');
       _file = file;
+      _fileHash = hash;
       _set(UpdatePhase.ready, version: latest);
     } catch (_) {
       if (_disposed) return;
       final now = state.value;
-      if (now.phase == UpdatePhase.downloading) {
+      if (before.phase == UpdatePhase.ready &&
+          now.phase == UpdatePhase.downloading) {
+        state.value = before;
+      } else if (now.phase == UpdatePhase.downloading) {
         _set(UpdatePhase.failed, version: now.version);
       } else if (now.phase == UpdatePhase.checking) {
         if (_manual) {
@@ -163,9 +162,9 @@ class UpdateService {
   }
 
   Future<HttpClientResponse> _get(HttpClient http, Uri uri, [int from = 0]) async {
-    final req = await http.getUrl(uri);
+    final req = await http.getUrl(uri).timeout(_requestTimeout);
     if (from > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$from-');
-    return req.close().timeout(const Duration(seconds: 30));
+    return req.close().timeout(_requestTimeout);
   }
 
   Future<File?> _download(
@@ -180,7 +179,9 @@ class UpdateService {
     final file = File('${dir.path}${Platform.pathSeparator}$latest-$name');
     final part = File('${file.path}.part');
     await for (final old in dir.list()) {
-      if (old.path != file.path && old.path != part.path) {
+      // The update that is ready stays usable until the newer one is complete.
+      final keep = [file.path, part.path, _file?.path];
+      if (!keep.contains(old.path)) {
         try {
           await old.delete(recursive: true);
         } catch (_) {}
@@ -241,9 +242,16 @@ class UpdateService {
   Future<void> install({required Future<void> Function() quit}) async {
     if (state.value.phase != UpdatePhase.ready) return;
     final version = state.value.version;
+    final file = _file!;
     _set(UpdatePhase.installing, version: version);
+    // Any program of this user can write here, and the installer runs as admin.
+    if (!await file.exists() || await _hashOf(file) != _fileHash) {
+      _set(UpdatePhase.idle);
+      unawaited(check());
+      throw StateError('The downloaded update was changed or removed.');
+    }
     try {
-      await _install(_file!, quit);
+      await _install(file, quit);
     } finally {
       _set(UpdatePhase.ready, version: version);
     }

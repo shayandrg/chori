@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,7 +55,11 @@ const (
 	keepalive = 3 * time.Second
 	// A relay that says nothing for this long is gone.
 	linkTimeout = 35 * time.Second
+	// A login takes a few kilobytes.
+	loginLimit = 1 << 20
 )
+
+var errTooMuch = errors.New("the relay sent too much during the login")
 
 // DialFunc connects outside a running VPN. network is tcp4 or udp4.
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -132,7 +137,8 @@ func connect(ctx context.Context, dial DialFunc, e Endpoint) (link, error) {
 	}
 	// The protocol clients block in reads, so cancelling has to close the socket.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	l, err := open(ctx, idleConn{conn}, e)
+	idle := &idleConn{Conn: conn}
+	l, err := open(ctx, idle, e)
 	if !stop() && err == nil {
 		l.Close()
 		err = ctx.Err()
@@ -144,19 +150,29 @@ func connect(ctx context.Context, dial DialFunc, e Endpoint) (link, error) {
 		}
 		return nil, err
 	}
+	idle.connected.Store(true)
 	return l, nil
 }
 
 // idleConn fails a read after linkTimeout of silence, so a relay that vanished
-// ends its link.
-type idleConn struct{ net.Conn }
-
-func (c idleConn) Read(b []byte) (int, error) {
-	_ = c.SetReadDeadline(time.Now().Add(linkTimeout))
-	return c.Conn.Read(b)
+// ends its link. Until connected it also limits what a relay can send, because
+// the replies to a login are collected in memory.
+type idleConn struct {
+	net.Conn
+	connected atomic.Bool
+	received  atomic.Int64
 }
 
-func (c idleConn) Write(b []byte) (int, error) {
+func (c *idleConn) Read(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(linkTimeout))
+	n, err := c.Conn.Read(b)
+	if !c.connected.Load() && c.received.Add(int64(n)) > loginLimit {
+		return 0, errTooMuch
+	}
+	return n, err
+}
+
+func (c *idleConn) Write(b []byte) (int, error) {
 	_ = c.SetWriteDeadline(time.Now().Add(linkTimeout))
 	return c.Conn.Write(b)
 }

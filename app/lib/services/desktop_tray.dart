@@ -30,6 +30,9 @@ class DesktopTrayService {
   Future<void> Function()? _onQuitRequested;
   void Function(bool visible)? _onWindowVisibilityChanged;
 
+  /// Kept here because the home screen is built again after a logout.
+  bool windowVisible = true;
+
   String? _lastTunnelMode;
   bool? _lastBusyConnecting;
   String? _lastCloseBehavior;
@@ -146,6 +149,7 @@ class DesktopTrayService {
       case 'onWindowVisibilityChanged':
         final visible = call.arguments as bool?;
         if (visible != null) {
+          windowVisible = visible;
           _onWindowVisibilityChanged?.call(visible);
         }
         return null;

@@ -258,8 +258,47 @@ func TestHysteriaAutomaticSTUNSameDestination(t *testing.T) {
 	}
 	t.Logf("local delay %d ms, download %d B/s", delay, speed)
 	node.CertSHA256 = ""
+	if _, _, err = stats.probe(t.Context(), p, &node, "", 3*time.Second); err != nil {
+		t.Fatalf("a link that accepts any certificate failed: %v", err)
+	}
+	node.Insecure = false
 	_, _, err = stats.probe(t.Context(), p, &node, "", 3*time.Second)
 	if err == nil || stats.retries.Load() != 1 || stats.cert.Load() != 1 {
 		t.Fatalf("untrusted certificate was not reported: %v %s", err, stats.summary())
+	}
+}
+
+func TestHysteriaMasksAndClients(t *testing.T) {
+	node := parseNode(t, "hy2://pw@192.0.2.1:443?sni=a.example&insecure=1&obfs=salamander&obfs-password=x#A")
+	node.Opener = model.OpenerSTUN
+	uri, err := BuildShareURI(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := parseNode(t, uri); !again.Insecure || again.Extra != node.Extra || again.Opener != node.Opener {
+		t.Errorf("%s became %+v", uri, again)
+	}
+
+	build := func(n model.ConfigNode) (address string, masks []string) {
+		ob, err := BuildOutboundMap(n, "proxy", "", "", 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mask := range streamOf(t, ob)["finalmask"].(map[string]interface{})["udp"].([]interface{}) {
+			masks = append(masks, mask.(map[string]interface{})["type"].(string))
+		}
+		return ob["settings"].(map[string]interface{})["address"].(string), masks
+	}
+	address, masks := build(node)
+	if strings.Join(masks, " ") != "noise salamander" {
+		t.Errorf("masks are %v, so STUN is missing or obscured", masks)
+	}
+	strict, other := node, node
+	strict.Insecure = false
+	other.Extra = "salamander|y"
+	for name, n := range map[string]model.ConfigNode{"certificate check": strict, "obfs password": other} {
+		if a, _ := build(n); a == address {
+			t.Errorf("links with another %s share one connection", name)
+		}
 	}
 }

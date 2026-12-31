@@ -25,7 +25,7 @@ const (
 // directSpeedMirrors starts with Cloudflare's 10 MB payload followed by
 // EU/US CacheFly, OVH, Vultr, and Hetzner mirrors.
 var directSpeedMirrors = []string{
-	"https://speed.cloudflare.com/__down?bytes=10000000",
+	DefaultSpeedTestURL,
 	"https://cachefly.cachefly.net/10mb.test",
 	"https://proof.ovh.net/files/10Mb.dat",
 	"https://fra-de-ping.vultr.com/vultr.com.100MB.bin",

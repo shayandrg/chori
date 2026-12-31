@@ -3,6 +3,7 @@ package winvpn
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -126,5 +127,50 @@ func TestEveryQuestionOfASocketIsWatched(t *testing.T) {
 	case <-asked:
 		t.Fatal("an answered question was asked again")
 	case <-time.After(brokenNamesWait):
+	}
+}
+
+// Both servers use one port, and the first one never answers.
+func TestADeadServerDoesNotStopNames(t *testing.T) {
+	alive, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alive.Close()
+	port := addrPort(alive.LocalAddr()).Port()
+	dead, err := net.ListenPacket("udp4", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), port).String())
+	if err != nil {
+		t.Skip(err)
+	}
+	defer dead.Close()
+	go func() {
+		b := make([]byte, 64)
+		for {
+			n, from, err := alive.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			_, _ = alive.WriteTo(append(b[:n:n], " answer"...), from)
+		}
+	}()
+
+	answers := make(chan string, 1)
+	conn := testUDP(xnet.Port(port))
+	conn.handler = newUDPConnHandler(nil, func(data []byte, _, _ xnet.Destination) error {
+		answers <- string(data)
+		return nil
+	}, nil)
+	life, end := context.WithCancel(context.Background())
+	defer end()
+	b := &gvisorBridge{life: life, nameServers: func() []string { return []string{"127.0.0.2", "127.0.0.1"} }}
+	go b.relay(conn, nil, xnet.UDPDestination(xnet.ParseAddress(cardDNS.String()), xnet.Port(port)), false)
+	conn.egress <- []byte(question)
+	select {
+	case got := <-answers:
+		if got != question+" answer" {
+			t.Fatalf("got %q", got)
+		}
+	case <-time.After(3 * directNameWait):
+		t.Fatal("the second server was not asked in time")
 	}
 }

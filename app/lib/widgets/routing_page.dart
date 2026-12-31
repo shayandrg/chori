@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/models.dart';
+import '../services/core_client.dart';
 import '../services/tv_mode.dart';
 import '../theme/app_theme.dart';
 import 'app_picker.dart';
@@ -26,7 +27,7 @@ class RoutingPage extends StatefulWidget {
     required this.onFetchProcesses,
     this.selectedApps = const [],
     this.onSelectedAppsChanged,
-    this.lightStatus = LightStatus.off,
+    this.visible = true,
     this.onBack,
     this.onSwitchToVpnMode,
     this.onValidateRouting,
@@ -38,7 +39,10 @@ class RoutingPage extends StatefulWidget {
   final GeoDataConfig geoDataConfig;
   final GeoDataStatus geoStatus;
   final TunnelMode currentMode;
-  final LightStatus lightStatus;
+
+  /// Whether this page is on screen. The system back button is left alone
+  /// while it is not.
+  final bool visible;
   final VoidCallback? onBack;
   final ValueChanged<RoutingConfig> onRoutingChanged;
   final ValueChanged<GeoDataConfig> onGeoConfigChanged;
@@ -91,7 +95,8 @@ class _RoutingPageState extends State<RoutingPage> {
     }
     if (oldWidget.geoDataConfig != widget.geoDataConfig) {
       _geoCfg = widget.geoDataConfig;
-      if (_customGeoUrlCtrl.text != _geoCfg.customUrl) {
+      if (oldWidget.geoDataConfig.customUrl != _geoCfg.customUrl &&
+          _customGeoUrlCtrl.text != _geoCfg.customUrl) {
         _customGeoUrlCtrl.text = _geoCfg.customUrl;
       }
     }
@@ -124,8 +129,77 @@ class _RoutingPageState extends State<RoutingPage> {
     _commitRouting(_routing.copyWith(directDns: v));
   }
 
-  void _resetToDefault() {
+  // Takes the typed URL along, so picking another option cannot lose it.
+  void _commitGeo(GeoDataConfig next) {
+    final url = _customGeoUrlCtrl.text.trim();
+    if (_customGeoUrlCtrl.text != url) _customGeoUrlCtrl.text = url;
+    if (next.providerId == _geoCfg.providerId &&
+        next.autoUpdateHours == _geoCfg.autoUpdateHours &&
+        url == _geoCfg.customUrl) {
+      return;
+    }
+    final saved = next.copyWith(customUrl: url);
+    setState(() => _geoCfg = saved);
+    widget.onGeoConfigChanged(saved);
+  }
+
+  // The page can be disposed right after this, before its fields lose focus.
+  void _back() {
+    _commitDirectDns();
+    _commitGeo(_geoCfg);
+    final onBack = widget.onBack;
+    if (onBack != null) {
+      onBack();
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  Future<void> _resetToDefault() async {
+    final lost = _routing.rules.where((r) => !r.isLockedBuiltin).length;
+    if (lost > 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: ChoriTheme.paletteOf(ctx).surface,
+          title: const Text('Reset routing?'),
+          content: Text(
+            'This deletes your ${lost == 1 ? 'rule' : '$lost rules'} and puts '
+            'the default routing settings back.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              key: const ValueKey('confirm_reset_routing_button'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Reset'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
     _commitRouting(RoutingConfig.defaultIranDirect());
+  }
+
+  /// What the core finds wrong with [rules], or null. Only these rules are
+  /// sent, so another broken rule cannot block saving this one.
+  Future<String?> _coreProblem(List<RoutingRule> rules) async {
+    final validate = widget.onValidateRouting;
+    if (validate == null) return null;
+    try {
+      await validate(
+        _routing.copyWith(rules: rules),
+      ).timeout(const Duration(seconds: 5));
+    } on CoreApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      // No answer from the core. The rule already passed the checks here.
+    }
+    return null;
   }
 
   void _toggleRule(int index, bool enabled) {
@@ -135,9 +209,6 @@ class _RoutingPageState extends State<RoutingPage> {
   }
 
   void _reorderRule(int oldIndex, int newIndex) {
-    if (newIndex > oldIndex) {
-      newIndex -= 1;
-    }
     if (oldIndex == newIndex ||
         oldIndex < 0 ||
         oldIndex >= _routing.rules.length ||
@@ -170,6 +241,9 @@ class _RoutingPageState extends State<RoutingPage> {
       builder: (ctx) => _RuleEditorDialog(
         existing: existing,
         onFetchProcesses: widget.onFetchProcesses,
+        onCheck: widget.onValidateRouting == null
+            ? null
+            : (rule) => _coreProblem([rule]),
       ),
     );
     if (result == null || !mounted) return;
@@ -189,78 +263,14 @@ class _RoutingPageState extends State<RoutingPage> {
       // New user rules go to the top so overrides take priority.
       rules.insert(0, updated);
     }
-    final next = _routing.copyWith(presetId: 'custom', rules: rules);
-    _commitRouting(next);
-    if (widget.onValidateRouting != null) {
-      unawaited(
-        widget.onValidateRouting!(next).catchError((Object e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context)
-              ..clearSnackBars()
-              ..showSnackBar(
-                SnackBar(
-                  content: Text('Rule validation warning: $e'),
-                  duration: const Duration(seconds: 4),
-                ),
-              );
-          }
-        }),
-      );
-    }
+    _commitRouting(_routing.copyWith(presetId: 'custom', rules: rules));
   }
 
   Future<void> _importV2rayNJson() async {
-    final ctrl = TextEditingController();
     final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        final p = ChoriTheme.paletteOf(ctx);
-        final size = MediaQuery.sizeOf(ctx);
-        return AlertDialog(
-          backgroundColor: p.surface,
-          insetPadding: EdgeInsets.symmetric(
-            horizontal: size.width < 520 ? 14 : 24,
-            vertical: 20,
-          ),
-          title: const Text('Import v2rayN Rules JSON'),
-          content: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: SizedBox(
-              width: double.maxFinite,
-              child: TextField(
-                controller: ctrl,
-                maxLines: 8,
-                style: choriMono(Theme.of(ctx).textTheme.bodySmall),
-                decoration: const InputDecoration(
-                  hintText:
-                      'Paste JSON array of v2rayN / Chori routing rules...',
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                final clip = await Clipboard.getData(Clipboard.kTextPlain);
-                if (clip?.text != null) {
-                  ctrl.text = clip!.text!;
-                }
-              },
-              child: const Text('Paste'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text),
-              child: const Text('Import'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => const _ImportRulesDialog(),
     );
-    ctrl.dispose();
     if (raw == null || raw.trim().isEmpty || !mounted) return;
     try {
       final decoded = jsonDecode(raw);
@@ -271,10 +281,24 @@ class _RoutingPageState extends State<RoutingPage> {
           .whereType<Map<String, dynamic>>()
           .map(RoutingRule.fromJson)
           .where((r) => r.summary != 'Empty rule')
+          .map(
+            (r) => r.copyWith(
+              id: RoutingRule.newId(),
+              ports: normalizeRulePorts(r.ports),
+            ),
+          )
           .toList();
       if (imported.isEmpty) {
         throw const FormatException('No valid routing rules found');
       }
+      for (final r in imported) {
+        if (r.problem case final String problem) {
+          throw FormatException('Rule "${r.name}": $problem');
+        }
+      }
+      final coreProblem = await _coreProblem(imported);
+      if (!mounted) return;
+      if (coreProblem != null) throw FormatException(coreProblem);
       final nextRules = [...imported, ..._routing.rules];
       _commitRouting(_routing.copyWith(presetId: 'custom', rules: nextRules));
       if (mounted) {
@@ -293,8 +317,11 @@ class _RoutingPageState extends State<RoutingPage> {
           ..clearSnackBars()
           ..showSnackBar(
             SnackBar(
-              content: Text('Failed to import rules: $e'),
-              duration: const Duration(seconds: 3),
+              content: Text(
+                'Failed to import rules: '
+                '${e is FormatException ? e.message : e}',
+              ),
+              duration: const Duration(seconds: 6),
             ),
           );
       }
@@ -318,6 +345,7 @@ class _RoutingPageState extends State<RoutingPage> {
 
   Future<void> _handleUpdateGeo() async {
     if (_updatingGeo || widget.geoStatus.updating) return;
+    _commitGeo(_geoCfg);
     setState(() => _updatingGeo = true);
     try {
       await widget.onUpdateGeoNow();
@@ -440,7 +468,7 @@ class _RoutingPageState extends State<RoutingPage> {
     );
     final double headerSpace = 8 + _headerHeight + 8;
 
-    return Material(
+    final Widget page = Material(
       type: MaterialType.transparency,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -478,6 +506,12 @@ class _RoutingPageState extends State<RoutingPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          const _LockedSystemRuleRow(
+                            title: 'Local & LAN Networks',
+                            subtitle: 'localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16',
+                            action: RoutingAction.direct,
+                            showBottomBorder: true,
+                          ),
                           if (_routing.rules.isEmpty)
                             Container(
                               padding: const EdgeInsets.all(20),
@@ -511,7 +545,7 @@ class _RoutingPageState extends State<RoutingPage> {
                                 );
                               },
                               itemCount: _routing.rules.length,
-                              onReorder: _reorderRule,
+                              onReorderItem: _reorderRule,
                               itemBuilder: (context, i) {
                                 final rule = _routing.rules[i];
                                 if (rule.isLockedBuiltin) {
@@ -539,16 +573,6 @@ class _RoutingPageState extends State<RoutingPage> {
                                 );
                               },
                             ),
-                          const _LockedSystemRuleRow(
-                            title: 'Local & LAN Networks',
-                            subtitle: 'localhost, *.local, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16',
-                            action: RoutingAction.direct,
-                          ),
-                          Divider(
-                            height: 1,
-                            thickness: 1,
-                            color: glassFillEdge(context),
-                          ),
                           if (selected) ...[
                             SelectedAppsBox(
                               apps: widget.selectedApps,
@@ -826,13 +850,9 @@ class _RoutingPageState extends State<RoutingPage> {
                                 elevation: 0,
                                 menuPadding: EdgeInsets.zero,
                                 shape: kGlassMenuShape,
-                                onSelected: (pid) {
-                                  final next = _geoCfg.copyWith(
-                                    providerId: pid,
-                                  );
-                                  setState(() => _geoCfg = next);
-                                  widget.onGeoConfigChanged(next);
-                                },
+                                onSelected: (pid) => _commitGeo(
+                                  _geoCfg.copyWith(providerId: pid),
+                                ),
                                 itemBuilder: (ctx) => [
                                   GlassMenu<String>(
                                     items: [
@@ -901,19 +921,16 @@ class _RoutingPageState extends State<RoutingPage> {
                             ),
                             if (_geoCfg.providerId == 'custom') ...[
                               const SizedBox(height: 12),
-                              TextField(
-                                controller: _customGeoUrlCtrl,
-                                style: choriMono(textTheme.bodySmall),
-                                decoration: const InputDecoration(
-                                  hintText: 'https://example.com/releases/latest/download/{0}.dat',
+                              CommitOnBlur(
+                                onCommit: () => _commitGeo(_geoCfg),
+                                child: TextField(
+                                  key: const ValueKey('custom_geo_url_field'),
+                                  controller: _customGeoUrlCtrl,
+                                  style: choriMono(textTheme.bodySmall),
+                                  decoration: const InputDecoration(
+                                    hintText: 'https://example.com/releases/latest/download/{0}.dat',
+                                  ),
                                 ),
-                                onChanged: (v) {
-                                  final next = _geoCfg.copyWith(
-                                    customUrl: v.trim(),
-                                  );
-                                  _geoCfg = next;
-                                  widget.onGeoConfigChanged(next);
-                                },
                               ),
                             ],
                             const SizedBox(height: 12),
@@ -943,13 +960,9 @@ class _RoutingPageState extends State<RoutingPage> {
                                   elevation: 0,
                                   menuPadding: EdgeInsets.zero,
                                   shape: kGlassMenuShape,
-                                  onSelected: (hrs) {
-                                    final next = _geoCfg.copyWith(
-                                      autoUpdateHours: hrs,
-                                    );
-                                    setState(() => _geoCfg = next);
-                                    widget.onGeoConfigChanged(next);
-                                  },
+                                  onSelected: (hrs) => _commitGeo(
+                                    _geoCfg.copyWith(autoUpdateHours: hrs),
+                                  ),
                                   itemBuilder: (ctx) => [
                                     GlassMenu<int>(
                                       items: [
@@ -1088,9 +1101,7 @@ class _RoutingPageState extends State<RoutingPage> {
                             visualDensity: maxW < 360
                                 ? VisualDensity.compact
                                 : VisualDensity.standard,
-                            onPressed:
-                                widget.onBack ??
-                                () => Navigator.of(context).maybePop(),
+                            onPressed: _back,
                             icon: const Icon(Icons.arrow_back_rounded),
                           ),
                           const SizedBox(width: 2),
@@ -1196,6 +1207,79 @@ class _RoutingPageState extends State<RoutingPage> {
           );
         },
       ),
+    );
+    return PopScope(
+      canPop: !widget.visible || widget.onBack == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: page,
+    );
+  }
+}
+
+/// Owns its text field, which is still drawn while the dialog fades out.
+class _ImportRulesDialog extends StatefulWidget {
+  const _ImportRulesDialog();
+
+  @override
+  State<_ImportRulesDialog> createState() => _ImportRulesDialogState();
+}
+
+class _ImportRulesDialogState extends State<_ImportRulesDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = ChoriTheme.paletteOf(context);
+    final size = MediaQuery.sizeOf(context);
+    return AlertDialog(
+      backgroundColor: p.surface,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 520 ? 14 : 24,
+        vertical: 20,
+      ),
+      title: const Text('Import v2rayN Rules JSON'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: TextField(
+            controller: _ctrl,
+            maxLines: 8,
+            style: choriMono(Theme.of(context).textTheme.bodySmall),
+            decoration: const InputDecoration(
+              hintText:
+                  'Paste JSON array of v2rayN / Chori routing rules...',
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            final clip = await Clipboard.getData(Clipboard.kTextPlain);
+            if (mounted && clip?.text != null) {
+              _ctrl.text = clip!.text!;
+            }
+          },
+          child: const Text('Paste'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text),
+          child: const Text('Import'),
+        ),
+      ],
     );
   }
 }
@@ -1448,10 +1532,14 @@ class _RuleRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
-            Switch(
-              key: ValueKey('toggle_rule_${rule.id}'),
-              value: rule.enabled,
-              onChanged: onToggle,
+            Semantics(
+              label: rule.name,
+              container: true,
+              child: Switch(
+                key: ValueKey('toggle_rule_${rule.id}'),
+                value: rule.enabled,
+                onChanged: onToggle,
+              ),
             ),
           ],
         ),
@@ -1532,10 +1620,14 @@ class _LockedSystemRuleRow extends StatelessWidget {
           ),
           if (onToggle != null) ...[
             const SizedBox(width: 8),
-            Switch(
-              key: ruleId != null ? ValueKey('toggle_rule_$ruleId') : null,
-              value: enabled,
-              onChanged: onToggle,
+            Semantics(
+              label: title,
+              container: true,
+              child: Switch(
+                key: ruleId != null ? ValueKey('toggle_rule_$ruleId') : null,
+                value: enabled,
+                onChanged: onToggle,
+              ),
             ),
           ],
         ],
@@ -1551,14 +1643,12 @@ class _EditorSection extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.child,
-    this.trailing,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final Widget child;
-  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -1599,7 +1689,6 @@ class _EditorSection extends StatelessWidget {
                   ],
                 ),
               ),
-              if (trailing != null) trailing!,
             ],
           ),
           const SizedBox(height: 10),
@@ -1619,10 +1708,17 @@ class _RuleEditorResult {
 }
 
 class _RuleEditorDialog extends StatefulWidget {
-  const _RuleEditorDialog({this.existing, required this.onFetchProcesses});
+  const _RuleEditorDialog({
+    this.existing,
+    required this.onFetchProcesses,
+    this.onCheck,
+  });
 
   final RoutingRule? existing;
   final Future<List<RunningProcess>> Function() onFetchProcesses;
+
+  /// Answers what is wrong with the rule, or null.
+  final Future<String?> Function(RoutingRule rule)? onCheck;
 
   @override
   State<_RuleEditorDialog> createState() => _RuleEditorDialogState();
@@ -1640,6 +1736,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
   late final List<String> _ips;
   late final List<String> _processes;
   String _error = '';
+  bool _checking = false;
 
   @override
   void initState() {
@@ -1701,7 +1798,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
     });
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (_domainCtrl.text.trim().isNotEmpty) {
       _addCommaTokens(_domainCtrl, _domains);
     }
@@ -1712,12 +1809,15 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
       _addCommaTokens(_procCtrl, _processes);
     }
 
-    final ports = _portCtrl.text.trim();
+    final ports =
+        normalizeRulePorts(_portCtrl.text) ?? _portCtrl.text.trim();
+    final protocols = widget.existing?.protocols ?? const <String>[];
     if (_domains.isEmpty &&
         _ips.isEmpty &&
         _processes.isEmpty &&
         ports.isEmpty &&
-        _network.isEmpty) {
+        _network.isEmpty &&
+        protocols.isEmpty) {
       setState(() {
         _error = 'Add at least one Domain, IP, Port, Process, or Protocol.';
       });
@@ -1734,28 +1834,42 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
         name = '${_action.label}: ${_ips.first}';
       } else if (ports.isNotEmpty) {
         name = '${_action.label} port $ports';
-      } else {
+      } else if (_network.isNotEmpty) {
         name = '${_action.label} ${_network.toUpperCase()}';
+      } else {
+        name = '${_action.label} ${protocols.join(', ')}';
       }
     }
 
-    Navigator.of(context).pop(
-      _RuleEditorResult.saved(
-        RoutingRule(
-          id:
-              widget.existing?.id ??
-              'rule-${DateTime.now().microsecondsSinceEpoch}',
-          name: name,
-          enabled: widget.existing?.enabled ?? true,
-          action: _action,
-          domains: _domains,
-          ips: _ips,
-          processes: _processes,
-          ports: ports,
-          network: _network,
-        ),
-      ),
-    );
+    final rule =
+        (widget.existing ?? RoutingRule(id: RoutingRule.newId(), name: name))
+            .copyWith(
+              name: name,
+              action: _action,
+              domains: _domains,
+              ips: _ips,
+              processes: _processes,
+              ports: ports,
+              network: _network,
+            );
+    var problem = rule.problem;
+    final check = widget.onCheck;
+    if (problem == null && check != null) {
+      setState(() {
+        _checking = true;
+        _error = '';
+      });
+      final found = await check(rule);
+      // A closed dialog stays mounted while it fades out.
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      setState(() => _checking = false);
+      if (found != null) problem = 'This rule does not work: $found';
+    }
+    if (problem != null) {
+      setState(() => _error = problem!);
+      return;
+    }
+    Navigator.of(context).pop(_RuleEditorResult.saved(rule));
   }
 
   @override
@@ -2075,18 +2189,22 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                           },
                         ),
                       ),
-
-                      if (_error.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          _error,
-                          style: textTheme.bodySmall?.copyWith(color: p.danger),
-                        ),
-                      ],
                     ],
                   ),
                 ),
               ),
+              if (_error.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _error,
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(color: p.danger),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -2109,7 +2227,7 @@ class _RuleEditorDialogState extends State<_RuleEditorDialog> {
                   const SizedBox(width: 8),
                   ElevatedButton(
                     key: const ValueKey('save_routing_rule_button'),
-                    onPressed: _save,
+                    onPressed: _checking ? null : _save,
                     child: const Text('Save Rule'),
                   ),
                 ],

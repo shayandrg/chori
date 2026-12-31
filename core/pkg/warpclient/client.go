@@ -214,7 +214,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	if opts.Variant == "" {
 		delays = startDelays(lastTransport(opts.Dir), opts)
 	}
-	reg := &registrar{opts: opts, done: map[string]*registration{}}
+	reg := &registrar{opts: opts, done: map[string]*registration{}, ports: map[int]bool{}}
 	for _, t := range entrants {
 		go func() {
 			client, err := reg.attempt(raceCtx, t, delays[t.id])
@@ -294,9 +294,27 @@ type registration struct {
 
 // registrar makes each WARP identity once, however many transports share it.
 type registrar struct {
-	opts Options
-	mu   sync.Mutex
-	done map[string]*registration
+	opts  Options
+	mu    sync.Mutex
+	done  map[string]*registration
+	ports map[int]bool // given to a transport
+}
+
+// port returns a free port that no other transport got. Aether opens its port
+// a little later, and until then the system may hand out the same one.
+func (r *registrar) port() (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		port, err := freePort()
+		if err != nil {
+			return 0, err
+		}
+		if !r.ports[port] {
+			r.ports[port] = true
+			return port, nil
+		}
+	}
 }
 
 func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duration) (*Client, error) {
@@ -318,7 +336,7 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 		defer cancel()
 	}
 	if t.carrier == WireGuard {
-		return connect(ctx, t, r.opts, disguise{}, r.opts.Gateway)
+		return r.connect(ctx, t, disguise{}, r.opts.Gateway)
 	}
 	looks := disguisesFor(r.opts.Dir, t)
 	if t.ipv6 && r.opts.Gateway == "" {
@@ -339,7 +357,7 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 			prepareGateways(ctx, t, r.opts, look)
 		}
 		attempt, cancel := context.WithTimeout(ctx, limit)
-		client, err := connect(attempt, t, r.opts, look, gateway)
+		client, err := r.connect(attempt, t, look, gateway)
 		cancel()
 		if err == nil {
 			rememberDisguise(r.opts.Dir, t, look)
@@ -363,7 +381,7 @@ func (r *registrar) attemptIPv6(ctx context.Context, t transport, looks []disgui
 		gateways := withRemembered(r.opts.FindGateways(ctx, t.id, look.serverName), r.opts.Dir, t)
 		for _, gateway := range gateways[:min(len(gateways), 2)] {
 			attempt, cancel := context.WithTimeout(ctx, gatewayAttempt)
-			client, err := connect(attempt, t, r.opts, look, gateway)
+			client, err := r.connect(attempt, t, look, gateway)
 			cancel()
 			if err == nil {
 				rememberDisguise(r.opts.Dir, t, look)
@@ -452,13 +470,14 @@ func (r *registrar) runRegister(ctx context.Context, t transport, extra []string
 func configPath(dir string) string { return filepath.Join(dir, "aether.toml") }
 
 // connect runs Aether over t, over gateway alone if there is one.
-func connect(ctx context.Context, t transport, opts Options, look disguise, gateway string) (client *Client, err error) {
+func (r *registrar) connect(ctx context.Context, t transport, look disguise, gateway string) (client *Client, err error) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, errNoGateway
 	} else if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	port, err := freePort()
+	opts := r.opts
+	port, err := r.port()
 	if err != nil {
 		return nil, err
 	}

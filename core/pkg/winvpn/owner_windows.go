@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/choriconnect/chori-core/pkg/childproc"
@@ -41,7 +42,7 @@ var (
 )
 
 // ownerOf finds the process behind a connection. A closed TCP connection
-// belongs to process 0.
+// belongs to process 0, and so does one that Windows tells nothing about.
 func ownerOf(proto uint8, src, dst netip.AddrPort) (pid uint32, ok bool) {
 	tables := []socketTable{tcp4}
 	switch {
@@ -53,10 +54,18 @@ func ownerOf(proto uint8, src, dst netip.AddrPort) (pid uint32, ok bool) {
 	case proto == ProtoUDP:
 		tables = []socketTable{udp6}
 	}
+	return ownerIn(tables, src, dst)
+}
+
+func ownerIn(tables []socketTable, src, dst netip.AddrPort) (pid uint32, ok bool) {
 	for _, t := range tables {
 		rows, err := t.read()
+		for try := 1; err != nil && try < ownerTries; try++ {
+			time.Sleep(ownerPause)
+			rows, err = t.read()
+		}
 		if err != nil {
-			continue
+			return 0, true // "no owner" would mean a virtual machine
 		}
 		if pid, ok := t.find(rows, src, dst); ok {
 			return pid, true
@@ -76,6 +85,8 @@ func (t socketTable) read() ([]byte, error) {
 			count := int(binary.LittleEndian.Uint32(buf))
 			return buf[4:min(len(buf), 4+count*t.size)], nil
 		case windows.ERROR_INSUFFICIENT_BUFFER:
+		case windows.ERROR_NOT_SUPPORTED:
+			return nil, nil // this PC has no IPv6
 		default:
 			return nil, syscall.Errno(r)
 		}

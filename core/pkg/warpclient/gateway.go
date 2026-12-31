@@ -26,6 +26,7 @@ const (
 	http3Attempt = 22 * time.Second
 	// Now and then a connection to a good gateway stalls, and a new one works.
 	http2Attempt = 12 * time.Second
+	gatewayPace  = 200 * time.Millisecond // the least time for an address that fails
 	// A known gateway answers in a few seconds or that attempt is lost.
 	gatewayAttempt = 8 * time.Second
 )
@@ -67,6 +68,12 @@ func http2Gateways(ipv6 bool) []string {
 // some that answer. Aether spreads its own search over seven ports and stops
 // after 45 seconds, which is often too short on a filtered network.
 func findHTTP2Gateways(ctx context.Context, ipv6 bool, serverName string, mark int) []string {
+	return searchGateways(ctx, ipv6, func(ctx context.Context, addr string) bool {
+		return gatewayAnswers(ctx, addr, serverName, mark)
+	})
+}
+
+func searchGateways(ctx context.Context, ipv6 bool, answers func(ctx context.Context, addr string) bool) []string {
 	ctx, cancel := context.WithTimeout(ctx, gatewaySearch)
 	defer cancel()
 	addrs := make(chan string)
@@ -93,7 +100,13 @@ func findHTTP2Gateways(ctx context.Context, ipv6 bool, serverName string, mark i
 		go func() {
 			defer wg.Done()
 			for addr := range addrs {
-				if !gatewayAnswers(ctx, addr, serverName, mark) {
+				pace := time.After(gatewayPace)
+				if !answers(ctx, addr) {
+					// Without a network every dial fails at once.
+					select {
+					case <-pace:
+					case <-ctx.Done():
+					}
 					continue
 				}
 				mu.Lock()

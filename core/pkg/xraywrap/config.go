@@ -34,12 +34,8 @@ func BuildOutboundDetour(node model.ConfigNode, tag string, dialerProxy string, 
 // BuildOutboundMap builds a v2rayN-compatible Xray JSON outbound object.
 func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, resolvedIP string, sockMark int32, bindIface string) (map[string]interface{}, error) {
 	dialAddr := node.Address
-	sni := node.SNI
 	host := node.Host
 	if resolvedIP != "" && net.ParseIP(node.Address) == nil {
-		if (node.TLS == "tls" || node.TLS == "reality") && sni == "" {
-			sni = node.Address
-		}
 		if (node.Network == "ws" || node.Network == "websocket" || node.Network == "httpupgrade" || node.Network == "xhttp" || node.Network == "splithttp") && host == "" && node.SNI == "" {
 			host = node.Address
 		}
@@ -121,9 +117,18 @@ func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, res
 		return nil, fmt.Errorf("unsupported protocol: %s", node.Protocol)
 	}
 
-	stream, err := buildStreamSettings(node, sni, host, dialerProxy, sockMark, bindIface)
+	stream, err := buildStreamSettings(node, host, dialerProxy, sockMark, bindIface)
 	if err != nil {
 		return nil, err
+	}
+	if sh, ok := stream["splithttpSettings"].(map[string]interface{}); ok {
+		// A link must not open a second connection outside the hop, mark and interface.
+		extra, _ := sh["extra"].(map[string]json.RawMessage)
+		for key := range extra {
+			if strings.EqualFold(key, "downloadSettings") {
+				delete(extra, key)
+			}
+		}
 	}
 
 	if node.Protocol == "hysteria" && dialerProxy == "" {
@@ -150,7 +155,26 @@ func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, res
 	return ob, nil
 }
 
-func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, sockMark int32, bindIface string) (map[string]interface{}, error) {
+// TLSServerName returns the name for the TLS handshake: the SNI, else the Host
+// header like other clients do, else the address. It is empty for a bare IP.
+func TLSServerName(node model.ConfigNode) string {
+	if node.SNI != "" {
+		return node.SNI
+	}
+	host, _, _ := strings.Cut(node.Host, ",")
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	for _, name := range []string{host, node.Address} {
+		if name != "" && net.ParseIP(name) == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+func buildStreamSettings(node model.ConfigNode, host, dialerProxy string, sockMark int32, bindIface string) (map[string]interface{}, error) {
 	netName := strings.ToLower(strings.TrimSpace(node.Network))
 	switch netName {
 	case "", "tcp", "raw":
@@ -225,6 +249,10 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 		if node.Mode != "" {
 			sh["mode"] = node.Mode
 		}
+		var extra map[string]json.RawMessage
+		if json.Unmarshal([]byte(node.Extra), &extra) == nil && len(extra) > 0 {
+			sh["extra"] = extra
+		}
 		stream["splithttpSettings"] = sh
 	case "grpc":
 		g := map[string]interface{}{
@@ -241,9 +269,20 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 			"auth":    node.Password,
 		}
 		stream["hysteriaSettings"] = hs
+		// The first mask is the outermost on the wire, and STUN must not be obscured.
 		// Behind another proxy the network does not see how the flow starts.
+		var masks []interface{}
 		if node.Opener == model.OpenerSTUN && dialerProxy == "" {
-			stream["finalmask"] = stunOpener()
+			masks = append(masks, stunMask())
+		}
+		if obfs, password, _ := strings.Cut(node.Extra, "|"); obfs == "salamander" {
+			masks = append(masks, map[string]interface{}{
+				"type":     "salamander",
+				"settings": map[string]interface{}{"password": password},
+			})
+		}
+		if len(masks) > 0 {
+			stream["finalmask"] = map[string]interface{}{"udp": masks}
 		}
 	}
 
@@ -254,10 +293,8 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 		tlsCfg := map[string]interface{}{
 			"allowInsecure": node.Insecure,
 		}
-		if sni != "" {
-			tlsCfg["serverName"] = sni
-		} else if node.Address != "" && net.ParseIP(node.Address) == nil {
-			tlsCfg["serverName"] = node.Address
+		if name := TLSServerName(node); name != "" {
+			tlsCfg["serverName"] = name
 		}
 		if node.ALPN != "" {
 			tlsCfg["alpn"] = splitTrim(node.ALPN)
@@ -274,7 +311,7 @@ func buildStreamSettings(node model.ConfigNode, sni, host, dialerProxy string, s
 			fp = "chrome"
 		}
 		rc := map[string]interface{}{
-			"serverName":  defaultStr(sni, node.Address),
+			"serverName":  defaultStr(node.SNI, node.Address),
 			"fingerprint": fp,
 			"publicKey":   node.PublicKey,
 			"shortId":     node.ShortID,
@@ -510,8 +547,18 @@ func BuildRuntimeConfigJSONWithGeo(req model.ConnectRequest, mainNode model.Conf
 				"protocol": "blackhole",
 			},
 			map[string]interface{}{
-				"tag":      "dns-out",
+				"tag":      dnsOutTag,
 				"protocol": "dns",
+				// Only questions other than A and AAAA use this server.
+				"settings": map[string]interface{}{
+					"network":    "tcp",
+					"address":    "1.1.1.1",
+					"port":       53,
+					"nonIPQuery": "skip",
+				},
+				"streamSettings": map[string]interface{}{
+					"sockopt": map[string]interface{}{"dialerProxy": "proxy"},
+				},
 			},
 		},
 		"routing": BuildXrayRouting(req.Routing, req.Mode, geoChecker),
@@ -560,8 +607,8 @@ func buildDNSServers(tunnelDNS string, routing *model.RoutingConfig, mode model.
 	if runtime.GOOS == "linux" && mode == model.ModeTun {
 		return servers
 	}
-	domains := DirectRuleDNSDomains(routing, geoChecker)
-	if len(domains) == 0 {
+	groups := directDNSGroups(routing, geoChecker)
+	if len(groups) == 0 {
 		return servers
 	}
 	var addrs []string
@@ -576,21 +623,31 @@ func buildDNSServers(tunnelDNS string, routing *model.RoutingConfig, mode model.
 	if len(addrs) == 0 {
 		return servers
 	}
-	direct := make([]interface{}, 0, len(addrs)+len(servers))
-	for _, addr := range addrs {
-		entry := map[string]interface{}{
-			"address":      addr,
-			"domains":      domains,
-			"skipFallback": true,
-			"tag":          directDNSTag,
-			"timeoutMs":    2000,
+	var byDomain []interface{}
+	for _, g := range groups {
+		if !g.direct {
+			byDomain = append(byDomain,
+				map[string]interface{}{"address": tunnelDNS, "domains": g.domains, "skipFallback": true},
+				// Without finalQuery a failed lookup goes on to the direct resolver below.
+				map[string]interface{}{"address": "8.8.8.8", "domains": g.domains, "skipFallback": true, "finalQuery": true},
+			)
+			continue
 		}
-		if addr != "localhost" {
-			entry["port"] = 53
+		for _, addr := range addrs {
+			entry := map[string]interface{}{
+				"address":      addr,
+				"domains":      g.domains,
+				"skipFallback": true,
+				"tag":          directDNSTag,
+				"timeoutMs":    2000,
+			}
+			if addr != "localhost" {
+				entry["port"] = 53
+			}
+			byDomain = append(byDomain, entry)
 		}
-		direct = append(direct, entry)
 	}
-	return append(direct, servers...)
+	return append(byDomain, servers...)
 }
 
 // BuildKillSwitchConfigJSON generates a fail-closed blackhole Xray config that keeps the

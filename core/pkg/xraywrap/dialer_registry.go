@@ -45,6 +45,12 @@ func NewCoreWithSharedDialer(cfg *core.Config) (*core.Instance, error) {
 		return nil, err
 	}
 	internet.InitSystemDialer(globalDialerRegistry, globalDialerRegistry)
+	if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok {
+		if err := wrapDNSOut(ohm); err != nil {
+			_ = inst.Close()
+			return nil, err
+		}
+	}
 	return inst, nil
 }
 

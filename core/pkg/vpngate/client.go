@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -218,13 +219,25 @@ func race(ctx context.Context, opts Options, endpoints []Endpoint) (*network, En
 	if len(endpoints) == 0 {
 		return nil, Endpoint{}, ErrNoRelay
 	}
+	var closed atomic.Int32
+	var reason atomic.Pointer[error]
 	n, i, err := hedge(ctx, len(endpoints), maxAttempts, attemptStagger, func(ctx context.Context, i int) (*network, error) {
 		n, err := open(ctx, opts, endpoints[i])
-		if err != nil && ctx.Err() == nil {
+		switch {
+		case err == nil || ctx.Err() != nil:
+		case len(endpoints) > 1 && errors.Is(err, ErrUnreachable):
+			closed.Add(1)
+			reason.Store(&err)
+		default:
 			opts.OnLog(fmt.Sprintf("VPN Gate: %s: %v", endpoints[i], err))
 		}
 		return n, err
 	}, (*network).close)
+	// Without a network the whole list fails at once, and a line for each server
+	// would push everything else out of the log.
+	if last := reason.Load(); last != nil {
+		opts.OnLog(fmt.Sprintf("VPN Gate: could not connect to %d servers. The last one: %v", closed.Load(), *last))
+	}
 	if err != nil {
 		if ctx.Err() == nil && len(endpoints) > 1 {
 			err = ErrNoRelay

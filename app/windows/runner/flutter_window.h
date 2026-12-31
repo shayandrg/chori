@@ -9,6 +9,7 @@
 #include <shobjidl.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "app_icons.h"
@@ -42,7 +43,8 @@ class FlutterWindow : public Win32Window {
   void SetupTrayChannel();
   void SetupStartupChannel();
   bool SetRunAtStartup(bool enabled, std::string* error_message);
-  bool IsRunAtStartupEnabled() const;
+  // Empty when Task Scheduler could not be asked.
+  std::optional<bool> IsRunAtStartupEnabled() const;
   void AddTrayIcon();
   bool SendTrayIcon(DWORD action);
   void UpdateTaskbarBadge();

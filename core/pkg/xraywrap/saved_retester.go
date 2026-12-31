@@ -9,8 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/infra/conf"
-
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
 )
@@ -307,7 +305,7 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, h
 					effPing = 4500 * time.Millisecond
 				}
 				hopDelay, testErr = pingProber.MeasureChainDelayWithHopWrapper(ctx, hopOb, fragMainOb, wrapHop, effPing)
-				pChecked := pingChecked.Add(1)
+				pingChecked.Add(1)
 				if testErr == nil && hopDelay > 0 {
 					pingHealthy.Add(1)
 					chainDelay = hopDelay
@@ -320,7 +318,6 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, h
 				} else {
 					speedChecked.Add(1)
 				}
-				_ = pChecked
 			}
 		} else if isCdn {
 			ob, bErr := BuildOutboundDetour(it.Hop, "cdn-retest", "", resolvedIP, hints.DirectSockMark, "")
@@ -404,9 +401,6 @@ func (r *SavedRetester) run(ctx context.Context, req model.SavedRetestRequest, h
 			p.SpeedHealthy = int(speedHealthy.Load())
 		})
 	}
-
-	// Silence unused import warning if conf isn't referenced directly.
-	var _ *conf.OutboundDetourConfig
 
 	if ctx.Err() != nil {
 		r.emitProgress(cb, startTime, func(p *model.ScanProgress) {

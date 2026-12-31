@@ -1,6 +1,8 @@
 package warpclient
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +45,27 @@ func TestRelayFindsAConnectionThatGetsThrough(t *testing.T) {
 	kill()
 	if !warptest.Handshake(r.addr(), 5*time.Second) || inUse() == first {
 		t.Fatal("a dead connection must be replaced")
+	}
+}
+
+func TestSearchesPauseWhenEveryDialFails(t *testing.T) {
+	var dials atomic.Int32
+	r, err := newRelay(0, func() string { dials.Add(1); return "no address" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	warptest.Handshake(r.addr(), 400*time.Millisecond)
+	if n := dials.Load(); n < relayWave || n > 2*relayWave {
+		t.Errorf("the relay dialed %d times", n)
+	}
+
+	dials.Store(0)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	searchGateways(ctx, false, func(context.Context, string) bool { dials.Add(1); return false })
+	if n := dials.Load(); n < gatewayWorkers || n > 3*gatewayWorkers {
+		t.Errorf("the gateway search dialed %d times", n)
 	}
 }
 

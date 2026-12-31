@@ -131,17 +131,18 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 		if node.Insecure {
 			q.Set("allowInsecure", "1")
 		}
-		return "trojan://" + url.PathEscape(node.Password) + "@" + hostPort + "?" + encodeShareQuery(q) + frag, nil
+		return "trojan://" + url.User(node.Password).String() + "@" + hostPort + "?" + encodeShareQuery(q) + frag, nil
 
 	case "shadowsocks":
 		cred := base64.RawURLEncoding.EncodeToString([]byte(node.Method + ":" + node.Password))
 		return "ss://" + cred + "@" + hostPort + frag, nil
 
 	case "socks":
+		// v2rayN and v2rayNG do not know socks5://, and expect base64 here.
 		if node.Username != "" || node.Password != "" {
-			return "socks5://" + url.UserPassword(node.Username, node.Password).String() + "@" + hostPort + frag, nil
+			cred := base64.RawURLEncoding.EncodeToString([]byte(node.Username + ":" + node.Password))
+			return "socks://" + cred + "@" + hostPort + frag, nil
 		}
-		// v2rayN and v2rayNG do not know socks5://.
 		return "socks://" + hostPort + frag, nil
 
 	case "http":
@@ -158,13 +159,20 @@ func BuildShareURI(node model.ConfigNode) (string, error) {
 		q := make(url.Values)
 		setIfNonEmpty(q, "sni", node.SNI)
 		setIfNonEmpty(q, "alpn", node.ALPN)
+		if node.Insecure {
+			q.Set("insecure", "1")
+		}
 		setIfNonEmpty(q, "pinSHA256", node.CertSHA256)
 		if node.Opener == model.OpenerSTUN {
-			fm, err := json.Marshal(stunOpener())
+			fm, err := json.Marshal(map[string]interface{}{"udp": []interface{}{stunMask()}})
 			if err != nil {
 				return "", err
 			}
 			q.Set("fm", string(fm))
+		}
+		if obfs, password, _ := strings.Cut(node.Extra, "|"); obfs != "" && obfs != "none" {
+			q.Set("obfs", obfs)
+			setIfNonEmpty(q, "obfs-password", password)
 		}
 		base := "hysteria2://" + url.User(node.Password).String() + "@" + hostPort
 		if len(q) > 0 {
@@ -232,6 +240,10 @@ func BuildExportXrayJSON(node model.ConfigNode, mainNode *model.ConfigNode, dire
 			return "", "", "", fmt.Errorf("invalid exit config: %w", bErr)
 		}
 		outbounds = append(outbounds, proxyMap, hopMap)
+	}
+
+	if node.Insecure || !direct && mainNode.Insecure {
+		notes = append(notes, "Xray JSON no longer allows skipping the certificate check; use the share link instead.")
 	}
 
 	outbounds = append(outbounds,
@@ -364,126 +376,30 @@ func buildClassicExportOutbound(node model.ConfigNode, tag string, dialerProxy s
 		return nil, fmt.Errorf("unsupported protocol: %s", node.Protocol)
 	}
 
-	netName := strings.ToLower(strings.TrimSpace(node.Network))
-	switch netName {
-	case "", "tcp", "raw":
-		netName = "tcp"
-	case "ws", "websocket":
-		netName = "ws"
-	case "xhttp", "splithttp":
-		netName = "xhttp"
-	case "grpc":
-		netName = "grpc"
-	case "httpupgrade":
-		netName = "httpupgrade"
-	case "kcp", "mkcp":
-		netName = "kcp"
-	case "hysteria":
-		netName = "hysteria"
-	case "h2", "h3", "http", "quic":
-		return nil, fmt.Errorf("transport %s is removed in xray-core v26", netName)
-	default:
-		return nil, fmt.Errorf("unsupported transport: %s", netName)
+	stream, err := buildStreamSettings(node, node.Host, dialerProxy, 0, "")
+	if err != nil {
+		return nil, err
 	}
-
-	stream := map[string]interface{}{
-		"network": netName,
-	}
-	switch netName {
-	case "tcp":
-		if node.HeaderType == "http" {
-			tcpCfg := map[string]interface{}{
-				"header": map[string]interface{}{"type": "http"},
-			}
-			if node.Host != "" || node.Path != "" {
-				req := map[string]interface{}{}
-				if node.Path != "" {
-					req["path"] = []string{node.Path}
-				}
-				if node.Host != "" {
-					req["headers"] = map[string]interface{}{"Host": []string{node.Host}}
-				}
-				tcpCfg["header"].(map[string]interface{})["request"] = req
-			}
-			stream["tcpSettings"] = tcpCfg
-		}
+	// Other clients use the older names.
+	switch stream["network"] {
+	case "raw":
+		stream["network"] = "tcp"
+	case "splithttp":
+		stream["network"] = "xhttp"
+		stream["xhttpSettings"] = stream["splithttpSettings"]
+		delete(stream, "splithttpSettings")
 	case "ws":
-		ws := map[string]interface{}{
-			"path": defaultStr(node.Path, "/"),
-		}
-		if node.Host != "" {
-			ws["headers"] = map[string]interface{}{"Host": node.Host}
-		}
-		stream["wsSettings"] = ws
-	case "httpupgrade":
-		hu := map[string]interface{}{
-			"path": defaultStr(node.Path, "/"),
-		}
-		if node.Host != "" {
-			hu["host"] = node.Host
-		}
-		stream["httpupgradeSettings"] = hu
-	case "xhttp":
-		xh := map[string]interface{}{
-			"path": defaultStr(node.Path, "/"),
-		}
-		if node.Host != "" {
-			xh["host"] = node.Host
-		}
-		if node.Mode != "" {
-			xh["mode"] = node.Mode
-		}
-		stream["xhttpSettings"] = xh
-	case "grpc":
-		g := map[string]interface{}{
-			"serviceName": defaultStr(node.ServiceName, node.Path),
-			"multiMode":   node.Mode == "multi",
-		}
-		if node.Authority != "" {
-			g["authority"] = node.Authority
-		}
-		stream["grpcSettings"] = g
-	case "hysteria":
-		stream["hysteriaSettings"] = map[string]interface{}{
-			"version": 2,
-			"auth":    node.Password,
-		}
-		if node.Opener == model.OpenerSTUN && dialerProxy == "" {
-			stream["finalmask"] = stunOpener()
+		ws := stream["wsSettings"].(map[string]interface{})
+		if host, ok := ws["host"]; ok {
+			delete(ws, "host")
+			ws["headers"] = map[string]interface{}{"Host": host}
 		}
 	}
-
-	sec := strings.ToLower(strings.TrimSpace(node.TLS))
-	switch sec {
-	case "tls":
-		stream["security"] = "tls"
-		tlsCfg := map[string]interface{}{
-			"allowInsecure": node.Insecure,
-		}
-		if node.SNI != "" {
-			tlsCfg["serverName"] = node.SNI
-		} else if node.Address != "" && net.ParseIP(node.Address) == nil {
-			tlsCfg["serverName"] = node.Address
-		}
-		if node.ALPN != "" {
-			tlsCfg["alpn"] = splitTrim(node.ALPN)
-		}
-		if node.Fingerprint != "" {
-			tlsCfg["fingerprint"] = node.Fingerprint
-		}
-		pinCertificate(tlsCfg, node)
-		stream["tlsSettings"] = tlsCfg
-	case "reality":
-		stream["security"] = "reality"
-		stream["realitySettings"] = map[string]interface{}{
-			"serverName":  defaultStr(node.SNI, node.Address),
-			"fingerprint": defaultStr(node.Fingerprint, "chrome"),
-			"publicKey":   node.PublicKey,
-			"shortId":     node.ShortID,
-			"spiderX":     defaultStr(node.SpiderX, "/"),
-		}
+	if tlsCfg, ok := stream["tlsSettings"].(map[string]interface{}); ok {
+		// Xray refuses the whole config when this is true.
+		tlsCfg["allowInsecure"] = false
 	}
-
+	delete(stream, "sockopt")
 	if dialerProxy != "" {
 		stream["sockopt"] = map[string]interface{}{
 			"dialerProxy": dialerProxy,

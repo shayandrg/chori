@@ -291,7 +291,7 @@ func (s *FragmentScanner) StartWithHints(parentCtx context.Context, req model.Fr
 	ctx, cancel := context.WithCancel(parentCtx)
 	s.cancel = cancel
 	s.running = true
-	s.items = nil
+	s.items = append([]model.ProxyChainItem(nil), req.Items...)
 	s.progress = model.ScanProgress{
 		Phase:   "real_ping",
 		Running: true,
@@ -497,10 +497,7 @@ func buildFragmentProbeOutboundsWithMark(cand fragmentCandidate, sockMark int32)
 	}
 	if frag != nil && strings.EqualFold(frag.Layer, "tls") {
 		tlsMode := frag.TLSMode
-		sni := cand.node.SNI
-		if sni == "" {
-			sni = cand.node.Address
-		}
+		sni := TLSServerName(cand.node)
 		wrapHop = func(inner outbound.Handler) outbound.Handler {
 			return WrapTLSRecordSplitHandler(inner, tlsMode, sni)
 		}
@@ -669,6 +666,17 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 
 	var healthy []fragmentCandidate
 
+	// A re-test starts from the old list and drops only what was tested and failed.
+	drop := func(cand fragmentCandidate) {
+		if !isRetest || ctx.Err() != nil {
+			return
+		}
+		s.Replace(cand.node.ID, nil)
+		if cb.OnChains != nil {
+			cb.OnChains(s.Items())
+		}
+	}
+
 	pingProber := pingProbers[0]
 	for _, cand := range candidates {
 		if ctx.Err() != nil {
@@ -677,6 +685,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutboundsWithMark(cand, hints.DirectSockMark)
 		if err != nil {
 			checked := pingChecked.Add(1)
+			drop(cand)
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 				p.PingChecked = int(checked)
 				p.PingHealthy = int(pingHealthy.Load())
@@ -701,6 +710,8 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 			pingHealthy.Add(1)
 			cand.delayMs = delay
 			healthy = append(healthy, cand)
+		} else {
+			drop(cand)
 		}
 		s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 			p.PingChecked = int(checked)
@@ -744,6 +755,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 		hopOb, mainOb, wrapHop, err := buildFragmentProbeOutboundsWithMark(cand, hints.DirectSockMark)
 		if err != nil {
 			checked := speedChecked.Add(1)
+			drop(cand)
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 				p.SpeedChecked = int(checked)
 				p.SpeedHealthy = int(speedHealthy.Load())
@@ -780,8 +792,7 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 				Cloudflare:       place.Cloudflare,
 			}
 			s.mu.Lock()
-			s.items = append(s.items, item)
-			sortChainsBestFirst(s.items)
+			s.items = putItem(s.items, item, isRetest)
 			snapshot := make([]model.ProxyChainItem, len(s.items))
 			copy(snapshot, s.items)
 			s.mu.Unlock()
@@ -791,6 +802,8 @@ func (s *FragmentScanner) run(ctx context.Context, req model.FragmentScanRequest
 			} else if cb.OnChain != nil {
 				cb.OnChain(item)
 			}
+		} else {
+			drop(cand)
 		}
 		s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 			p.SpeedChecked = int(checked)

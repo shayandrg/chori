@@ -159,8 +159,12 @@ class ConnectionDeck extends StatelessWidget {
           return remark;
         }
         final frag = Uri.tryParse(mainConfigUri.trim())?.fragment.trim() ?? '';
-        if (frag.isNotEmpty) return Uri.decodeComponent(frag);
-        return 'Custom Config';
+        if (frag.isEmpty) return 'Custom Config';
+        try {
+          return Uri.decodeComponent(frag);
+        } catch (_) {
+          return 'Custom Config';
+        }
       }(),
     };
   }
@@ -505,16 +509,13 @@ class ConnectionDeck extends StatelessWidget {
 
         return SizedBox.expand(
           child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              verticalPadding,
-              horizontalPadding,
-              verticalPadding,
+            padding: EdgeInsets.symmetric(
+              horizontal: horizontalPadding,
+              vertical: verticalPadding,
             ),
             child: Center(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
-                alignment: Alignment.center,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     minWidth: layoutW,
@@ -760,7 +761,7 @@ class ConnectionDeck extends StatelessWidget {
                                           key: const ValueKey(
                                             'port_error_settings_button',
                                           ),
-                                          onPressed: onGoToSettings,
+                                          onPressed: onOpenProxyPortSettings ?? onGoToSettings,
                                           style: TextButton.styleFrom(
                                             minimumSize: const Size(0, 34),
                                             padding: const EdgeInsets.symmetric(
@@ -980,52 +981,52 @@ class _MainActionButton extends StatelessWidget {
     final Color bg = primary ? p.accent : glassFillColor(context);
     final Color fg = primary ? p.onAccent : p.ink;
 
-    return Semantics(
-      label: semantics,
-      button: true,
-      excludeSemantics: true,
-      child: SizedBox(
-        height: 52,
-        child: ElevatedButton(
-          key: const ValueKey('power_connect_button'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: bg,
-            foregroundColor: fg,
-            disabledBackgroundColor: bg,
-            disabledForegroundColor: fg.withValues(alpha: 0.7),
-            elevation: 0,
-            shadowColor: Colors.transparent,
-            shape: primary
-                ? RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  )
-                : glassFillShape(context),
-            textStyle: Theme.of(context).textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          autofocus: TvMode.active,
-          // A disabled button loses focus, which would throw a remote user
-          // to another control each time they connect.
-          onPressed: onPressed ?? (TvMode.active ? () {} : null),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (busy) ...[
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
-                ),
-                const SizedBox(width: 10),
-              ],
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(label, maxLines: 1, softWrap: false),
+    return SizedBox(
+      height: 52,
+      child: ElevatedButton(
+        key: const ValueKey('power_connect_button'),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: bg,
+          foregroundColor: fg,
+          disabledBackgroundColor: bg,
+          disabledForegroundColor: fg.withValues(alpha: 0.7),
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          shape: primary
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                )
+              : glassFillShape(context),
+          textStyle: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        autofocus: TvMode.active,
+        // A disabled button loses focus, which would throw a remote user
+        // to another control each time they connect.
+        onPressed: onPressed ?? (TvMode.active ? () {} : null),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (busy) ...[
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+              ),
+              const SizedBox(width: 10),
+            ],
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  semanticsLabel: semantics,
+                  maxLines: 1,
+                  softWrap: false,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1843,20 +1844,23 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
                 type: MaterialType.transparency,
                 shape: const CircleBorder(),
                 clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  key: const ValueKey('route_submenu_back_button'),
-                  customBorder: const CircleBorder(),
-                  mouseCursor: SystemMouseCursors.click,
-                  overlayColor: glassOverlay(context),
-                  onTap: _goBackToModes,
-                  child: SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: Center(
-                      child: Icon(
-                        Icons.arrow_back_rounded,
-                        size: 18,
-                        color: p.ink,
+                child: Tooltip(
+                  message: 'Back',
+                  child: InkWell(
+                    key: const ValueKey('route_submenu_back_button'),
+                    customBorder: const CircleBorder(),
+                    mouseCursor: SystemMouseCursors.click,
+                    overlayColor: glassOverlay(context),
+                    onTap: _goBackToModes,
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: Center(
+                        child: Icon(
+                          Icons.arrow_back_rounded,
+                          size: 18,
+                          color: p.ink,
+                        ),
                       ),
                     ),
                   ),
@@ -1880,20 +1884,23 @@ class _RouteMenuOverlayState extends State<_RouteMenuOverlay>
               type: MaterialType.transparency,
               shape: const CircleBorder(),
               clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const ValueKey('route_submenu_open_routes_button'),
-                customBorder: const CircleBorder(),
-                mouseCursor: SystemMouseCursors.click,
-                overlayColor: glassOverlay(context),
-                onTap: () => _openRoutesFor(mode),
-                child: SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Center(
-                    child: Icon(
-                      Icons.open_in_new_rounded,
-                      size: 17,
-                      color: ink2,
+              child: Tooltip(
+                message: 'Open in Routes',
+                child: InkWell(
+                  key: const ValueKey('route_submenu_open_routes_button'),
+                  customBorder: const CircleBorder(),
+                  mouseCursor: SystemMouseCursors.click,
+                  overlayColor: glassOverlay(context),
+                  onTap: () => _openRoutesFor(mode),
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: Center(
+                      child: Icon(
+                        Icons.open_in_new_rounded,
+                        size: 17,
+                        color: ink2,
+                      ),
                     ),
                   ),
                 ),
@@ -2250,7 +2257,7 @@ class _ModePicker<T extends Object> extends StatelessWidget {
         position: PopupMenuPosition.over,
         // Open upward so the menu rises above the dock instead of covering
         // it and the tab bar: its full height plus an 8px gap.
-        offset: Offset(0, -(menu.height + 8)),
+        offset: Offset(0, -(menu.heightIn(context) + 8)),
         constraints: BoxConstraints(
           minWidth: math.min(220.0, MediaQuery.sizeOf(context).width - 32),
           maxWidth: math.min(280.0, MediaQuery.sizeOf(context).width - 24),
@@ -2358,8 +2365,9 @@ class _Notice extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                _LongText(
                   title,
+                  maxLines: 4,
                   style: textTheme.bodyMedium?.copyWith(
                     color: p.ink,
                     fontWeight: FontWeight.w500,
@@ -2367,8 +2375,9 @@ class _Notice extends StatelessWidget {
                 ),
                 if (message != null) ...[
                   const SizedBox(height: 2),
-                  Text(
+                  _LongText(
                     message!,
+                    maxLines: 8,
                     style: textTheme.bodySmall?.copyWith(color: p.mutedInk),
                   ),
                 ],
@@ -2381,6 +2390,71 @@ class _Notice extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Text cut at [maxLines], with a button for the rest when there is more.
+class _LongText extends StatefulWidget {
+  const _LongText(this.text, {required this.maxLines, required this.style});
+
+  final String text;
+  final int maxLines;
+  final TextStyle? style;
+
+  @override
+  State<_LongText> createState() => _LongTextState();
+}
+
+class _LongTextState extends State<_LongText> {
+  bool _open = false;
+
+  @override
+  void didUpdateWidget(_LongText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _open = false;
+  }
+
+  bool _isCut(BuildContext context, double width) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: widget.text,
+        style: DefaultTextStyle.of(context).style.merge(widget.style),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: widget.maxLines,
+    )..layout(maxWidth: width);
+    final cut = painter.didExceedMaxLines;
+    painter.dispose();
+    return cut;
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final cut = _isCut(context, constraints.maxWidth);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            widget.text,
+            maxLines: cut && !_open ? widget.maxLines : null,
+            overflow: cut && !_open ? TextOverflow.ellipsis : null,
+            style: widget.style,
+          ),
+          if (cut)
+            TextButton(
+              onPressed: () => setState(() => _open = !_open),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              child: Text(_open ? 'Show less' : 'Show full text'),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _SchemaRoutePath extends StatelessWidget {
@@ -2525,38 +2599,6 @@ class _SchemaRoutePath extends StatelessWidget {
         elevation: 0,
         menuPadding: EdgeInsets.zero,
         shape: kGlassMenuShape,
-        onSelected: (id) {
-          if (selectedRouteMode == RouteMode.vpnGate) {
-            onSelectChain?.call(
-              vpnGateServers.firstWhere((s) => _idOf(s) == id),
-            );
-            return;
-          }
-          final cdnIdx = effectiveCdns.indexWhere(
-            (c) => c.hop.id == id,
-          );
-          if (cdnIdx >= 0 &&
-              selectedRouteMode == RouteMode.cdn) {
-            onSelectCdn?.call(effectiveCdns[cdnIdx]);
-            return;
-          }
-          final fragIdx = effectiveFragments.indexWhere(
-            (c) => c.hop.id == id,
-          );
-          if (fragIdx >= 0 &&
-              selectedRouteMode == RouteMode.fragment) {
-            onSelectFragment?.call(
-              effectiveFragments[fragIdx],
-            );
-            return;
-          }
-          final bridgeIdx = effectiveChains.indexWhere(
-            (c) => c.hop.id == id,
-          );
-          if (bridgeIdx >= 0) {
-            onSelectChain?.call(effectiveChains[bridgeIdx]);
-          }
-        },
         itemBuilder: (context) {
           final List<GlassMenuItem<String>> entries =
               switch (selectedRouteMode) {
@@ -2600,7 +2642,43 @@ class _SchemaRoutePath extends StatelessWidget {
                   ),
                 _ => const [],
               };
-          return [GlassMenu<String>(items: entries)];
+          return [
+            GlassMenu<String>(
+              items: entries,
+              onPicked: (id) {
+                if (selectedRouteMode == RouteMode.vpnGate) {
+                  onSelectChain?.call(
+                    vpnGateServers.firstWhere((s) => _idOf(s) == id),
+                  );
+                  return;
+                }
+                final cdnIdx = effectiveCdns.indexWhere(
+                  (c) => c.hop.id == id,
+                );
+                if (cdnIdx >= 0 &&
+                    selectedRouteMode == RouteMode.cdn) {
+                  onSelectCdn?.call(effectiveCdns[cdnIdx]);
+                  return;
+                }
+                final fragIdx = effectiveFragments.indexWhere(
+                  (c) => c.hop.id == id,
+                );
+                if (fragIdx >= 0 &&
+                    selectedRouteMode == RouteMode.fragment) {
+                  onSelectFragment?.call(
+                    effectiveFragments[fragIdx],
+                  );
+                  return;
+                }
+                final bridgeIdx = effectiveChains.indexWhere(
+                  (c) => c.hop.id == id,
+                );
+                if (bridgeIdx >= 0) {
+                  onSelectChain?.call(effectiveChains[bridgeIdx]);
+                }
+              },
+            ),
+          ];
         },
         child: MouseRegion(
           cursor: !busyConnecting

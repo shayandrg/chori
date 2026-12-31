@@ -205,6 +205,9 @@ $env:ANDROID_SDK_ROOT = $AndroidHome
 $NdkDir = Ensure-AndroidBuildToolchain -SdkDir $AndroidHome
 $env:ANDROID_NDK_HOME = $NdkDir
 $AdbExe = Resolve-AdbPath -SdkDir $AndroidHome
+$Serial = Resolve-TargetAndroidDevice -Adb $AdbExe -RequestedDevice $Device
+$InstalledVersionCode = Get-InstalledVersionCode -Adb $AdbExe -Serial $Serial -Pkg $PackageId
+$BuildNumber = if ($InstalledVersionCode -gt 0) { $InstalledVersionCode + 1 } else { 1 }
 
 New-Item -ItemType Directory -Force -Path $LibsDir | Out-Null
 
@@ -278,10 +281,6 @@ if ((-not (Test-Path $KeyPropsPath)) -and (Test-Path $KeystorePath) -and (Test-P
     )
     $CreatedKeyProps = $true
 }
-
-$Serial = Resolve-TargetAndroidDevice -Adb $AdbExe -RequestedDevice $Device
-$InstalledVersionCode = Get-InstalledVersionCode -Adb $AdbExe -Serial $Serial -Pkg $PackageId
-$BuildNumber = if ($InstalledVersionCode -gt 0) { $InstalledVersionCode + 1 } else { 1 }
 
 try {
     Write-Host "==> Building Flutter Android APK (versionCode $BuildNumber)..."

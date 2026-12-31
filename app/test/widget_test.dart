@@ -384,7 +384,6 @@ void main() {
                   onSortChanged: (m) => setState(() => sortMode = m),
                   onSelectChain: (c) => setState(() => selected = c),
                   onStartScan: () {},
-                  onOpenImport: () {},
                 );
               },
             ),
@@ -953,6 +952,45 @@ void main() {
     expect(loaded.selectedBridgeId, 'b1');
     expect(loaded.selectedMode, TunnelMode.systemProxy);
     expect(loaded.wasConnected, isTrue);
+  });
+
+  test('FileAppStorage survives a damaged route and keeps a damaged file', () async {
+    final dir = await Directory.systemTemp.createTemp('chori_storage_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}${Platform.pathSeparator}state.json');
+    final json = const AppStateData(
+      settings: AppSettingsData(proxyPort: 2026),
+    ).toJson();
+    json['bridges'] = [
+      {'hop': 'not a map'},
+      const ProxyChainItem(
+        index: 1,
+        label: 'Bridge 1',
+        hop: ConfigNode(
+          id: 'b1',
+          protocol: 'vless',
+          remark: 'Frankfurt-1',
+          address: '198.51.100.5',
+          port: 443,
+          rawUri: 'vless://id@198.51.100.5:443#Frankfurt-1',
+        ),
+        hopDelayMs: 80,
+        chainDelayMs: 160,
+        testedAt: 123456,
+      ).toJson(),
+    ];
+    await file.writeAsString(jsonEncode(json));
+    final loaded = await FileAppStorage(file: file).load();
+    expect(loaded.settings.proxyPort, 2026);
+    expect(loaded.bridges.map((b) => b.hop.id), ['b1']);
+
+    await file.writeAsString('{"settings": {"proxyPort": 2026');
+    final storage = FileAppStorage(file: file);
+    await storage.save(await storage.load());
+    expect(
+      await File('${file.path}.bad').readAsString(),
+      '{"settings": {"proxyPort": 2026',
+    );
   });
 
   testWidgets(
@@ -2297,9 +2335,7 @@ void main() {
                   progress: const ScanProgress(phase: 'done'),
                   selectedChain: selected,
                   activeChainId: '',
-                  searchQuery: '',
                   sortMode: ChainSortMode.fastest,
-                  onSearchChanged: (_) {},
                   onSortChanged: (_) {},
                   onSelectChain: (c) => setState(() => selected = c),
                   onToggleSaveChain: (c) {
@@ -2313,7 +2349,6 @@ void main() {
                     });
                   },
                   onStartScan: () {},
-                  onOpenImport: () {},
                 );
               },
             ),
@@ -2849,7 +2884,7 @@ void main() {
       );
       expect(await desktopFile.exists(), isTrue);
       final contents = await desktopFile.readAsString();
-      expect(contents, contains('Exec="/opt/chori/chori"'));
+      expect(contents, contains('Exec="/opt/chori/chori" --startup\n'));
       expect(contents, contains('X-GNOME-Autostart-enabled=true'));
 
       await service.setLinuxAutostart(false);
@@ -3012,13 +3047,10 @@ void main() {
               ),
               selectedChain: null,
               activeChainId: '',
-              searchQuery: '',
               sortMode: ChainSortMode.fastest,
-              onSearchChanged: (_) {},
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3121,7 +3153,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3235,7 +3266,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3306,7 +3336,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3370,7 +3399,6 @@ void main() {
                     onSortChanged: (_) {},
                     onSelectChain: (_) {},
                     onStartScan: () {},
-                    onOpenImport: () {},
                   ),
                 ),
                 Expanded(
@@ -3831,7 +3859,6 @@ void main() {
         final List<String> scanOrder = [];
         Map<String, dynamic>? connectPayload;
         HttpResponse? sseResp;
-        bool extrasDone = false;
 
         const scannedCdn = {
           'index': 1,
@@ -4063,20 +4090,15 @@ void main() {
               ..close();
             return;
           }
-          if (req.uri.path == '/api/warp/test' ||
-              req.uri.path == '/api/psiphon/test' ||
-              req.uri.path == '/api/vpngate/test' ||
-              req.uri.path == '/api/tor/scan') {
+          final test = RegExp(
+            r'^/api/(warp|psiphon|vpngate|tor)/(test|scan)$',
+          ).firstMatch(req.uri.path);
+          if (test != null) {
+            scanOrder.add(test[1]!);
             req.response
-              ..statusCode = HttpStatus.ok
               ..headers.contentType = ContentType.json
               ..write('{}')
               ..close();
-            if (req.uri.path == '/api/vpngate/test') {
-              Future<void>.delayed(const Duration(milliseconds: 50), () {
-                extrasDone = true;
-              });
-            }
             return;
           }
           req.response.statusCode = HttpStatus.notFound;
@@ -4124,8 +4146,8 @@ void main() {
         }
 
         // The scan keeps running after connecting, let it finish.
-        for (int i = 0; i < 40; i++) {
-          if (extrasDone &&
+        for (int i = 0; i < 80; i++) {
+          if (scanOrder.last == 'vpngate' &&
               find.text('Connected').evaluate().isNotEmpty &&
               find
                   .byKey(const ValueKey('nav_scan_scanning_row'))
@@ -4139,12 +4161,20 @@ void main() {
           );
           await tester.pump();
         }
-        expect(extrasDone, isTrue);
         expect(
           find.byKey(const ValueKey('nav_scan_scanning_row')),
           findsNothing,
         );
-        expect(scanOrder, ['speedtest', 'cdn', 'fragment', 'bridges']);
+        expect(scanOrder, [
+          'speedtest',
+          'cdn',
+          'fragment',
+          'warp',
+          'psiphon',
+          if (kTorSupported) 'tor',
+          'bridges',
+          'vpngate',
+        ]);
         expect(connectPayload, isNotNull);
         expect(connectPayload?['chainId'], 'cdn-cf-cdn1.test');
         expect(connectPayload?['direct'], isTrue);
@@ -4185,7 +4215,7 @@ void main() {
           if (find.text('Fragment 101  In use').evaluate().isNotEmpty) break;
         }
         expect(find.text('Direct 5.00 MB/s'), findsOneWidget);
-        expect(find.textContaining(RegExp(r'\d+\s+working')), findsNothing);
+        expect(find.textContaining(RegExp(r'\d working')), findsNothing);
         expect(find.text('Fragment 101  In use'), findsOneWidget);
         expect(find.text('Fragment 100'), findsOneWidget);
         expect(find.text('Cloudflare 1'), findsOneWidget);
@@ -4387,10 +4417,8 @@ void main() {
               onStartFragmentScan: () => calls.add('scan_fragment'),
               onStartFullScan: () => calls.add('full_scan'),
               onRetestSaved: () => calls.add('retest_saved'),
-              onClearSaved: () => calls.add('clear_saved'),
               onRetestAll: () => calls.add('retest_all'),
               onClearAll: () => calls.add('clear_all'),
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -4905,7 +4933,6 @@ void main() {
               onStartScan: () {},
               onStartCdnScan: () {},
               onStartFragmentScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -5159,7 +5186,6 @@ void main() {
               onStartFullScan: () => fullScanTapped = true,
               onStopFragmentScan: () => stops.add('fragment'),
               onStopScan: () => stops.add('bridges'),
-              onOpenImport: () {},
               selectedRouteMode: RouteMode.bridge,
             ),
           ),
@@ -6233,7 +6259,6 @@ void main() {
               onToggleSaveChain: (_) {},
               onStartScan: () {},
               onStopScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -6294,7 +6319,6 @@ void main() {
                     onSortChanged: (_) {},
                     onSelectChain: (_) {},
                     onStartScan: () {},
-                    onOpenImport: () {},
                   ),
                 ),
                 Expanded(
@@ -7650,7 +7674,6 @@ void main() {
                   onSortChanged: (_) {},
                   onSelectChain: (_) {},
                   onStartScan: () {},
-                  onOpenImport: () {},
                 ),
               ),
             ),
@@ -7920,7 +7943,6 @@ void main() {
               onRetestBridges: () => calls.add('retest_bridges'),
               onClearBridges: () => calls.add('clear_bridges'),
               onClearAll: () => calls.add('clear_all'),
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -8021,7 +8043,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),

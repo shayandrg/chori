@@ -38,6 +38,7 @@ const (
 	ovpnChunk     = 1100 // TLS bytes in one control packet
 	ovpnResend    = 1500 * time.Millisecond
 	ovpnAskConfig = 3 * time.Second
+	ovpnRenew     = 30 * time.Second
 	ovpnMaxPacket = 4096
 )
 
@@ -273,10 +274,13 @@ func (v *openVPN) control(op, key byte, b []byte) {
 
 // renew negotiates new keys while the old ones still carry data.
 func (v *openVPN) renew(c *ovpnChannel) {
+	ctx, cancel := context.WithTimeout(context.Background(), ovpnRenew)
+	defer cancel()
+	// Nothing but the end of the link interrupts a wait on a control channel.
+	stop := context.AfterFunc(ctx, func() { v.fail(errors.New("renew keys: no answer")) })
+	defer stop()
 	err := c.send(ovpnSoftReset, nil)
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		_, err = v.negotiate(ctx, c)
 	}
 	if err != nil {

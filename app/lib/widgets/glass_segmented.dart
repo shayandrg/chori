@@ -216,7 +216,7 @@ class GlassSegmentTap extends StatelessWidget {
       button: true,
       selected: selected,
       label: semanticLabel,
-      excludeSemantics: true,
+      container: true,
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
@@ -224,7 +224,7 @@ class GlassSegmentTap extends StatelessWidget {
           mouseCursor: SystemMouseCursors.click,
           overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           splashFactory: NoSplash.splashFactory,
-          child: child,
+          child: ExcludeSemantics(child: child),
         ),
       ),
     );

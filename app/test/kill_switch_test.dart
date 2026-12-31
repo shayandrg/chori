@@ -49,6 +49,9 @@ class _FakeCore extends CoreClient {
   int connects = 0;
   List<String>? selectedApps;
   int disconnects = 0;
+
+  /// Reported while connecting, as the Linux VPN service does.
+  EngineStatus? foundOnConnect;
   void Function(EngineStatus)? _onStatus;
 
   void push(EngineStatus next) => _onStatus?.call(status = next);
@@ -98,6 +101,7 @@ class _FakeCore extends CoreClient {
   }) async {
     connects++;
     this.selectedApps = selectedApps;
+    if (foundOnConnect case final found?) push(found);
     if (failures > 0) {
       failures--;
       throw const CoreApiException('no network');
@@ -152,10 +156,11 @@ void main() {
     WidgetTester tester,
     EngineStatus status, {
     TunnelMode mode = TunnelMode.tun,
+    EngineStatus? foundOnConnect,
   }) async {
     await tester.binding.setSurfaceSize(const Size(420, 760));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final core = _FakeCore(status);
+    final core = _FakeCore(status)..foundOnConnect = foundOnConnect;
     final launcher = _FakeLauncher();
     final storage = MemoryAppStorage(
       AppStateData(
@@ -256,6 +261,25 @@ void main() {
     final (core, _, _) = await open(tester, _leftBlocked);
     expect(core.connects, 1);
     expect(find.text('Connected'), findsOneWidget);
+  });
+
+  testWidgets('A block found while connecting is forgotten once connected', (
+    tester,
+  ) async {
+    final notice = find.textContaining('chori stopped while the VPN was on');
+    final (core, _, _) = await open(tester, _off, foundOnConnect: _leftBlocked);
+    expect(core.connects, 1);
+    expect(find.text('Connected'), findsOneWidget);
+    expect(notice, findsNothing);
+
+    // The event can also arrive after the answer to the connect.
+    final connected = core.status;
+    core.push(_leftBlocked);
+    await settle(tester);
+    expect(notice, findsOneWidget);
+    core.push(connected);
+    await settle(tester);
+    expect(notice, findsNothing);
   });
 
   testWidgets('A dropped VPN is remembered for the next launch', (

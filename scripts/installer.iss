@@ -81,7 +81,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I, Code: Integer;
-  OldDir, OldUninstaller: String;
+  OldDir, OldUninstaller, Schtasks: String;
+  RunsAtStartup: Boolean;
 begin
   Result := '';
   if WizardSilent then
@@ -96,7 +97,14 @@ begin
   OldDir := RemoveBackslash(Registered('InstallLocation'));
   OldUninstaller := Registered('UninstallString');
   if (OldDir <> '') and (CompareText(OldDir, RemoveBackslash(WizardDirValue)) <> 0) and FileExists(OldUninstaller) then
+  begin
+    { The old uninstaller deletes the startup task. The app corrects the battery settings of this one when it opens. }
+    Schtasks := ExpandConstant('{sys}\schtasks.exe');
+    RunsAtStartup := Exec(Schtasks, '/Query /TN ChoriConnectStartup', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
     Exec(OldUninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if RunsAtStartup then
+      Exec(Schtasks, '/Create /TN ChoriConnectStartup /TR "\"' + AddBackslash(WizardDirValue) + 'chori.exe\" --startup" /SC ONLOGON /RL HIGHEST /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
 end;
 
 procedure RemovePerUserEntry;

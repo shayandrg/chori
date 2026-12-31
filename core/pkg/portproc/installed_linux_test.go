@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/choriconnect/chori-core/pkg/model"
@@ -74,6 +75,14 @@ func TestMenuEntriesLeadToTheirPrograms(t *testing.T) {
 
 	put(t, dir+"/bin/tweaks", "#!/usr/bin/python3\nexec(open('/bin/true'))\n")
 	menu("tweaks.desktop", "Name=Python app\nExec=tweaks")
+	put(t, dir+"/bin/python3.12", elf)
+	_ = os.Symlink("python3.12", dir+"/bin/python3")
+	menu("script.desktop", "Name=Script\nExec=python3 /usr/share/script/main.py")
+	if err := syscall.Mkfifo(dir+"/bin/pipe", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir+"/bin/piped", "#!/bin/sh\nexec "+dir+"/bin/pipe\n")
+	menu("piped.desktop", "Name=Piped\nExec=piped")
 	menu("hidden.desktop", "Name=Hidden\nNoDisplay=true\nExec=gnome-clocks")
 	menu("kde.desktop", "Name=For KDE\nOnlyShowIn=KDE;\nExec=gnome-clocks")
 	menu("gone.desktop", "Name=Gone\nExec=not-there")

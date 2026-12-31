@@ -242,15 +242,18 @@ func (m *Manager) initLocked() {
 	if !fileExistsNonEmpty(geoipPath) {
 		if err := extractEmbeddedGzip("embedded/geoip-lite.dat.gz", geoipPath); err == nil {
 			seeded = true
+			m.meta.GeoIPCodes = nil
 		}
 	}
 	if !fileExistsNonEmpty(geositePath) {
 		if err := extractEmbeddedGzip("embedded/geosite-lite.dat.gz", geositePath); err == nil {
 			seeded = true
+			m.meta.GeoSiteCodes = nil
 		}
 	}
 	if seeded {
 		m.meta.IsSeededLite = true
+		m.meta.LastUpdatedAt = 0
 	}
 
 	if len(m.meta.GeoIPCodes) == 0 && fileExistsNonEmpty(geoipPath) {
@@ -512,6 +515,10 @@ func (m *Manager) UpdateNow(ctx context.Context, hints DownloadHints) (model.Geo
 	if err := replaceFileAtomic(geoipTmp, geoipPath); err != nil {
 		return m.finishUpdateWithError(fmt.Errorf("install geoip.dat: %w", err))
 	}
+	// The codes must match the installed file even if geosite.dat fails below.
+	m.mu.Lock()
+	m.meta.GeoIPCodes = geoipCodes
+	m.mu.Unlock()
 	if err := replaceFileAtomic(geositeTmp, geositePath); err != nil {
 		return m.finishUpdateWithError(fmt.Errorf("install geosite.dat: %w", err))
 	}
@@ -524,7 +531,6 @@ func (m *Manager) UpdateNow(ctx context.Context, hints DownloadHints) (model.Geo
 	m.meta.IsSeededLite = isLite
 	m.meta.LastUpdatedAt = time.Now().Unix()
 	m.meta.LastError = ""
-	m.meta.GeoIPCodes = geoipCodes
 	m.meta.GeoSiteCodes = geositeCodes
 	m.saveMetaLocked()
 	stDone := m.buildStatusLocked()
@@ -661,7 +667,7 @@ func downloadOnce(ctx context.Context, rawURL, destPath string, proxyFunc func(*
 		DialContext: (&net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 15 * time.Second,
-			Control:   realcard.Control,
+			Control:   realcard.DownloadControl,
 		}).DialContext,
 		TLSHandshakeTimeout:   12 * time.Second,
 		ResponseHeaderTimeout: 20 * time.Second,
@@ -818,5 +824,8 @@ func (m *Manager) saveMetaLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(m.dataDir, metadataFileName), b, 0o644)
+	path := filepath.Join(m.dataDir, metadataFileName)
+	if err := os.WriteFile(path+".tmp", b, 0o644); err == nil {
+		_ = replaceFileAtomic(path+".tmp", path)
+	}
 }

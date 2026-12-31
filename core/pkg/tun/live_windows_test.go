@@ -534,7 +534,7 @@ func (r *liveRig) kill(selected bool) {
 
 func (r *liveRig) clean() {
 	r.t.Helper()
-	if left, _, _ := blockLeftBehind(); left {
+	if left, _, err := blockLeftBehind(); left || err != nil {
 		r.t.Error("disconnecting left the block behind")
 	}
 	if cardExists() {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"runtime"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/parser"
+	"github.com/choriconnect/chori-core/pkg/torclient"
 	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
@@ -273,6 +275,50 @@ func TestLostTunnelIsNoticedAtOnce(t *testing.T) {
 	}
 }
 
+func TestBlockThatCannotBeLiftedStaysVisible(t *testing.T) {
+	eachTunnel(t, func(t *testing.T, eng *Engine, fake *fakeTunManager, req model.ConnectRequest) {
+		stuck := func(when string, st model.EngineStatus) {
+			t.Helper()
+			if st.Connected || !st.KillSwitchLocked || st.Mode != model.ModeTun || !strings.Contains(st.Error, "all traffic is blocked") {
+				t.Fatalf("%s: %+v", when, st)
+			}
+		}
+		fake.set(func() { fake.teardownErr = errors.New("the firewall is busy") })
+		stuck("disconnect", eng.Disconnect())
+		req.Mode = model.ModeSystemProxy
+		st, err := eng.Connect(req)
+		if err == nil {
+			t.Fatal("a proxy mode connected on top of the block")
+		}
+		stuck("a proxy mode", st)
+		fake.set(func() { fake.teardownErr = nil })
+		if st := eng.Disconnect(); st.KillSwitchLocked || st.Error != "" || fake.Blocked() {
+			t.Fatalf("second try: %+v blocked=%v", st, fake.Blocked())
+		}
+	})
+}
+
+func TestVPNComesBackAfterTorDied(t *testing.T) {
+	eachTunnel(t, func(t *testing.T, eng *Engine, fake *fakeTunManager, req model.ConnectRequest) {
+		eng.recoveryDelay = 300 * time.Millisecond
+		tor := &torclient.Client{Done: make(chan struct{})}
+		eng.connectMu.Lock()
+		eng.tor = tor
+		eng.connectMu.Unlock()
+		eng.mu.Lock()
+		eng.status.ActiveChainID = torID
+		eng.mu.Unlock()
+		close(tor.Done)
+		go eng.watchTor(tor)
+		waitFor(t, "the lock", func() bool { return eng.Status().KillSwitchLocked })
+		if !fake.Blocked() || !strings.Contains(eng.Status().Error, "all traffic blocked") {
+			t.Fatalf("blocked=%v status=%+v", fake.Blocked(), eng.Status())
+		}
+		waitFor(t, "the recovery", func() bool { return eng.Status().Connected })
+		fake.mustNotRelease(t, "the recovery")
+	})
+}
+
 var proxyModes = []model.TunnelMode{model.ModeLocalProxy, model.ModeSystemProxy}
 
 func mustLeaveAppsAlone(t *testing.T, eng *Engine, fake *fakeTunManager) {
@@ -388,4 +434,116 @@ func TestDroppedVPNSaysWhichAppsAreBlocked(t *testing.T) {
 	if st := eng.Status(); st.SelectedAppsOnly {
 		t.Fatalf("still limited after the recovery: %+v", st)
 	}
+}
+
+// fakeOffline is a fake Windows tunnel on a PC whose network never comes up.
+type fakeOffline struct {
+	fakeCaptureTun
+	waiting chan struct{}
+}
+
+func (f *fakeOffline) WaitForNetwork(ctx context.Context) error {
+	close(f.waiting)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestQuitDoesNotWaitForANetwork(t *testing.T) {
+	for name, quit := range map[string]func(*Engine){
+		"disconnect": func(e *Engine) { e.Disconnect() },
+		"quit":       func(e *Engine) { e.Shutdown(0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeOffline{fakeCaptureTun: fakeCaptureTun{fakeTunManager: fakeTunManager{elevated: true, blocked: true}}, waiting: make(chan struct{})}
+			eng := New()
+			eng.tunMgr = fake
+			eng.sysProxy = &fakeSysProxyManager{}
+			eng.adoptBlock()
+			t.Cleanup(func() { eng.Close() })
+			hop, _, _ := parser.ParseURI("vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=tls&type=ws#Hop1")
+			failed := make(chan error, 1)
+			go func() {
+				_, err := eng.Connect(model.ConnectRequest{
+					MainConfigURI: model.TestCloudflareURI, ChainID: hop.ID, Hop: hop,
+					Mode: model.ModeTun, HttpPort: allocFreePort(t), AllowLan: boolPtr(false),
+				})
+				failed <- err
+			}()
+			<-fake.waiting
+			// The app asks for this while the connection still waits.
+			if st := eng.Status(); !st.KillSwitchLocked {
+				t.Fatalf("not blocked while it waits: %+v", st)
+			}
+			start := time.Now()
+			quit(eng)
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("took %v", took)
+			}
+			if err := <-failed; !errors.Is(err, context.Canceled) {
+				t.Errorf("connect: %v", err)
+			}
+			if fake.Blocked() {
+				t.Error("other apps are still blocked")
+			}
+		})
+	}
+}
+
+type settlingTunManager struct {
+	*fakeTunManager
+	settled chan bool
+}
+
+func (s settlingTunManager) SettleBlock(context.Context) bool { return <-s.settled }
+
+func TestLateBlockOfAnotherCopy(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		eng := New()
+		t.Cleanup(eng.Close)
+		late := settlingTunManager{&fakeTunManager{elevated: true}, make(chan bool)}
+		eng.mu.Lock()
+		eng.tunMgr = late
+		eng.status.Connected = connected
+		if connected {
+			eng.status.Mode = model.ModeLocalProxy
+		}
+		eng.adoptBlock()
+		eng.mu.Unlock()
+		late.mu.Lock()
+		late.blocked = true
+		late.mu.Unlock()
+		late.settled <- true
+		if connected {
+			waitFor(t, "the release", func() bool { return !late.Blocked() })
+		} else {
+			waitFor(t, "the notice", func() bool { return eng.Status().KillSwitchLocked })
+		}
+	}
+}
+
+func TestAStuckCoreStillLetsGo(t *testing.T) {
+	eachTunnel(t, func(t *testing.T, eng *Engine, fake *fakeTunManager, _ model.ConnectRequest) {
+		proxy := eng.sysProxy.(*fakeSysProxyManager)
+		_ = proxy.Set(2020, 2020)
+		eng.LetGo(5 * time.Second)
+		fake.mustNotRelease(t, "a crash")
+		if proxy.enabled {
+			t.Error("the system proxy still leads to the dead core")
+		}
+
+		eng.released.Store(true)
+		fake.mu.Lock()
+		start := time.Now()
+		eng.LetGo(50 * time.Millisecond)
+		fake.mu.Unlock()
+		if took := time.Since(start); took > 3*time.Second {
+			t.Errorf("waited %v for a stuck tunnel", took)
+		}
+		eng.LetGo(5 * time.Second)
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if fake.teardownCount == 0 {
+			t.Error("apps stay blocked after the user disconnected")
+		}
+	})
 }

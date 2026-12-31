@@ -60,6 +60,7 @@ void quit(Tray* tray) {
 
 gboolean close_window(GtkWidget*, GdkEvent*, Tray* tray) {
   if (tray->hide_on_close && tray->connected) {
+    app_indicator_set_status(tray->indicator, APP_INDICATOR_STATUS_ACTIVE);
     gtk_widget_hide(GTK_WIDGET(tray->window));
     notify(tray, "onWindowVisibilityChanged", fl_value_new_bool(false));
   } else {
@@ -138,6 +139,8 @@ void handle_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     gtk_menu_item_set_label(GTK_MENU_ITEM(tray->open), dev ? "Open chori DEV" : "Open chori");
     g_autofree char* icon = g_strdup_printf("chori-%s", str("badge"));
     app_indicator_set_icon_full(tray->indicator, icon, "chori");
+    // Logging out hides the icon.
+    app_indicator_set_status(tray->indicator, APP_INDICATOR_STATUS_ACTIVE);
   } else if (g_str_equal(method, "setHoverText")) {
     gtk_menu_item_set_label(GTK_MENU_ITEM(tray->status), str("tooltip"));
     app_indicator_set_title(tray->indicator, str("title"));
@@ -147,6 +150,10 @@ void handle_call(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   fl_method_call_respond_success(call, nullptr, nullptr);
 }
 }  // namespace
+
+void show_desktop_window(GtkWindow* window) {
+  show(static_cast<Tray*>(g_object_get_data(G_OBJECT(window), "tray")));
+}
 
 void setup_desktop_tray(GtkWindow* window, FlView* view, bool startup) {
   auto* tray = new Tray{};

@@ -45,11 +45,11 @@ func TestConnectRejectsOccupiedPort(t *testing.T) {
 
 	_, err = eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err == nil {
 		t.Fatal("expected error when port is already in use")
@@ -71,10 +71,10 @@ func TestConnectAllowLanAndSwitchMode(t *testing.T) {
 	// Verify AllowLan defaults to true and selects 0.0.0.0 in generated config.
 	defaultReq := model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
 	}
 	if !xraywrap.ResolveAllowLan(defaultReq) {
 		t.Fatal("expected ResolveAllowLan to default to true")
@@ -117,11 +117,11 @@ func TestConnectAllowLanAndSwitchMode(t *testing.T) {
 	// Connect / reconnect on same port with AllowLan=false should succeed cleanly
 	st, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("Connect with AllowLan=false failed: %v", err)
@@ -153,11 +153,11 @@ func TestHotSwapBridgeKeepsInstanceAndListenerAlive(t *testing.T) {
 
 	st1, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("initial Connect failed: %v", err)
@@ -169,11 +169,11 @@ func TestHotSwapBridgeKeepsInstanceAndListenerAlive(t *testing.T) {
 
 	st2, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop2.ID,
-		Hop:      hop2,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop2.ID,
+		Hop:           hop2,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("hot-swap Connect failed: %v", err)
@@ -239,11 +239,11 @@ func TestHotSwitchBetweenLocalAndSystemProxyKeepsInstanceAndPortOpen(t *testing.
 
 	st1, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("initial Connect failed: %v", err)
@@ -255,11 +255,11 @@ func TestHotSwitchBetweenLocalAndSystemProxyKeepsInstanceAndPortOpen(t *testing.
 
 	st2, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeSystemProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeSystemProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("hot-switch LocalProxy -> SystemProxy failed: %v", err)
@@ -273,11 +273,11 @@ func TestHotSwitchBetweenLocalAndSystemProxyKeepsInstanceAndPortOpen(t *testing.
 
 	st3, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("hot-switch SystemProxy -> LocalProxy failed: %v", err)
@@ -362,7 +362,7 @@ func handleTestSocks5(c net.Conn, rewriteHost map[string]string) {
 		return
 	}
 	port := int(buf[0])<<8 | int(buf[1])
-	targetAddr := fmt.Sprintf("%s:%d", host, port)
+	targetAddr := net.JoinHostPort(host, fmt.Sprint(port))
 	if mapped, ok := rewriteHost[host]; ok {
 		targetAddr = mapped
 	}
@@ -612,11 +612,11 @@ func TestStartScanWhileConnectedToDeadBridgeUsesDirectConnection(t *testing.T) {
 
 	st, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: proxyPort,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      proxyPort,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil || !st.Connected {
 		t.Fatalf("Connect failed: st=%+v err=%v", st, err)
@@ -634,8 +634,8 @@ func TestStartScanWhileConnectedToDeadBridgeUsesDirectConnection(t *testing.T) {
 
 	if err := eng.StartScan(ctx, model.ScanRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		SourceURL:    srcSrv.URL + "/exec",
-		TcpTimeoutMs: 400,
+		SourceURL:     srcSrv.URL + "/exec",
+		TcpTimeoutMs:  400,
 	}); err != nil {
 		t.Fatalf("StartScan failed: %v", err)
 	}
@@ -744,6 +744,7 @@ type fakeTunManager struct {
 	elevated      bool
 	healthErr     error
 	prepareErr    error
+	teardownErr   error
 	blocked       bool
 	blockCount    int
 	teardownCount int
@@ -784,9 +785,9 @@ func (f *fakeTunManager) Block() error {
 func (f *fakeTunManager) Teardown() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blocked = false
 	f.teardownCount++
-	return nil
+	f.blocked = f.teardownErr != nil
+	return f.teardownErr
 }
 
 func (f *fakeTunManager) Blocked() bool {
@@ -832,11 +833,11 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 	// 1. Initial Connect failure when not previously connected must NOT lock kill switch
 	st, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeTun,
-		HttpPort: proxyPort,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeTun,
+		HttpPort:      proxyPort,
+		AllowLan:      boolPtr(false),
 	})
 	if err == nil {
 		t.Fatal("expected initial connect error")
@@ -848,11 +849,11 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 	// 2. Connect in ModeLocalProxy -> KillSwitchActive=true, KillSwitchLocked=false
 	st, err = eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: proxyPort,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      proxyPort,
+		AllowLan:      boolPtr(false),
 	})
 	if err != nil {
 		t.Fatalf("connect local_proxy failed: %v", err)
@@ -864,11 +865,11 @@ func TestAppKillSwitchBlackholeFailClosedAndDisarm(t *testing.T) {
 	// 3. Reconnect from active session into ModeTun that fails -> engages blackhole KillSwitchLocked
 	stFail, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hopNode.ID,
-		Hop:      hopNode,
-		Mode:     model.ModeTun,
-		HttpPort: proxyPort,
-		AllowLan: boolPtr(false),
+		ChainID:       hopNode.ID,
+		Hop:           hopNode,
+		Mode:          model.ModeTun,
+		HttpPort:      proxyPort,
+		AllowLan:      boolPtr(false),
 	})
 	if err == nil {
 		t.Fatal("expected reconnect error into mock failing TUN")
@@ -1051,11 +1052,11 @@ func TestModeLocalProxyNeverCallsSysProxyClearOrSet(t *testing.T) {
 	// 1. Connect in ModeLocalProxy
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Connect local_proxy failed: %v", err)
 	}
@@ -1063,11 +1064,11 @@ func TestModeLocalProxyNeverCallsSysProxyClearOrSet(t *testing.T) {
 	// 2. Hot-swap bridge in ModeLocalProxy
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop2.ID,
-		Hop:      hop2,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop2.ID,
+		Hop:           hop2,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Hot-swap local_proxy failed: %v", err)
 	}
@@ -1082,11 +1083,11 @@ func TestModeLocalProxyNeverCallsSysProxyClearOrSet(t *testing.T) {
 	}
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Recover from kill switch failed: %v", err)
 	}
@@ -1116,11 +1117,11 @@ func TestModeSystemProxyKeepsProxyArmedAcrossPortChangeAndClearsOnLocalMode(t *t
 
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeSystemProxy,
-		HttpPort: p1,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeSystemProxy,
+		HttpPort:      p1,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Connect p1 failed: %v", err)
 	}
@@ -1128,11 +1129,11 @@ func TestModeSystemProxyKeepsProxyArmedAcrossPortChangeAndClearsOnLocalMode(t *t
 	// Change port while staying in ModeSystemProxy -> must NOT flash Clear() before Set(p2)
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeSystemProxy,
-		HttpPort: p2,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeSystemProxy,
+		HttpPort:      p2,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Connect p2 failed: %v", err)
 	}
@@ -1140,11 +1141,11 @@ func TestModeSystemProxyKeepsProxyArmedAcrossPortChangeAndClearsOnLocalMode(t *t
 	// Switch to ModeLocalProxy -> should clear Chori's own system proxy
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: p2,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      p2,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Switch to local_proxy failed: %v", err)
 	}
@@ -1637,11 +1638,11 @@ func TestShutdownAndLocalModeRemoveMatchingPortSystemProxy(t *testing.T) {
 
 	if _, err := eng.Connect(model.ConnectRequest{
 		MainConfigURI: model.TestCloudflareURI,
-		ChainID:  hop1.ID,
-		Hop:      hop1,
-		Mode:     model.ModeLocalProxy,
-		HttpPort: port,
-		AllowLan: boolPtr(false),
+		ChainID:       hop1.ID,
+		Hop:           hop1,
+		Mode:          model.ModeLocalProxy,
+		HttpPort:      port,
+		AllowLan:      boolPtr(false),
 	}); err != nil {
 		t.Fatalf("Connect local_proxy failed: %v", err)
 	}

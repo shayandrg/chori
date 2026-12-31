@@ -224,8 +224,15 @@ func program(command []string) (string, []string) {
 	if filepath.Dir(path) == "/snap/bin" {
 		return snapProgram(filepath.Base(path)), args
 	}
-	return behind(path, "", 0), args
+	path = behind(path, "", 0)
+	if interpreter.MatchString(filepath.Base(path)) {
+		return "", nil
+	}
+	return path, args
 }
+
+// Selecting one of these would select every script on the computer.
+var interpreter = regexp.MustCompile(`^(sh|dash|bash|zsh|busybox|env|sudo|pkexec|xdg-open|gjs(-console)?|(python|perl|ruby)[\d.]*)$`)
 
 var (
 	flatpakRoots = func() []string {
@@ -316,14 +323,15 @@ func behind(path, root string, depth int) string {
 	if err != nil || depth > 4 {
 		return ""
 	}
+	// Opening a pipe would wait for a program at its other end.
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return ""
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer file.Close()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return ""
-	}
 	head := make([]byte, 64<<10)
 	n, _ := file.Read(head)
 	head = head[:n]

@@ -83,7 +83,7 @@ func (s *CdnScanner) StartWithHints(parentCtx context.Context, req model.CdnScan
 	ctx, cancel := context.WithCancel(parentCtx)
 	s.cancel = cancel
 	s.running = true
-	s.items = nil
+	s.items = append([]model.ProxyChainItem(nil), req.Items...)
 	s.progress = model.ScanProgress{
 		Phase:   "real_ping",
 		Running: true,
@@ -275,6 +275,19 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 	var cfIndex atomic.Int64
 	var fastlyIndex atomic.Int64
 
+	// A re-test starts from the old list and drops only what was tested and failed.
+	isRetest := len(req.Items) > 0
+	drop := func(cand cdnCandidate) {
+		if isRetest && ctx.Err() == nil {
+			s.Replace(cand.node.ID, nil)
+		}
+	}
+	emitItems := func() {
+		if isRetest && cb.OnChains != nil {
+			cb.OnChains(s.Items())
+		}
+	}
+
 	var healthyMu sync.Mutex
 	var healthy []cdnCandidate
 
@@ -297,6 +310,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 				ob, err := BuildOutboundDetour(cand.node, "cdn-ping", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					pingChecked.Add(1)
+					drop(cand)
 					continue
 				}
 				delay, err := prober.MeasureRealDelay(ctx, ob, pingTimeout)
@@ -307,6 +321,8 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 					healthyMu.Lock()
 					healthy = append(healthy, cand)
 					healthyMu.Unlock()
+				} else {
+					drop(cand)
 				}
 				s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 					p.PingChecked = int(checked)
@@ -316,6 +332,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 		}(workerProber)
 	}
 	pingWG.Wait()
+	emitItems()
 
 	if ctx.Err() != nil {
 		s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
@@ -359,6 +376,8 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 				ob, err := BuildOutboundDetour(cand.node, "cdn-speed", "", cand.resolvedIP, hints.DirectSockMark, "")
 				if err != nil {
 					speedChecked.Add(1)
+					drop(cand)
+					emitItems()
 					continue
 				}
 				bps, err := prober.MeasureOutboundSpeed(ctx, ob, speedTimeout)
@@ -392,8 +411,7 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 						Cloudflare:       place.Cloudflare,
 					}
 					s.mu.Lock()
-					s.items = append(s.items, item)
-					sortChainsBestFirst(s.items)
+					s.items = putItem(s.items, item, isRetest)
 					snapshot := make([]model.ProxyChainItem, len(s.items))
 					copy(snapshot, s.items)
 					s.mu.Unlock()
@@ -403,6 +421,9 @@ func (s *CdnScanner) run(ctx context.Context, req model.CdnScanRequest, hints Fe
 					} else if cb.OnChain != nil {
 						cb.OnChain(item)
 					}
+				} else {
+					drop(cand)
+					emitItems()
 				}
 				s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
 					p.SpeedChecked = int(checked)

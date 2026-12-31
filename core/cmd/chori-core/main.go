@@ -25,7 +25,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address for local control API")
 	watchStdin := flag.Bool("watch-stdin", false, "exit cleanly when stdin closes (parent GUI exited)")
-	unblock := flag.Bool("unblock", false, "give apps their network back after a crash in VPN mode, then exit")
+	unblock := flag.Bool("unblock", false, "remove a VPN block or system proxy left behind by a crash, then exit")
 	clean := flag.Bool("clean", false, "undo every change to the system before chori is uninstalled, then exit")
 	askFirewall := flag.Bool(tun.AskFirewallFlag, false, "make Windows Firewall ask about chori-core, until stdin closes")
 	flag.Parse()
@@ -43,11 +43,7 @@ func main() {
 		return
 	}
 	if *unblock {
-		mgr := tun.New()
-		if !mgr.Blocked() {
-			return
-		}
-		if err := mgr.Teardown(); err != nil {
+		if err := errors.Join(dropSystemProxy(), dropBlock()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -128,12 +124,27 @@ func main() {
 	safeClose()
 }
 
+func dropBlock() error {
+	mgr := tun.New()
+	if !mgr.Blocked() {
+		return nil
+	}
+	return mgr.Teardown()
+}
+
+func dropSystemProxy() error {
+	r, ok := sysproxy.New().(sysproxy.Reconciler)
+	if !ok {
+		return nil
+	}
+	// Without a port, only a proxy that chori recorded as its own is touched.
+	return r.ReconcileStartup(false, 0)
+}
+
 // exitAnyway ends a core that hangs while it stops. On Linux it would keep the
 // VPN device, and no later session could start.
 func exitAnyway(eng *engine.Engine) {
 	time.Sleep(6 * time.Second)
-	if eng.Released() {
-		_ = eng.EndBlock()
-	}
+	eng.LetGo(time.Second)
 	os.Exit(1)
 }

@@ -177,27 +177,42 @@ func ResolveDirectDNS(cfg *model.RoutingConfig) string {
 	return ip.String()
 }
 
-// DirectRuleDNSDomains lists the domains of enabled direct rules, in the form
-// Xray's DNS module accepts. Process-scoped rules are left out: their domains
-// are only direct for those processes.
-func DirectRuleDNSDomains(cfg *model.RoutingConfig, checker GeoCodeChecker) []string {
+type dnsGroup struct {
+	direct  bool
+	domains []string
+}
+
+// directDNSGroups lists the domains of enabled rules in rule order, up to the
+// last direct rule. Process-scoped rules are left out: their domains are only
+// direct for those processes.
+func directDNSGroups(cfg *model.RoutingConfig, checker GeoCodeChecker) []dnsGroup {
 	if cfg == nil {
 		return nil
 	}
 	seen := map[string]struct{}{}
-	var out []string
+	var groups []dnsGroup
+	end := 0
 	for _, r := range cfg.Rules {
-		if !r.Enabled || sanitizeAction(r.Action) != "direct" || len(r.Processes) > 0 {
+		if !r.Enabled || len(r.Processes) > 0 {
 			continue
 		}
+		direct := sanitizeAction(r.Action) == "direct"
 		for _, d := range filterDomainsForGeo(r.Domains, checker) {
-			if _, ok := seen[d]; !ok {
-				seen[d] = struct{}{}
-				out = append(out, d)
+			if _, ok := seen[d]; ok {
+				continue
+			}
+			seen[d] = struct{}{}
+			if n := len(groups); n == 0 || groups[n-1].direct != direct {
+				groups = append(groups, dnsGroup{direct: direct})
+			}
+			last := &groups[len(groups)-1]
+			last.domains = append(last.domains, d)
+			if direct {
+				end = len(groups)
 			}
 		}
 	}
-	return out
+	return groups[:end]
 }
 
 // SelectedAppsRule is the ID of the rule that the app adds in "Selected apps"
@@ -327,6 +342,21 @@ func filterIPsForGeo(rawIPs []string, checker GeoCodeChecker) []string {
 
 // BuildXrayRouting compiles system safeguards + user/preset routing rules into Xray's routing JSON block.
 func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker GeoCodeChecker) map[string]interface{} {
+	privateRanges := []string{
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"127.0.0.0/8",
+		"169.254.0.0/16",
+		"fc00::/7",
+		"fe80::/10",
+		"::1/128",
+	}
+	// Names that match no domain rule are resolved for the IP rules. With a direct
+	// final action they are not: a failed lookup would send them to "proxy".
+	resolveNames := cfg != nil && sanitizeAction(cfg.FinalAction) != "direct" &&
+		sanitizeDomainStrategy(cfg.DomainStrategy) == "IPIfNonMatch"
+
 	rules := []interface{}{
 		// Hijack DNS queries entering TUN/local inbound into Xray DNS module
 		map[string]interface{}{
@@ -352,24 +382,26 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 		map[string]interface{}{
 			"type": "field",
 			"domain": []string{
-				"localhost",
+				"full:localhost",
 				"regexp:.*\\.local$",
 			},
 			"outboundTag": "direct",
 		},
+	}
+	if resolveNames {
+		// A site could answer with a private IP here and a public one for the direct dial.
+		rules = append(rules, map[string]interface{}{
+			"type":        "field",
+			"domain":      []string{"regexp:."},
+			"ip":          privateRanges,
+			"outboundTag": "proxy",
+		})
+	}
+	rules = append(rules,
 		// Keep private/LAN/loopback traffic direct
 		map[string]interface{}{
-			"type": "field",
-			"ip": []string{
-				"10.0.0.0/8",
-				"172.16.0.0/12",
-				"192.168.0.0/16",
-				"127.0.0.0/8",
-				"169.254.0.0/16",
-				"fc00::/7",
-				"fe80::/10",
-				"::1/128",
-			},
+			"type":        "field",
+			"ip":          privateRanges,
 			"outboundTag": "direct",
 		},
 		// Drop multicast and broadcast traffic so it never leaks out of the tunnel
@@ -382,7 +414,7 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 			},
 			"outboundTag": "block",
 		},
-	}
+	)
 
 	if mode == model.ModeTun && runtime.GOOS == "darwin" {
 		// chori's own lookups would come back forever through the DNS rule. Clients
@@ -460,8 +492,9 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 		domains := filterDomainsForGeo(r.Domains, checker)
 		ips := filterIPsForGeo(r.IPs, checker)
 
+		// Without its domains and IPs the rule would match every site.
 		hadDomainOrIPInput := len(r.Domains) > 0 || len(r.IPs) > 0
-		if hadDomainOrIPInput && len(domains) == 0 && len(ips) == 0 && len(processes) == 0 && ports == "" && network == "" && len(protocols) == 0 {
+		if hadDomainOrIPInput && len(domains) == 0 && len(ips) == 0 {
 			continue
 		}
 
@@ -515,11 +548,17 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 	if finalTag == "block" {
 		finalTag = "proxy"
 	}
-	rules = append(rules, map[string]interface{}{
+	catchAll := map[string]interface{}{
 		"type":        "field",
-		"port":        "0-65535",
 		"outboundTag": finalTag,
-	})
+	}
+	if resolveNames {
+		// A port condition matches before names are resolved, so no IP rule would see them.
+		catchAll["ip"] = []string{"0.0.0.0/0", "::/0"}
+	} else {
+		catchAll["port"] = "0-65535"
+	}
+	rules = append(rules, catchAll)
 
 	return map[string]interface{}{
 		"domainStrategy": sanitizeDomainStrategy(cfg.DomainStrategy),

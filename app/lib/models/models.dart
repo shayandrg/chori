@@ -1408,6 +1408,27 @@ class ScanProgress {
   final bool running;
   final String mainConfigRemark;
 
+  ScanProgress withRemark(String mainConfigRemark) => ScanProgress(
+    phase: phase,
+    message: message,
+    error: error,
+    totalRaw: totalRaw,
+    totalParsed: totalParsed,
+    totalUnique: totalUnique,
+    tcpChecked: tcpChecked,
+    tcpAlive: tcpAlive,
+    pingChecked: pingChecked,
+    pingHealthy: pingHealthy,
+    chainChecked: chainChecked,
+    chainHealthy: chainHealthy,
+    speedChecked: speedChecked,
+    speedHealthy: speedHealthy,
+    directSpeedBytesPerSec: directSpeedBytesPerSec,
+    elapsedMs: elapsedMs,
+    running: running,
+    mainConfigRemark: mainConfigRemark,
+  );
+
   /// True once the bridge TCP pre-filter pass has checked every unique config.
   bool get pastTcpPrefilter => totalUnique > 0 && tcpChecked >= totalUnique;
 
@@ -1797,39 +1818,6 @@ enum RoutingAction {
   }
 }
 
-enum RoutingPreset {
-  iranDirect(
-    'iran_direct',
-    'Iran Direct',
-    'Iranian sites & IPs go direct, ads blocked, everything else proxied',
-  ),
-  globalProxy(
-    'global_proxy',
-    'Global Proxy',
-    'Route all internet traffic through proxy (LAN stays direct)',
-  ),
-  directDefault(
-    'direct_default',
-    'Direct (Whitelist)',
-    'Everything goes direct unless matched by a Proxy rule',
-  ),
-  custom('custom', 'Custom', 'Customized rule set');
-
-  const RoutingPreset(this.id, this.label, this.subtitle);
-  final String id;
-  final String label;
-  final String subtitle;
-
-  static RoutingPreset fromId(String? id) {
-    return switch (id?.trim()) {
-      'iran_direct' => RoutingPreset.iranDirect,
-      'global_proxy' => RoutingPreset.globalProxy,
-      'direct_default' => RoutingPreset.directDefault,
-      _ => RoutingPreset.custom,
-    };
-  }
-}
-
 int _nextRoutingRuleSeq = 0;
 
 class RoutingRule {
@@ -1863,6 +1851,25 @@ class RoutingRule {
   bool get isLockedBuiltin => id == kDefaultIranRuleId;
 
   bool get hasProcessRule => processes.isNotEmpty;
+
+  static String newId() =>
+      'rule-${DateTime.now().microsecondsSinceEpoch}-${_nextRoutingRuleSeq++}';
+
+  /// What the user has to correct in this rule, or null. xray refuses the
+  /// whole config over one bad port or IP.
+  String? get problem {
+    if (normalizeRulePorts(ports) == null) {
+      return 'Port "${ports.trim()}" is not valid. '
+          'Use numbers like 443, 80,443 or 1000-2000.';
+    }
+    for (final ip in ips) {
+      if (!isValidRuleIp(ip)) {
+        return '"$ip" is not an IP address. '
+            'Use one like 1.1.1.1, 10.20.0.0/16 or geoip:ir.';
+      }
+    }
+    return null;
+  }
 
   String get summary {
     final parts = <String>[];
@@ -1933,11 +1940,9 @@ class RoutingRule {
     final processes = strList(json['processes'] ?? json['process']);
     final protocols = strList(json['protocols'] ?? json['protocol']);
 
-    final rawId = (json['id'] as String?)?.trim() ?? '';
+    final rawId = '${json['id'] ?? ''}'.trim();
     return RoutingRule(
-      id: rawId.isNotEmpty
-          ? rawId
-          : 'rule-${DateTime.now().microsecondsSinceEpoch}-${_nextRoutingRuleSeq++}',
+      id: rawId.isNotEmpty ? rawId : newId(),
       name: (json['name'] as String?) ?? (json['remarks'] as String?) ?? 'Rule',
       enabled: (json['enabled'] as bool?) ?? true,
       action: RoutingAction.fromWire(
@@ -1946,7 +1951,7 @@ class RoutingRule {
       domains: domains,
       ips: ips,
       processes: processes,
-      ports: ((json['ports'] ?? json['port']) as String?) ?? '',
+      ports: '${json['ports'] ?? json['port'] ?? ''}',
       network: (json['network'] as String?) ?? '',
       protocols: protocols,
       systemPreset: (json['systemPreset'] as bool?) ?? false,
@@ -1999,36 +2004,12 @@ class RoutingConfig {
   /// those lookups through the tunnel.
   final String directDns;
 
-  RoutingPreset get preset => RoutingPreset.fromId(presetId);
-
   bool get hasEnabledProcessRules =>
       rules.any((r) => r.enabled && r.processes.isNotEmpty);
 
   int get enabledRuleCount => rules.where((r) => r.enabled).length;
 
   static RoutingConfig defaultIranDirect() => kDefaultIranDirectRouting;
-
-  static RoutingConfig forPreset(RoutingPreset preset) {
-    switch (preset) {
-      case RoutingPreset.iranDirect:
-      case RoutingPreset.custom:
-        return defaultIranDirect();
-      case RoutingPreset.globalProxy:
-        return const RoutingConfig(
-          presetId: 'custom',
-          domainStrategy: 'AsIs',
-          finalAction: RoutingAction.proxy,
-          rules: [],
-        );
-      case RoutingPreset.directDefault:
-        return const RoutingConfig(
-          presetId: 'custom',
-          domainStrategy: 'IPIfNonMatch',
-          finalAction: RoutingAction.direct,
-          rules: [],
-        );
-    }
-  }
 
   // Keep the shortcut out of editable rules, exports and saved defaults.
   RoutingConfig forMode(TunnelMode mode, List<String> apps) {
@@ -2157,6 +2138,45 @@ bool isValidDirectDns(String value) {
   final v = value.trim().toLowerCase();
   if (v.isEmpty || v == 'system' || v == 'off') return true;
   return InternetAddress.tryParse(v) != null;
+}
+
+/// [value] the way xray reads it ("80,443,1000-2000"), or null when a part is
+/// not a port or a range.
+String? normalizeRulePorts(String value) {
+  final parts = <String>[];
+  for (final part in value.split(',')) {
+    if (part.trim().isEmpty) continue;
+    final ends = part.split('-').map((e) => e.trim()).toList();
+    if (ends.length > 2 || !ends.every(RegExp(r'^\d{1,5}$').hasMatch)) {
+      return null;
+    }
+    final ports = ends.map(int.parse).toList();
+    if (ports.last > 65535 || ports.first > ports.last) return null;
+    parts.add(ports.join('-'));
+  }
+  return parts.join(',');
+}
+
+/// Whether [value] can stand in [RoutingRule.ips]: an address, a range like
+/// 10.0.0.0/8, a geo entry, or a `#` comment, which the core skips.
+bool isValidRuleIp(String value) {
+  final v = value.trim();
+  if (v.isEmpty || v.startsWith('#')) return true;
+  if (v.startsWith('geoip:')) return RegExp(r'^geoip:!?[^\s!]+$').hasMatch(v);
+  if (v.startsWith('ext:') || v.startsWith('ext-ip:')) {
+    return RegExp(r'^ext(-ip)?:[^:]+:[^:]+$').hasMatch(v);
+  }
+  final slash = v.indexOf('/');
+  final host = slash < 0 ? v : v.substring(0, slash);
+  final address = host.contains('%') ? null : InternetAddress.tryParse(host);
+  if (address == null) return false;
+  final isV4 = address.type == InternetAddressType.IPv4;
+  // Go refuses leading zeros in IPv4 parts, some systems accept them.
+  if (isV4 && address.rawAddress.join('.') != host) return false;
+  if (slash < 0) return true;
+  final mask = v.substring(slash + 1);
+  return RegExp(r'^\d{1,3}$').hasMatch(mask) &&
+      int.parse(mask) <= (isV4 ? 32 : 128);
 }
 
 class GeoSourceOption {

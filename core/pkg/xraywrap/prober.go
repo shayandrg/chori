@@ -34,17 +34,6 @@ var defaultRealPingMirrors = []string{
 	FallbackRealPingURL,
 }
 
-var defaultSpeedTestMirrors = []string{
-	DefaultSpeedTestURL,
-	"https://cachefly.cachefly.net/10mb.test",
-	"https://proof.ovh.net/files/10Mb.dat",
-	"https://fra-de-ping.vultr.com/vultr.com.100MB.bin",
-	"https://speed.cloudflare.com/__down?bytes=5000000",
-	"https://lax-ca-us-ping.vultr.com/vultr.com.100MB.bin",
-	"https://nbg1-speed.hetzner.com/100MB.bin",
-	"https://fsn1-speed.hetzner.com/100MB.bin",
-}
-
 type probeHTTPStatusError struct {
 	StatusCode int
 }
@@ -73,21 +62,21 @@ type probeDialTargetKey struct{}
 // Prober manages an in-memory Xray core instance with zero local port bindings
 // to run v2rayN-style Real Delay HTTP probes and dialerProxy chain tests at high throughput.
 type Prober struct {
-	mu              sync.RWMutex
-	inst            *core.Instance
-	ohm             outbound.Manager
-	registryID      uint64
+	mu                sync.RWMutex
+	inst              *core.Instance
+	ohm               outbound.Manager
+	registryID        uint64
 	completed         atomic.Uint64
 	recycling         atomic.Bool
 	testURLs          []string
 	testURLIdx        atomic.Uint32
 	fallbackOnTimeout atomic.Bool
 	speedTestURLs     []string
-	speedURLIdx     atomic.Uint32
-	recycleN        uint64
-	sharedTransport *http.Transport
-	probeClient     *http.Client
-	speedClient     *http.Client
+	speedURLIdx       atomic.Uint32
+	recycleN          uint64
+	sharedTransport   *http.Transport
+	probeClient       *http.Client
+	speedClient       *http.Client
 }
 
 // NewProber starts a lightweight in-memory Xray instance with only dispatcher + outbound manager.
@@ -107,7 +96,7 @@ func NewProberWithURLs(testURL, speedTestURL string) (*Prober, error) {
 	if trimmed := strings.TrimSpace(speedTestURL); trimmed != "" {
 		speedURLs = []string{trimmed}
 	} else {
-		speedURLs = append([]string(nil), defaultSpeedTestMirrors...)
+		speedURLs = append([]string(nil), directSpeedMirrors...)
 	}
 	transport := newSharedTaggedTransport()
 	p := &Prober{
@@ -259,7 +248,7 @@ func safeBuildOutbound(ob *conf.OutboundDetourConfig) (built *core.OutboundHandl
 			err = fmt.Errorf("invalid outbound config: %v", r)
 		}
 	}()
-	return ob.Build()
+	return BuildOutbound(ob)
 }
 
 func addProbeOutboundHandler(inst *core.Instance, ohm outbound.Manager, built *core.OutboundHandlerConfig) error {

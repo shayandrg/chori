@@ -335,13 +335,18 @@ class AppStateData {
     Map<String, dynamic> withoutOldCountry(Map<String, dynamic> route) =>
         version < 3 ? ({...route}..remove('country')) : route;
     List<ProxyChainItem> parseItems(dynamic raw) {
-      return raw is List
-          ? raw
-                .whereType<Map<String, dynamic>>()
-                .map(withoutOldCountry)
-                .map(ProxyChainItem.fromJson)
-                .toList()
-          : <ProxyChainItem>[];
+      final items = <ProxyChainItem>[];
+      for (final route in raw is List ? raw : const []) {
+        // One damaged route must not cost the user everything else.
+        try {
+          items.add(
+            ProxyChainItem.fromJson(
+              withoutOldCountry(route as Map<String, dynamic>),
+            ),
+          );
+        } catch (_) {}
+      }
+      return items;
     }
 
     final rawSettings = json['settings'];
@@ -513,22 +518,33 @@ class FileAppStorage implements AppStorage {
 
   @override
   Future<AppStateData> load() async {
+    File? file;
     try {
-      final file = await _resolveStateFile();
+      file = await _resolveStateFile();
       if (!await file.exists()) {
         return const AppStateData();
       }
-      final raw = await file.readAsString();
+      final raw = await _read(file);
       if (raw.trim().isEmpty) {
         return const AppStateData();
       }
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) {
-        return const AppStateData();
-      }
-      return AppStateData.fromJson(decoded);
+      return AppStateData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
     } catch (_) {
+      // The next save replaces the file, so keep a copy of what was there.
+      try {
+        await file?.copy('${file.path}.bad');
+      } catch (_) {}
       return const AppStateData();
+    }
+  }
+
+  /// A virus scanner or backup can hold the file for a moment.
+  Future<String> _read(File file) async {
+    try {
+      return await file.readAsString();
+    } on FileSystemException {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      return file.readAsString();
     }
   }
 
