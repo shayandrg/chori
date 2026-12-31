@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../models/country_names.dart';
-import '../models/models.dart';
 import 'route_icons.dart';
 
 /// One line of text after the flag of [country], a two-letter code, or after
@@ -27,9 +26,7 @@ class FlagText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stops = path.length > 1
-        ? path
-        : [if (countryFlag(country).isNotEmpty) country];
+    final stops = path.length > 1 ? path : [if (isCountry(country)) country];
     final size =
         style?.fontSize ?? DefaultTextStyle.of(context).style.fontSize ?? 14;
     return Text.rich(
@@ -44,7 +41,7 @@ class FlagText extends StatelessWidget {
           ],
           for (final (i, stop) in stops.indexed) ...[
             if (i > 0) const TextSpan(text: ' › ', semanticsLabel: ' to '),
-            if (countryFlag(stop).isNotEmpty)
+            if (isCountry(stop))
               WidgetSpan(
                 alignment: PlaceholderAlignment.middle,
                 child: CountryFlag(stop, size: size),
@@ -71,25 +68,31 @@ class CountryFlag extends StatelessWidget {
   final String country;
   final double size;
 
+  /// A picture is 88 pixels wide, and the flag's own square 72.
+  static const _shadowRoom = 88 / 72;
+
   @override
   Widget build(BuildContext context) {
-    final flag = countryFlag(country);
-    if (flag.isEmpty) return const SizedBox.shrink();
+    if (!isCountry(country)) return const SizedBox.shrink();
     final name = countryName(country);
     return Tooltip(
       message: name,
       waitDuration: const Duration(milliseconds: 250),
       excludeFromSemantics: true,
-      child: Text(
-        flag,
-        semanticsLabel: name,
-        textScaler: TextScaler.noScaling,
-        style: TextStyle(
-          fontFamily: 'TorCountryFlags',
-          fontSize: size,
-          height: 1,
-          // Keeps the white part of a flag apart from a white box.
-          shadows: const [Shadow(color: Color(0x66000000), blurRadius: 1.5)],
+      child: SizedBox.square(
+        dimension: size,
+        // The picture has a soft shadow around the flag, which may stick out.
+        child: OverflowBox(
+          maxWidth: size * _shadowRoom,
+          maxHeight: size * _shadowRoom,
+          child: Image.asset(
+            'assets/flags/${country.toLowerCase()}.png',
+            width: size * _shadowRoom,
+            height: size * _shadowRoom,
+            semanticLabel: name,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
+          ),
         ),
       ),
     );

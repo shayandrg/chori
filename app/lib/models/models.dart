@@ -395,11 +395,6 @@ String torMethodLabel(String method) => switch (method) {
   _ => 'Tor',
 };
 
-/// The flag for a two-letter country code, in the font `TorCountryFlags`.
-String countryFlag(String country) => RegExp(r'^[A-Z]{2}$').hasMatch(country)
-    ? String.fromCharCodes(country.codeUnits.map((c) => c + 0x1f1e6 - 65))
-    : '';
-
 class TorRelay {
   const TorRelay(this.ip, this.country);
 

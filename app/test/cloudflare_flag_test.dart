@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:chori_connect/models/country_names.dart';
@@ -14,13 +13,6 @@ import 'package:chori_connect/widgets/glass.dart';
 import 'package:chori_connect/widgets/route_icons.dart';
 
 void main() {
-  // Without its font a flag is twice as wide as on a real screen.
-  setUpAll(
-    () => (FontLoader('TorCountryFlags')
-          ..addFont(rootBundle.load('assets/TwemojiCountryFlags.ttf')))
-        .load(),
-  );
-
   Future<void> show(WidgetTester tester, Widget child) => tester.pumpWidget(
     MaterialApp(
       theme: ChoriTheme.build(Brightness.dark),

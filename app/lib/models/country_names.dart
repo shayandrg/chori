@@ -2,6 +2,10 @@
 /// not a known one.
 String countryName(String code) => _names[code] ?? code;
 
+/// Whether [code] is a known country. Each of them has a picture in
+/// `assets/flags`.
+bool isCountry(String code) => _names.containsKey(code);
+
 // Unicode CLDR, https://cldr.unicode.org
 const _names = {
   'AC': 'Ascension Island',

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:chori_connect/models/models.dart';
@@ -9,13 +8,6 @@ import 'package:chori_connect/widgets/country_flag.dart';
 import 'package:chori_connect/widgets/route_icons.dart';
 
 void main() {
-  // Without its font a flag is twice as wide as on a real screen.
-  setUpAll(
-    () => (FontLoader('TorCountryFlags')
-          ..addFont(rootBundle.load('assets/TwemojiCountryFlags.ttf')))
-        .load(),
-  );
-
   /// The flags of the three boxes: this device, the route and the server.
   Future<List<String>> flags(
     WidgetTester tester, {
@@ -192,7 +184,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(CountryFlag).first,
-        matching: find.byType(Text),
+        matching: find.byType(Image),
       ),
       findsNothing,
     );

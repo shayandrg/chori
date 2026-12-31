@@ -1,5 +1,5 @@
 Twemoji Country Flags from country-flag-emoji-polyfill 0.1.10 (TalkJS).
-Font decompressed from WOFF2 to TrueType for Flutter. Artwork unchanged.
+The pictures in `flags` were drawn from that font, with a soft shadow added.
 
 ## License for the Code (MIT)
 
