@@ -1702,6 +1702,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
         },
         onStatus: (st) {
+          _coreAnswers();
           if (_linuxTunClient == null && !_linuxTunLost) _handleStatus(st);
         },
         onGeoDataStatus: (geo) {
@@ -1712,7 +1713,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         },
         onError: (err) {
           if (!mounted || _reviving) return;
-          _connectError = 'Event stream error: $err';
+          AppLog.add('Event stream: ${withoutToken('$err')}');
+          _connectError = _kCoreSilent;
           _scheduleUiRefresh();
         },
       );
@@ -2869,6 +2871,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  static const _kCoreSilent = 'chori-core does not answer. Trying again.';
+
+  void _coreAnswers() {
+    if (_connectError != _kCoreSilent) return;
+    _connectError = '';
+    _scheduleUiRefresh();
+  }
+
   bool _reviving = false;
 
   /// Replaces a core that died. After a VPN session the block it left behind
@@ -3054,14 +3064,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onChainFound: (_) {},
         onChainsSnapshot: (_) {},
         onStatus: (status) {
-          if (_linuxTunClient == client) _handleStatus(status);
+          if (_linuxTunClient != client) return;
+          _coreAnswers();
+          _handleStatus(status);
         },
         onConnectStage: _handleConnectStage,
         onWarpTest: _handleWarpTest,
         onVpnGateTest: _handleVpnGateTest,
         onError: (error) {
           if (_linuxTunClient != client || !mounted) return;
-          _connectError = 'Tunnel event stream error: $error';
+          AppLog.add('Tunnel event stream: ${withoutToken('$error')}');
+          _connectError = _kCoreSilent;
           _scheduleUiRefresh();
         },
       );
@@ -3088,7 +3101,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       throw StateError('Tunnel connection cancelled');
     }
     if (_status.connected) await _client!.disconnect();
-    _client!.moveTo(await _launcher.start());
+    await _client!.restartCore(_launcher.start);
     await _client!.setGeoDataConfig(_settings.geoDataConfig);
     if (!(await _client!.getStatus()).isElevated) {
       throw const MacHelperException(

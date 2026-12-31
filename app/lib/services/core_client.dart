@@ -44,6 +44,10 @@ class FirewallState {
       FirewallState(incoming: incoming && sharing, outgoing: outgoing);
 }
 
+/// An error of a [CoreClient] request holds its address, with the token.
+String withoutToken(String error) =>
+    error.replaceAll(RegExp(r'token=\w+'), 'token=...');
+
 class CoreClient {
   CoreClient(this.endpoint)
     : _http = HttpClient()..connectionTimeout = const Duration(seconds: 5);
@@ -55,12 +59,26 @@ class CoreClient {
   Timer? _sseReconnectTimer;
   bool _disposed = false;
   bool _listening = false;
+  bool _paused = false;
   int _sseRetryAttempt = 0;
   Future<void> Function()? _openEvents;
+
+  /// Restarts the core on purpose with [start], without an event stream error.
+  Future<void> restartCore(Future<DaemonEndpoint> Function() start) async {
+    var next = endpoint;
+    _paused = true;
+    try {
+      await _closeEvents();
+      next = await start();
+    } finally {
+      moveTo(next);
+    }
+  }
 
   /// Points this client, and its event stream, at a restarted core.
   void moveTo(DaemonEndpoint next) {
     endpoint = next;
+    _paused = false;
     _sseReconnectTimer?.cancel();
     _sseRetryAttempt = 0;
     if (_listening) unawaited(_openEvents?.call());
@@ -641,7 +659,7 @@ class CoreClient {
     late Future<void> Function() openSseStream;
 
     void scheduleReconnect() {
-      if (!_listening || _disposed) return;
+      if (!_listening || _paused || _disposed) return;
       if (_sseReconnectTimer?.isActive ?? false) return;
       final delaySec = (1 << _sseRetryAttempt).clamp(1, 10);
       if (_sseRetryAttempt < 4) _sseRetryAttempt++;
@@ -788,15 +806,13 @@ class CoreClient {
                   // Ignore malformed SSE event line
                 }
               },
-              onError: (err) {
-                onError(err);
-                scheduleReconnect();
-              },
+              // Only worth a message when the core does not answer again.
+              onError: (_) => scheduleReconnect(),
               onDone: scheduleReconnect,
               cancelOnError: true,
             );
       } catch (e) {
-        onError(e);
+        if (!_paused && !_disposed) onError(e);
         scheduleReconnect();
       }
     };
@@ -807,6 +823,10 @@ class CoreClient {
 
   Future<void> stopEvents() async {
     _listening = false;
+    await _closeEvents();
+  }
+
+  Future<void> _closeEvents() async {
     _sseReconnectTimer?.cancel();
     _sseReconnectTimer = null;
     await _sseSub?.cancel();
