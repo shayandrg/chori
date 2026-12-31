@@ -17,8 +17,9 @@ case "${1:-}" in
     install -d -m 0755 "/usr/local/lib/$name"
     install -o root -g root -m 0755 "$src" "$core.new"
     mv -f "$core.new" "$core"
-    # WARP and Psiphon in VPN mode run from the service, so their programs go along.
-    for helper in aether/aether psiphon/psiphon-tunnel-core; do
+    # These routes run from the service in VPN mode, so their programs go along.
+    for helper in aether/aether psiphon/psiphon-tunnel-core tor/tor tor/lyrebird tor/libcrypto.so.3 \
+      tor/libssl.so.3 tor/libevent-2.1.so.7 tor/pt_config.json tor/geoip tor/geoip6; do
       install -d -m 0755 "/usr/local/lib/$name/$(dirname "$helper")"
       install -o root -g root -m 0755 "$(dirname "$src")/$helper" "/usr/local/lib/$name/$helper.new"
       mv -f "/usr/local/lib/$name/$helper.new" "/usr/local/lib/$name/$helper"

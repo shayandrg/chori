@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/assist"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/server"
 	"github.com/choriconnect/chori-core/pkg/tun"
@@ -43,6 +44,9 @@ func main() {
 	defer safeClose()
 	dumpOnDisconnect(eng)
 
+	if err := assist.Serve(engine.RulesWithHelpers); err != nil {
+		fmt.Fprintf(os.Stderr, "rules for apps will not work in VPN mode: %v\n", err)
+	}
 	srv, err := server.Start(eng, *addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to start server: %v\n", err)

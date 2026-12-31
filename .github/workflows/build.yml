@@ -189,6 +189,11 @@ jobs:
           desktop-file-validate /usr/share/applications/dev.choriconnect.chori_connect.desktop
           test -x /usr/bin/chori
           test -x /opt/chori/chori-core
+          # Every route method needs its program in the package.
+          test -x /opt/chori/aether/aether
+          test -x /opt/chori/psiphon/psiphon-tunnel-core
+          test -x /opt/chori/tor/lyrebird
+          LD_LIBRARY_PATH=/opt/chori/tor /opt/chori/tor/tor --version
           # Two independent unprivileged sessions, with no interactive elevation.
           systemctl is-active chori-tunnel.socket
           timeout 30 sudo runuser -u "$(id -un)" -g sudo -- python3 scripts/linux/test-tunnel.py /run/chori-tunnel.sock

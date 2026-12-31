@@ -2,6 +2,7 @@ package xraywrap
 
 import (
 	"encoding/json"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestProcessRulesOnlyApplyInVPNModeAndNormalizeCasing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy mode build failed: %v", err)
 	}
-	if strings.Contains(string(proxyBytes), "discord.exe") {
+	if strings.Contains(string(proxyBytes), "discord") {
 		t.Fatal("process rules must NOT be active in System Proxy mode")
 	}
 	if !strings.Contains(string(proxyBytes), "domain:portal.corp.example") || !strings.Contains(string(proxyBytes), "domain:internal.net") {
@@ -124,7 +125,11 @@ func TestProcessRulesOnlyApplyInVPNModeAndNormalizeCasing(t *testing.T) {
 		t.Fatalf("tun mode build failed: %v", err)
 	}
 	vpnStr := string(vpnBytes)
-	if !strings.Contains(vpnStr, `"discord.exe"`) || !strings.Contains(vpnStr, `"Discord.exe"`) {
+	want := []string{`"discord.exe"`, `"Discord.exe"`}
+	if runtime.GOOS == "linux" {
+		want = []string{`(^|/)discord$`, `(^|/)Discord$`}
+	}
+	if !strings.Contains(vpnStr, want[0]) || !strings.Contains(vpnStr, want[1]) {
 		t.Fatalf("expected normalized process variants in TUN mode, got %s", vpnStr)
 	}
 	if _, err := core.LoadConfig("json", strings.NewReader(vpnStr)); err != nil {
@@ -263,5 +268,26 @@ search lan
 	got := parseResolvConfServers(conf)
 	if len(got) != 2 || got[0] != "192.168.1.1" || got[1] != "2001:4860:4860::8888" {
 		t.Fatalf("unexpected servers: %v", got)
+	}
+}
+
+func TestProgramPattern(t *testing.T) {
+	re := regexp.MustCompile(programPattern(NormalizeProcessPatterns([]string{"firefox", "/opt/My App (x)/run", "/opt/Antigravity/resources/"})))
+	for path, want := range map[string]bool{
+		"/snap/firefox/8863/usr/lib/firefox/firefox":  true,
+		"/snap/firefox/8863/usr/lib/firefox/crash":    false,
+		"/usr/bin/firefox-esr":                        false,
+		"/usr/bin/notfirefox":                         false,
+		"/opt/My App (x)/run":                         true,
+		"/home/me/opt/My App (x)/run":                 false,
+		"/opt/Antigravity/resources/bin/language_srv": true,
+		"/opt/Antigravity/chrome-sandbox":             false,
+		"":                                            false,
+		"/usr/bin/curl\n/usr/bin/bash\n/usr/lib/firefox/firefox\n/usr/lib/systemd/systemd": true,
+		"/usr/bin/curl\n/usr/bin/bash\n/usr/bin/gnome-shell":                               false,
+	} {
+		if re.MatchString(path) != want {
+			t.Errorf("%q: want %v", path, want)
+		}
 	}
 }

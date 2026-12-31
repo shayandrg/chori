@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -118,6 +119,31 @@ func NormalizeProcessPatterns(raw []string) []string {
 		}
 	}
 	return out
+}
+
+// programAttr carries a program's path to the routing rules on Linux, where the
+// VPN service cannot look it up as Xray does.
+const programAttr = "program"
+
+// startersAttr has the program and those that started it, one on each line. A
+// command in the terminal of a selected app uses the VPN like the app.
+const startersAttr = "program-starters"
+
+// programPattern matches the paths that Xray's own process rule would.
+func programPattern(processes []string) string {
+	var parts []string
+	for _, p := range processes {
+		quoted := regexp.QuoteMeta(strings.TrimSuffix(p, ".exe"))
+		switch {
+		case strings.HasSuffix(p, "/"):
+			parts = append(parts, "^"+quoted)
+		case strings.Contains(p, "/"):
+			parts = append(parts, "^"+quoted+"$")
+		default:
+			parts = append(parts, "(^|/)"+quoted+"$")
+		}
+	}
+	return "(?m)" + strings.Join(parts, "|")
 }
 
 func capitalizeFirst(s string) string {
@@ -438,7 +464,15 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 				m["ip"] = cidrs
 			}
 			if len(processes) > 0 {
-				m["process"] = processes
+				if runtime.GOOS == "linux" {
+					attr := programAttr
+					if r.ID == SelectedAppsRule {
+						attr = startersAttr
+					}
+					m["attrs"] = map[string]string{attr: programPattern(processes)}
+				} else {
+					m["process"] = processes
+				}
 			}
 			if ports != "" {
 				m["port"] = ports

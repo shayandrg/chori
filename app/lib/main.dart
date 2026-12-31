@@ -1510,11 +1510,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _schedulePersistState();
           _maybeAutoConnectOrSwitchDuringScan();
         },
-        onTorScan: (progress) {
-          if (mounted && _torScanPending) {
-            setState(() => _torProgress = progress);
-          }
-        },
+        onTorScan: _handleTorScan,
         onConnectStage: _handleConnectStage,
         onWarpTest: _handleWarpTest,
         onVpnGateTest: _handleVpnGateTest,
@@ -2920,6 +2916,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onStatus: (status) {
           if (_linuxTunClient == client) _handleStatus(status);
         },
+        onTorScan: _handleTorScan,
         onConnectStage: _handleConnectStage,
         onWarpTest: _handleWarpTest,
         onVpnGateTest: _handleVpnGateTest,
@@ -2934,6 +2931,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _linuxTunLauncher.stop();
       rethrow;
     }
+  }
+
+  Future<void>? _linuxTunOpening;
+
+  /// The VPN service has its own Tor folder. A scan there leaves it the relay
+  /// list and the relays that answer, which the next connection starts from.
+  Future<void> _openLinuxTunnelForScan() async {
+    if (!Platform.isLinux ||
+        widget.clientOverride != null ||
+        _status.connected ||
+        _linuxTunLost) {
+      return;
+    }
+    try {
+      await _prepareLinuxConnection(TunnelMode.tun, _connectEpoch);
+    } catch (_) {
+      // The scan works without the service. Connecting reports what is wrong.
+    }
+  }
+
+  void _handleTorScan(TorScanProgress progress) {
+    if (!mounted || !_torScanPending) return;
+    setState(() => _torProgress = progress);
   }
 
   void _handleConnectStage(String stage) {
@@ -3068,6 +3088,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         EngineStatus st;
         if (Platform.isLinux && widget.clientOverride == null) {
+          await _linuxTunOpening;
           await _prepareLinuxConnection(nextMode.transport, startEpoch);
           if (nextMode.transport == TunnelMode.tun) {
             await _client!.disableProxyForVpn();
@@ -3681,8 +3702,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _scanTor({bool inFullScan = false}) async {
-    final client = _client;
-    if (client == null ||
+    if (_client == null ||
         _connectInFlight ||
         _torScanPending ||
         (_anyRouteScanRunning && !inFullScan) ||
@@ -3695,6 +3715,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _torProgress = null;
     });
     try {
+      if (_selectedMode.transport == TunnelMode.tun) {
+        await (_linuxTunOpening = _openLinuxTunnelForScan());
+      }
+      final client = _linuxTunClient ?? _client;
+      if (client == null || _disposed) return;
       final result = await client.scanTor(
         mainConfigUri: _settings.mainConfigUri,
         limit: _settings.maxTorScans,
@@ -3956,7 +3981,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _cancelTorScan() async {
     try {
-      await _client?.stopTorScan();
+      await (_linuxTunClient ?? _client)?.stopTorScan();
     } catch (e) {
       if (mounted) setState(() => _connectError = e.toString());
     }
@@ -4950,7 +4975,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             psiphonRoute: _status.connected ? _status.psiphonRoute : null,
             selectedWarpVariant: _warpVariant,
             torResult: _torResult,
-            loadTorCircuits: _client?.torCircuits,
+            loadTorCircuits: (_linuxTunClient ?? _client)?.torCircuits,
             torDestination: MainConfigPreset.fromUri(_settings.mainConfigUri).label,
             activeTor: _activeTor,
             torError: _torScanError.isEmpty && _routeMode == RouteMode.tor
