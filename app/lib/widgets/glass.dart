@@ -396,6 +396,15 @@ class _GlassRimShape extends OutlinedBorder {
 
   @override
   ShapeBorder scale(double t) => _GlassRimShape(look, radius * t);
+
+  // Without this every rebuild looks like a new shape, and each button then
+  // draws 200 ms of animation that changes nothing.
+  @override
+  bool operator ==(Object other) =>
+      other is _GlassRimShape && other.look == look && other.radius == radius;
+
+  @override
+  int get hashCode => Object.hash(look, radius);
 }
 
 Color glassFillColor(BuildContext context) => glassIsSolid(context)

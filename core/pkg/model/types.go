@@ -8,6 +8,17 @@ const PlaceholderConfigURI = "vless://11111111-1111-4111-8111-111111111111@main.
 // without them.
 const OpenerSTUN = "stun"
 
+// HelloOpenSSL is a TLS handshake like the one of OpenSSL programs. Some
+// networks in Iran drop a split handshake only when it looks like a browser's.
+const HelloOpenSSL = "openssl"
+
+// What is wrong with a live connection.
+const (
+	TroubleOffline = "offline" // this device has no internet, so no route would work
+	TroubleDead    = "dead"    // the internet works, and nothing comes back through the route
+	TroubleWeak    = "weak"    // the same, but next to nothing
+)
+
 // TunnelMode controls how OS traffic enters the Xray core.
 type TunnelMode string
 
@@ -24,6 +35,7 @@ type FragmentConfig struct {
 	Length   string `json:"length,omitempty"`   // TCP: e.g. "10-20"
 	Interval string `json:"interval,omitempty"` // TCP: e.g. "1-3"
 	TLSMode  string `json:"tlsMode,omitempty"`  // TLS: "sni_split", "sni_before", "record_16", ...
+	Hello    string `json:"hello,omitempty"`    // TLS: HelloOpenSSL, or "" for the node's own fingerprint
 }
 
 // ConfigNode is a normalized outbound proxy node parsed from a share URI.
@@ -178,6 +190,19 @@ type SavedRetestRequest struct {
 	SpeedWorkers   int              `json:"speedWorkers,omitempty"`
 	PingTimeoutMs  int              `json:"pingTimeoutMs,omitempty"`
 	SpeedTimeoutMs int              `json:"speedTimeoutMs,omitempty"`
+}
+
+type RoutePickRequest struct {
+	Items         []ProxyChainItem `json:"items"` // best first
+	MainConfigURI string           `json:"mainConfigUri"`
+	TestURL       string           `json:"testUrl,omitempty"`
+}
+
+// RoutePickResult has the ID of the route that works, or none, and the IDs of
+// those that failed on the way to it.
+type RoutePickResult struct {
+	ID     string   `json:"id"`
+	Failed []string `json:"failed"`
 }
 
 // SavedRetestResult reports the outcome of re-testing a single saved item.
@@ -338,6 +363,7 @@ type EngineStatus struct {
 	DownlinkBytes       int64      `json:"downlinkBytes"`
 	UplinkBytesPerSec   int64      `json:"uplinkBytesPerSec"`
 	DownlinkBytesPerSec int64      `json:"downlinkBytesPerSec"`
+	Trouble             string     `json:"trouble,omitempty"` // one of the Trouble constants, or "" when traffic flows
 	Error               string     `json:"error,omitempty"`
 
 	TorResult *TorResult `json:"torResult,omitempty"`

@@ -228,6 +228,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ({bool isCdn, bool isFragment, ProxyChainItem item})? _activeConnectedTarget;
   bool _wasConnected = false;
   bool _busyConnecting = false;
+
+  /// When a route last failed or passed outside a scan, see [_routeKey].
+  final Map<String, int> _failedAt = {};
+  final Map<String, int> _passedAt = {};
+
+  /// Older test results say little, because the network changed since.
+  int _troubleAt = 0;
+
+  /// Auto picked the live route, and not the user.
+  bool _autoChoseLive = false;
+
+  RouteSearch? _search;
+  bool _finding = false;
+  int _searchTries = 0;
+  Timer? _searchAgain;
+  Timer? _calm;
+  RouteMode? _ownScan;
+  DateTime? _bridgesSearchedAt;
   bool _disconnecting = false;
   bool _connectInFlight = false;
 
@@ -471,6 +489,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settingsEffectTimer?.cancel();
     _persistDebounceTimer?.cancel();
     _uiCoalesceTimer?.cancel();
+    _searchAgain?.cancel();
+    _calm?.cancel();
     if (Platform.isAndroid) _tile.setMethodCallHandler(null);
     _updates.dispose();
     _statusNotifier.dispose();
@@ -626,6 +646,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? _selectedMode
         : _status.mode;
     final state = switch (light) {
+      _ when _status.connected && _status.trouble == RouteTrouble.offline =>
+        'No internet',
+      _ when light == LightStatus.finding && _routeStuck => 'Route not working',
       LightStatus.off => _disconnecting ? 'Disconnecting' : 'Not connected',
       LightStatus.finding => _busyConnecting ? 'Connecting' : 'Finding a route',
       LightStatus.blocked => 'Traffic blocked',
@@ -731,14 +754,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ProxyChainItem? _fastestAvailableBridge() {
     final all = [..._savedChains, ..._chains];
     if (all.isEmpty) return null;
-    all.sort(compareBridgesFastest);
+    all.sort(_compareLiveFastest);
     return all.first;
   }
 
   ProxyChainItem? _fastestAvailableCdn() {
     final all = [..._savedCdnItems, ..._cdnItems];
     if (all.isEmpty) return null;
-    all.sort(compareBridgesFastest);
+    all.sort(_compareLiveFastest);
     return all.first;
   }
 
@@ -752,7 +775,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ProxyChainItem? _fastestAvailableFragment() {
     final all = [..._savedFragmentItems, ..._fragmentItems];
     if (all.isEmpty) return null;
-    all.sort(compareBridgesFastest);
+    all.sort(_compareLiveFastest);
     return all.first;
   }
 
@@ -767,7 +790,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (bridge != null) (isCdn: false, isFragment: false, item: bridge),
     ];
     if (candidates.isEmpty) return null;
-    candidates.sort((a, b) => compareBridgesFastest(a.item, b.item));
+    candidates.sort((a, b) => _compareLiveFastest(a.item, b.item));
     return candidates.first;
   }
 
@@ -829,6 +852,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (bridge != null) {
       return (isCdn: false, isFragment: false, item: bridge);
     }
+    final managed = switch (_liveMethod) {
+      RouteMode.warp => ProxyChainItem.warpRoute(
+        _status.warpRoute?.variant ?? '',
+        label: _status.activeLabel,
+      ),
+      RouteMode.psiphon => ProxyChainItem.psiphon,
+      RouteMode.vpnGate => _vpnGateTests.route(_status.vpnGateRelay),
+      RouteMode.tor => _activeTor ?? ProxyChainItem.tor,
+      _ => null,
+    };
+    if (managed != null) {
+      return (isCdn: false, isFragment: false, item: managed);
+    }
     return _activeConnectedTarget;
   }
 
@@ -886,6 +922,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         return _fastestOverallTarget();
     }
+  }
+
+  /// The method of the live route, which differs from the picked one in Auto.
+  RouteMode get _liveMethod {
+    final id = _status.activeChainId;
+    if (id == ProxyChainItem.warp.hop.id) return RouteMode.warp;
+    if (id == ProxyChainItem.psiphon.hop.id) return RouteMode.psiphon;
+    if (id == ProxyChainItem.vpnGate.hop.id) return RouteMode.vpnGate;
+    if (id == ProxyChainItem.tor.hop.id) return RouteMode.tor;
+    if (_activeStatusIsCdn) return RouteMode.cdn;
+    if (_activeStatusIsFragment) return RouteMode.fragment;
+    return RouteMode.bridge;
   }
 
   /// The Tor method carrying traffic now, or null when Tor is not in use.
@@ -1815,6 +1863,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _startScan({List<ProxyChainItem> items = const []}) async {
     if (_client == null) return;
+    _ownScan = null;
     final bool isRetest = items.isNotEmpty;
     setState(() {
       if (!isRetest) {
@@ -1877,6 +1926,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _startCdnScan({List<ProxyChainItem> items = const []}) async {
     if (_client == null) return;
+    _ownScan = null;
     final bool isRetest = items.isNotEmpty;
     setState(() {
       if (!isRetest) {
@@ -1940,6 +1990,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     List<ProxyChainItem> items = const [],
   }) async {
     if (_client == null) return;
+    _ownScan = null;
     final bool isRetest = items.isNotEmpty;
     setState(() {
       if (!isRetest) {
@@ -2548,7 +2599,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _isRetestingAll;
 
   void _maybeAutoConnectOrSwitchDuringScan() {
-    if (!mounted || _disposed) return;
+    if (!mounted || _disposed || _finding) return;
     if (!_anyRouteScanRunning) return;
     if (_routeMode != RouteMode.auto && _status.connected) return;
 
@@ -2576,12 +2627,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     final current = _targetForActiveStatus();
-    final int currentSpeed = current?.item.speedBytesPerSec ?? 0;
+    final int currentSpeed = current == null || _isDead(current.item)
+        ? 0
+        : current.item.speedBytesPerSec;
     final int thresholdSpeed = math.max(
       currentSpeed,
       _connectInFlight ? _inFlightTargetSpeed : 0,
     );
     if (fastest.item.speedBytesPerSec <= thresholdSpeed) return;
+    if (_isDead(fastest.item)) return;
 
     final bool sameItem =
         fastest.item.hop.id == _status.activeChainId &&
@@ -2601,18 +2655,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _maybeSwitchAutoToFasterAfterScan() {
-    if (!mounted || _disposed) return;
+    if (!mounted || _disposed || _finding) return;
     if (_routeMode != RouteMode.auto || !_status.connected) return;
     final fastest = _fastestOverallTarget();
     if (fastest == null) return;
 
     final current = _targetForActiveStatus();
-    final int currentSpeed = current?.item.speedBytesPerSec ?? 0;
+    final int currentSpeed = current == null || _isDead(current.item)
+        ? 0
+        : current.item.speedBytesPerSec;
     final int thresholdSpeed = math.max(
       currentSpeed,
       _connectInFlight ? _inFlightTargetSpeed : 0,
     );
     if (fastest.item.speedBytesPerSec <= thresholdSpeed) return;
+    if (_isDead(fastest.item)) return;
 
     final bool sameItem =
         fastest.item.hop.id == _status.activeChainId &&
@@ -2629,6 +2686,375 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         rollbackMode: _selectedMode,
       ),
     );
+  }
+
+  String _routeKey(ProxyChainItem route) => '${route.hop.id}/${route.variant}';
+
+  /// Whether the route failed and has not passed a test since.
+  bool _isDead(ProxyChainItem route) {
+    final key = _routeKey(route);
+    final since = math.max(_troubleAt, _failedAt[key] ?? 0);
+    return since > 0 &&
+        math.max(route.testedAt, _passedAt[key] ?? 0) <= since;
+  }
+
+  int _compareLiveFastest(ProxyChainItem a, ProxyChainItem b) {
+    final dead = _isDead(a);
+    if (dead != _isDead(b)) return dead ? 1 : -1;
+    return compareBridgesFastest(a, b);
+  }
+
+  bool get _autoNeedsRoute =>
+      _routeMode == RouteMode.auto &&
+      _status.connected &&
+      _status.trouble.isRouteFault;
+
+  /// Bridges come last. That scan sends thousands of handshakes to an exit
+  /// server that all users share.
+  static final List<RouteMode> _searchOrder = [
+    RouteMode.cdn,
+    RouteMode.fragment,
+    RouteMode.warp,
+    RouteMode.psiphon,
+    RouteMode.vpnGate,
+    if (kTorSupported) RouteMode.tor,
+    RouteMode.bridge,
+  ];
+
+  /// Starts a search when Auto's route fails, and ends one that is not needed.
+  void _followTrouble() {
+    if (_autoNeedsRoute) {
+      _calm?.cancel();
+      _calm = null;
+      unawaited(_findRoute());
+      return;
+    }
+    if (!_status.connected) {
+      _searchTries = 0;
+    } else if (_searchTries > 0) {
+      _calm ??= Timer(const Duration(minutes: 3), () {
+        _searchTries = 0;
+        _calm = null;
+      });
+    }
+    _searchAgain?.cancel();
+    if (!_finding && _search != null) {
+      _search = null;
+      _scheduleUiRefresh();
+    }
+  }
+
+  void _showSearch(RouteSearch search) {
+    if (!mounted || _disposed) return;
+    setState(() => _search = search);
+    _syncTrayState();
+  }
+
+  void _searchLater() {
+    final wait = Duration(minutes: math.min(1 << _searchTries, 15));
+    _searchAgain?.cancel();
+    _searchAgain = Timer(wait, () => _findRoute(now: true));
+    _showSearch(RouteSearch(nextAt: DateTime.now().add(wait)));
+  }
+
+  /// Replaces Auto's route: first with another one of the same method, then
+  /// with one of the other methods. Each gets a quick test of the routes chori
+  /// knows, then a scan. The old route stays up meanwhile, so that the VPN
+  /// never opens.
+  Future<void> _findRoute({bool now = false}) async {
+    if (_finding ||
+        !_autoNeedsRoute ||
+        _connectInFlight ||
+        _disconnecting ||
+        _shuttingDown) {
+      return;
+    }
+    if (now) _searchAgain?.cancel();
+    if (_searchAgain?.isActive ?? false) return;
+    // Routes that keep dying must not turn into scans without an end.
+    if (!now && _searchTries > 3) return _searchLater();
+    _finding = true;
+    _searchTries++;
+    final since = DateTime.now().millisecondsSinceEpoch;
+    final epoch = _connectEpoch;
+    final dead = _status.activeChainId;
+    final current = _targetForActiveStatus()?.item;
+    final order = [
+      _liveMethod,
+      ..._searchOrder.where((method) => method != _liveMethod),
+    ];
+    _troubleAt = since;
+    if (current != null) _failedAt[_routeKey(current)] = since;
+    bool wanted() =>
+        mounted &&
+        !_disposed &&
+        _autoNeedsRoute &&
+        !_connectInFlight &&
+        !_disconnecting &&
+        _connectEpoch == epoch &&
+        _status.activeChainId == dead;
+    AppLog.add(
+      'Auto: ${_status.activeLabel} is ${_status.trouble.name}, '
+      'testing ${order.map((method) => method.label).join(', ')}',
+    );
+    try {
+      final own = _ownScan;
+      if (own != null && _scanProgressOf(own).running) {
+        await _stopMethodScan(own);
+      }
+      bool othersTest() =>
+          _anyRouteScanRunning ||
+          _directSpeed.running ||
+          _routeTestRunning ||
+          _torScanPending;
+      if (othersTest()) _showSearch(const RouteSearch());
+      while (wanted() && othersTest()) {
+        final next = _freshRoute(null, since);
+        if (next != null && await _moveTo(next)) return;
+        await Future<void>.delayed(_searchTick);
+      }
+      for (final (i, method) in order.indexed) {
+        if (!wanted()) return;
+        _showSearch(RouteSearch(method: method));
+        // A quick test also passes on a route that is nearly stuck.
+        if (i < 2 && _status.trouble == RouteTrouble.dead) {
+          final next = await _pickLiveRoute(
+            i == 0 ? [method] : order.sublist(1),
+            since,
+          );
+          if (!wanted()) return;
+          if (next != null && await _moveTo(next)) return;
+        }
+        if (method == RouteMode.bridge) {
+          final last = _bridgesSearchedAt;
+          final start = DateTime.now();
+          if (last != null &&
+              start.difference(last) < const Duration(minutes: 30)) {
+            continue;
+          }
+          _bridgesSearchedAt = start;
+        }
+        if (!await _searchMethod(method, since, wanted)) return;
+      }
+      AppLog.add('Auto: no method has a route that works');
+    } catch (e) {
+      AppLog.add('Auto could not look for another route: $e');
+    } finally {
+      _finding = false;
+      if (mounted && !_disposed) {
+        if (_autoNeedsRoute && !_connectInFlight) {
+          _searchLater();
+        } else {
+          _search = null;
+          _scheduleUiRefresh();
+          _syncTrayState();
+          _followTrouble();
+        }
+      }
+    }
+  }
+
+  static const _searchTick = Duration(milliseconds: 300);
+
+  ScanProgress _scanProgressOf(RouteMode method) => switch (method) {
+    RouteMode.cdn => _cdnProgress,
+    RouteMode.fragment => _fragmentProgress,
+    RouteMode.bridge => _progress,
+    _ => const ScanProgress(),
+  };
+
+  Future<void> _stopMethodScan(RouteMode method) async {
+    try {
+      await switch (method) {
+        RouteMode.cdn => _client?.stopCdnScan(),
+        RouteMode.fragment => _client?.stopFragmentScan(),
+        RouteMode.bridge => _client?.stopScan(),
+        RouteMode.tor => _cancelTorScan(),
+        _ => _cancelStart(),
+      };
+    } catch (_) {}
+  }
+
+  /// Scans one method and moves to the first route that passes. Returns false
+  /// if the search is over, either way.
+  Future<bool> _searchMethod(
+    RouteMode method,
+    int since,
+    bool Function() wanted,
+  ) async {
+    final (list, changed) = switch (method) {
+      RouteMode.cdn => (_cdnItems, _invalidateCdnCaches),
+      RouteMode.fragment => (_fragmentItems, _invalidateFragCaches),
+      RouteMode.bridge => (_chains, _invalidateBridgeCaches),
+      _ => (null, null),
+    };
+    final known = [...?list];
+    final direct = method == RouteMode.cdn || method == RouteMode.fragment;
+    final limit = direct
+        ? const Duration(seconds: 75)
+        : const Duration(minutes: 2);
+
+    var starting = true;
+    unawaited(
+      switch (method) {
+        RouteMode.cdn => _startCdnScan(),
+        RouteMode.fragment => _startFragmentScan(),
+        RouteMode.bridge => _startScan(),
+        RouteMode.warp => _testWarp(),
+        RouteMode.psiphon => _testPsiphon(),
+        RouteMode.vpnGate => _testVpnGate(),
+        _ => _scanTor(),
+      }.whenComplete(() => starting = false),
+    );
+    if (list != null) _ownScan = method;
+
+    var moved = false;
+    var stopping = false;
+    var left = limit;
+    while (starting || _scanProgressOf(method).running) {
+      final next = wanted() ? _freshRoute(method, since) : null;
+      if (next != null && direct) {
+        // The scan goes on, and Auto takes a faster route if it finds one.
+        if (await _moveTo(next)) return false;
+      } else if (!stopping &&
+          (next != null || !wanted() || left <= Duration.zero)) {
+        stopping = true;
+        left = const Duration(seconds: 10);
+        await _stopMethodScan(method);
+      } else if (stopping && left <= Duration.zero) {
+        break;
+      }
+      await Future<void>.delayed(_searchTick);
+      left -= _searchTick;
+    }
+    if (!mounted || _disposed) return false;
+    if (wanted()) {
+      final next = _freshRoute(method, since);
+      moved = next != null && await _moveTo(next);
+    }
+    if (!mounted || _disposed) return false;
+    // Routes from before may work again, and this scan did not replace them.
+    if (list != null && (stopping || list.isEmpty)) {
+      final ids = {for (final route in list) route.hop.id};
+      list.addAll(known.where((route) => !ids.contains(route.hop.id)));
+      changed!();
+      _scheduleUiRefresh();
+      _persistState();
+    }
+    final stoppedByUser =
+        !stopping && _scanProgressOf(method).phase == 'stopped';
+    return !moved && !stoppedByUser;
+  }
+
+  /// The fastest route of [method] that passed a test after [since], or of any
+  /// scan when [method] is null.
+  ProxyChainItem? _freshRoute(RouteMode? method, int since) {
+    final routes = [
+      for (final route in _knownRoutes(
+        method == null
+            ? const [RouteMode.cdn, RouteMode.fragment, RouteMode.bridge]
+            : [method],
+      ))
+        if (route.testedAt > since &&
+            route.speedBytesPerSec > 0 &&
+            !_isDead(route) &&
+            (route.hasHelper ||
+                route.isTor ||
+                route.hop.id != _status.activeChainId))
+          route,
+    ]..sort(compareBridgesFastest);
+    return routes.firstOrNull;
+  }
+
+  Iterable<ProxyChainItem> _knownRoutes(List<RouteMode> methods) sync* {
+    for (final method in methods) {
+      yield* switch (method) {
+        RouteMode.cdn => _savedCdnItems.followedBy(_cdnItems),
+        RouteMode.fragment => _savedFragmentItems.followedBy(_fragmentItems),
+        RouteMode.bridge => _savedChains.followedBy(_chains),
+        RouteMode.warp => _warpTests.working,
+        RouteMode.psiphon => [?_psiphonTest.working],
+        RouteMode.vpnGate => _vpnGateTests.working,
+        RouteMode.tor => [?_torResult],
+        RouteMode.auto => const [],
+      };
+    }
+  }
+
+  Future<bool> _moveTo(ProxyChainItem route) async {
+    final direct = route.isCdn || route.isFragment;
+    AppLog.add('Auto: moving to ${route.label}');
+    await _connectBridge(
+      route.isVpnGate ? _vpnGateTests.route(route.relays.firstOrNull) : route,
+      _selectedMode,
+      direct: direct,
+      rollbackChain: _targetForActiveStatus()?.item,
+      rollbackMode: _selectedMode,
+    );
+    if (!mounted || _disposed) return false;
+    if (_status.connected &&
+        _status.trouble == RouteTrouble.none &&
+        _status.activeChainId == route.hop.id) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'The last route stopped working. Now using '
+              '${_liveMethod.label}: ${route.label}',
+            ),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      return true;
+    }
+    _failedAt[_routeKey(route)] = DateTime.now().millisecondsSinceEpoch;
+    setState(_clearConnectErrorLocked);
+    return false;
+  }
+
+  /// Sends one small request through the best known routes of [methods], and
+  /// returns the first that answers. Managed methods have no such test.
+  Future<ProxyChainItem?> _pickLiveRoute(
+    List<RouteMode> methods,
+    int since,
+  ) async {
+    final perKind = methods.length == 1 ? 8 : 4;
+    int failed(ProxyChainItem route) => _failedAt[_routeKey(route)] ?? 0;
+    final kinds = [
+      for (final method in methods)
+        if (!method.isManaged)
+          {
+            for (final route in _knownRoutes([method]))
+              if (failed(route) < since) route.hop.id: route,
+          }.values.toList()
+            // The ones that failed last time wait, so each search tries others.
+            ..sort((a, b) {
+              final order = failed(a).compareTo(failed(b));
+              return order != 0 ? order : compareBridgesFastest(a, b);
+            }),
+    ]..removeWhere((kind) => kind.isEmpty);
+    final routes = [
+      for (var i = 0; i < perKind; i++)
+        for (final kind in kinds)
+          if (i < kind.length) kind[i],
+    ];
+    if (routes.isEmpty) return null;
+    final result = await _client!.pickRoute(
+      items: routes,
+      mainConfigUri: _settings.mainConfigUri,
+    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    ProxyChainItem? picked;
+    for (final route in routes) {
+      if (route.hop.id == result.id) {
+        picked = route;
+        _passedAt[_routeKey(route)] = now + 1;
+      } else if (result.failed.contains(route.hop.id)) {
+        _failedAt[_routeKey(route)] = now;
+      }
+    }
+    return picked;
   }
 
   ProxyChainItem? _findChainById(String id) {
@@ -2796,6 +3222,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.killSwitchActive != st.killSwitchActive ||
         _status.killSwitchLocked != st.killSwitchLocked ||
         _status.isElevated != st.isElevated ||
+        _status.trouble != st.trouble ||
         _status.error != st.error;
     _dropBlockError(st);
     _status = st;
@@ -2829,6 +3256,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _persistState();
     }
     _syncTrayState();
+    _followTrouble();
   }
 
   /// Removes the reason for a block that is over in [next].
@@ -3441,6 +3869,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _status = st;
           if (otherServer && _vpnGateRelay != null) _vpnGateRelay = used;
           if (st.connected) {
+            _autoChoseLive = _routeMode == RouteMode.auto;
             if (scanTor) _torResult = st.torResult;
             _activeConnectedTarget = (
               isCdn: nextDirect && !nextTarget.isFragment,
@@ -3451,6 +3880,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ? ProxyChainItem.warpRoute(
                       nextTarget.warpVariant,
                       label: st.activeLabel,
+                      speedBytesPerSec: nextTarget.speedBytesPerSec,
+                      testedAt: nextTarget.testedAt,
                     )
                   : nextTarget,
             );
@@ -3532,7 +3963,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _wasConnected = _status.connected ||
               _status.killSwitchLocked && _status.mode == TunnelMode.tun;
           if (_status.connected) {
-            if (_status.activeChainId == ProxyChainItem.tor.hop.id) {
+            if (_autoChoseLive && _liveMethod.isManaged) {
+              _routeMode = RouteMode.auto;
+            } else if (_status.activeChainId == ProxyChainItem.tor.hop.id) {
               _routeMode = RouteMode.tor;
             } else if (_status.activeChainId == ProxyChainItem.warp.hop.id) {
               _routeMode = RouteMode.warp;
@@ -3615,6 +4048,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         _routingUiTick.value++;
         _syncTrayState();
+        _followTrouble();
       }
       break;
     }
@@ -3880,6 +4314,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       _persistState();
       _syncTrayState();
+      _followTrouble();
     } catch (e) {
       _disconnecting = false;
       if (!mounted) return;
@@ -4368,6 +4803,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     _persistState();
 
+    // The fastest route on paper may be dead too, so Auto tests first.
+    if (_autoNeedsRoute && !_connectInFlight) {
+      _searchTries = 0;
+      return _findRoute(now: true);
+    }
     final nextTarget = mode == RouteMode.auto
         ? _fastestOverallTarget()
         : mode == RouteMode.vpnGate
@@ -5003,11 +5443,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// The route failed and chori is not testing others now.
+  bool get _routeStuck =>
+      !_busyConnecting &&
+      _status.connected &&
+      _status.trouble.isRouteFault &&
+      (_search == null || _search!.nextAt != null);
+
   /// One status for the window's light, from the same facts the Connect
   /// title uses.
   LightStatus get _lightStatus {
     if (_disconnecting) return LightStatus.off;
-    if (_status.connected && !_busyConnecting) return LightStatus.on;
+    if (_status.connected && !_busyConnecting) {
+      return _status.trouble == RouteTrouble.none
+          ? LightStatus.on
+          : LightStatus.finding;
+    }
     if (!_status.connected && _status.killSwitchLocked && !_busyConnecting) {
       return LightStatus.blocked;
     }
@@ -5314,6 +5765,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onRouteModeChanged: _onRouteModeChanged,
               onToggleConnect: _toggleConnect,
               onStopBlocking: _disconnect,
+              search: _search,
+              onFindRoute: () => unawaited(
+                _routeMode == RouteMode.auto
+                    ? _findRoute(now: true)
+                    : _onRouteModeChanged(RouteMode.auto),
+              ),
               torProgress: _torScanPending ? _torProgress : null,
               // The end of Scan all must not hide a live connection.
               onStopTor: !_torScanPending || _scanningAll && _status.connected

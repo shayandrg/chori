@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'glass.dart';
 import 'glass_split_button.dart';
+import 'slow_ticker.dart';
 import 'tor_circuit_dialog.dart';
 
 enum ChainSortMode { fastest, orderFound }
@@ -1491,7 +1492,9 @@ class _ScanStatusLine extends StatelessWidget {
           const SizedBox(height: 6),
           ClipRRect(
             borderRadius: BorderRadius.circular(2),
-            child: LinearProgressIndicator(value: fraction, minHeight: 3),
+            child: SlowProgress(
+              child: LinearProgressIndicator(value: fraction, minHeight: 3),
+            ),
           ),
         ],
       );

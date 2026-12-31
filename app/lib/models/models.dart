@@ -226,6 +226,33 @@ enum RouteMode {
   }
 }
 
+/// What the core found wrong with a live connection. The names are its own.
+enum RouteTrouble {
+  none,
+
+  /// This device has no internet, so another route would not help.
+  offline,
+
+  /// The internet works, and nothing comes back through the route.
+  dead,
+
+  /// The same, but a little comes back.
+  weak;
+
+  bool get isRouteFault => this == dead || this == weak;
+}
+
+/// How Auto's search for a route that works is going.
+class RouteSearch {
+  const RouteSearch({this.method, this.nextAt});
+
+  /// The method being tested. Null while a scan of the user runs.
+  final RouteMode? method;
+
+  /// When the next search starts, once one has found nothing.
+  final DateTime? nextAt;
+}
+
 enum CloseButtonBehavior {
   minimizeToTray(
     'minimize_to_tray',
@@ -1232,7 +1259,8 @@ class ProxyChainItem {
     final layer = (frag['layer'] as String?)?.toLowerCase() ?? '';
     if (layer == 'tls') {
       final mode = (frag['tlsMode'] as String?) ?? '';
-      return switch (mode) {
+      final hello = frag['hello'] == 'openssl' ? ' · OpenSSL' : '';
+      final split = switch (mode) {
         'sni_split' => 'SNI Split',
         'sni_before' => 'Before SNI',
         'record_16' => '16B Records',
@@ -1241,6 +1269,7 @@ class ProxyChainItem {
         'record_128' => '128B Records',
         _ => mode,
       };
+      return '$split$hello';
     }
     if (layer == 'tcp') {
       final packets = (frag['packets'] as String?) ?? '';
@@ -1553,6 +1582,7 @@ class EngineStatus {
     this.downlinkBytes = 0,
     this.uplinkBytesPerSec = 0,
     this.downlinkBytesPerSec = 0,
+    this.trouble = RouteTrouble.none,
     this.error = '',
   });
 
@@ -1578,6 +1608,8 @@ class EngineStatus {
   final int downlinkBytes;
   final int uplinkBytesPerSec;
   final int downlinkBytesPerSec;
+
+  final RouteTrouble trouble;
   final String error;
 
   factory EngineStatus.fromJson(Map<String, dynamic> json) {
@@ -1623,6 +1655,8 @@ class EngineStatus {
       downlinkBytes: (json['downlinkBytes'] as num?)?.toInt() ?? 0,
       uplinkBytesPerSec: (json['uplinkBytesPerSec'] as num?)?.toInt() ?? 0,
       downlinkBytesPerSec: (json['downlinkBytesPerSec'] as num?)?.toInt() ?? 0,
+      trouble: RouteTrouble.values.asNameMap()[json['trouble']] ??
+          RouteTrouble.none,
       error: (json['error'] as String?) ?? '',
     );
   }

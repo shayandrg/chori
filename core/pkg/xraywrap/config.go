@@ -117,6 +117,11 @@ func BuildOutboundMap(node model.ConfigNode, tag string, dialerProxy string, res
 		return nil, fmt.Errorf("unsupported protocol: %s", node.Protocol)
 	}
 
+	if dialerProxy != "" && UsesOpenSSLHello(node) {
+		// The hop does the TLS, see WrapFragmentHop.
+		host = defaultStr(host, TLSServerName(node))
+		node.TLS = ""
+	}
 	stream, err := buildStreamSettings(node, host, dialerProxy, sockMark, bindIface)
 	if err != nil {
 		return nil, err
@@ -290,20 +295,7 @@ func buildStreamSettings(node model.ConfigNode, host, dialerProxy string, sockMa
 	switch sec {
 	case "tls":
 		stream["security"] = "tls"
-		tlsCfg := map[string]interface{}{
-			"allowInsecure": node.Insecure,
-		}
-		if name := TLSServerName(node); name != "" {
-			tlsCfg["serverName"] = name
-		}
-		if node.ALPN != "" {
-			tlsCfg["alpn"] = splitTrim(node.ALPN)
-		}
-		if node.Fingerprint != "" {
-			tlsCfg["fingerprint"] = node.Fingerprint
-		}
-		pinCertificate(tlsCfg, node)
-		stream["tlsSettings"] = tlsCfg
+		stream["tlsSettings"] = tlsSettings(node)
 	case "reality":
 		stream["security"] = "reality"
 		fp := node.Fingerprint
@@ -336,6 +328,23 @@ func buildStreamSettings(node model.ConfigNode, host, dialerProxy string, sockMa
 	stream["sockopt"] = sockopt
 
 	return stream, nil
+}
+
+func tlsSettings(node model.ConfigNode) map[string]interface{} {
+	tlsCfg := map[string]interface{}{
+		"allowInsecure": node.Insecure,
+	}
+	if name := TLSServerName(node); name != "" {
+		tlsCfg["serverName"] = name
+	}
+	if node.ALPN != "" {
+		tlsCfg["alpn"] = splitTrim(node.ALPN)
+	}
+	if node.Fingerprint != "" {
+		tlsCfg["fingerprint"] = node.Fingerprint
+	}
+	pinCertificate(tlsCfg, node)
+	return tlsCfg
 }
 
 func cloneOutboundWithDialerProxy(ob *conf.OutboundDetourConfig, tag string, dialerProxy string) *conf.OutboundDetourConfig {

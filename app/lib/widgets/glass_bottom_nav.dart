@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import 'glass.dart';
 import 'glass_segmented.dart';
 import 'route_icons.dart';
+import 'slow_ticker.dart';
 
 /// Bottom navigation: Routes, Connect, Settings.
 ///
@@ -129,7 +130,7 @@ class _ConnectStatusIcon extends StatefulWidget {
 }
 
 class _ConnectStatusIconState extends State<_ConnectStatusIcon>
-    with SingleTickerProviderStateMixin {
+    with SlowTickerProviderStateMixin {
   late final AnimationController _pulseController = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 950),

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../models/models.dart';
+import 'slow_ticker.dart';
 
 /// Glyphs in `assets/RouteIcons.ttf`.
 abstract final class RouteIcons {
@@ -221,7 +222,7 @@ class ScanningRadarIcon extends StatefulWidget {
 }
 
 class _ScanningRadarIconState extends State<ScanningRadarIcon>
-    with SingleTickerProviderStateMixin {
+    with SlowTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 2),

@@ -279,6 +279,27 @@ class CoreClient {
     await _request('POST', '/api/saved-retest/stop');
   }
 
+  /// Tests [items] in their order until one carries traffic. Returns the ID of
+  /// that one, or an empty ID, and the IDs of those that failed before it.
+  Future<({String id, List<String> failed})> pickRoute({
+    required List<ProxyChainItem> items,
+    required String mainConfigUri,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/routes/pick',
+      timeout: const Duration(seconds: 90),
+      body: {
+        'items': items.map((e) => e.toJson()).toList(),
+        'mainConfigUri': ActiveConfigs.resolve(mainConfigUri),
+      },
+    );
+    return (
+      id: json['id'] as String? ?? '',
+      failed: ((json['failed'] as List?) ?? const []).cast<String>(),
+    );
+  }
+
   /// Drops routes from the scan results, so the core does not send them again.
   Future<void> forgetRoutes(List<String> ids) async {
     await _request('POST', '/api/routes/forget', body: {'ids': ids});

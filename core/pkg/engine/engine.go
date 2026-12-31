@@ -55,6 +55,8 @@ type Engine struct {
 	preDisconnect   func()
 	tunnelLost      func()
 	recoveryDelay   time.Duration
+	health          healthRules
+	openSite        func(ctx context.Context) string // a site that opens past the VPN, or ""
 	hopIPs          map[string]string
 	mu              sync.Mutex
 	scanner         *xraywrap.Scanner
@@ -73,6 +75,7 @@ type Engine struct {
 	status            model.EngineStatus
 	lastProxyPort     int
 	stopStat          chan struct{}
+	routeSeq          uint64 // counts route changes
 	tunnelDropped     bool
 	released          atomic.Bool // the user ended the session
 	activeSockMark    int32
@@ -97,6 +100,7 @@ func New() *Engine {
 		savedRetester:   xraywrap.NewSavedRetester(),
 		startWarp:       startWarp,
 		recoveryDelay:   2 * time.Second,
+		health:          defaultHealthRules,
 		hopIPs:          make(map[string]string),
 		sysProxy:        sysproxy.New(),
 		tunMgr:          tm,
@@ -108,6 +112,7 @@ func New() *Engine {
 			IsElevated: tm.IsElevated(),
 		},
 	}
+	eng.openSite = eng.openHomeSite
 	eng.adoptBlock()
 	eng.psiphon = newPsiphonRoute(tm, eng.connectStage, eng.publishPsiphonRoute)
 	eng.vpnGate = eng.newVPNGateRoute()
@@ -903,9 +908,13 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok && ohm != nil {
 		if req.Direct && req.Hop.Fragment != nil && strings.EqualFold(req.Hop.Fragment.Layer, "tls") {
 			if hopH := ohm.GetHandler("hop"); hopH != nil {
-				sni := xraywrap.TLSServerName(req.Hop)
+				wrapped, err := xraywrap.WrapFragmentHop(hopH, req.Hop)
+				if err != nil {
+					_ = xraywrap.CloseInstance(inst)
+					return setFailureStatus(fmt.Errorf("invalid fragment hop: %w", err))
+				}
 				_ = ohm.RemoveHandler(context.Background(), "hop")
-				_ = ohm.AddHandler(context.Background(), xraywrap.WrapTLSRecordSplitHandler(hopH, req.Hop.Fragment.TLSMode, sni))
+				_ = ohm.AddHandler(context.Background(), wrapped)
 			}
 		}
 		wrapInstalledOutbounds(inst, ohm, "proxy", "hop", "direct")
@@ -989,6 +998,7 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	}
 
 	e.xrayInst = inst
+	e.routeSeq++
 	e.tunnelDropped = false
 	e.activeSockMark = sockMark
 	e.activeBindIface = bindIface
@@ -1111,11 +1121,12 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 		if err != nil {
 			return e.status, fmt.Errorf("build fragment hop outbound: %w", err)
 		}
-		if strings.EqualFold(req.Hop.Fragment.Layer, "tls") {
-			sni := xraywrap.TLSServerName(req.Hop)
-			rawHopHandler = xraywrap.WrapTLSRecordSplitHandler(rawHopHandler, req.Hop.Fragment.TLSMode, sni)
+		wrappedHop, err := xraywrap.WrapFragmentHop(rawHopHandler, req.Hop)
+		if err != nil {
+			_ = rawHopHandler.Close()
+			return e.status, fmt.Errorf("invalid fragment hop: %w", err)
 		}
-		hopHandler = newClosingOutboundHandler(rawHopHandler)
+		hopHandler = newClosingOutboundHandler(wrappedHop)
 		proxyDetour, err = xraywrap.BuildOutboundDetour(xraywrap.ExitNode(req, mainNode), "proxy", "hop", hopIP, 0, "")
 		if err != nil {
 			_ = hopHandler.Close()
@@ -1223,6 +1234,8 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 	if !e.status.Connected {
 		e.status.ConnectedAtMs = time.Now().UnixMilli()
 	}
+	e.routeSeq++
+	e.status.Trouble = ""
 	e.status.Connected = true
 	e.status.ActiveChainID = req.ChainID
 	e.status.TorResult = req.TorResult
@@ -1246,6 +1259,8 @@ func (e *Engine) hotSwapOutboundsLocked(req model.ConnectRequest, mainNode model
 // while allowing atomic, zero-gap replacement of the underlying outbound handler.
 type swappableOutboundHandler struct {
 	tag    string
+	conns  atomic.Uint64 // connections apps opened through it
+	tcp    atomic.Uint64 // those of them over TCP
 	mu     sync.RWMutex
 	closed bool
 	inner  outbound.Handler
@@ -1290,6 +1305,12 @@ func (s *swappableOutboundHandler) Tag() string {
 }
 
 func (s *swappableOutboundHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	if ctx.Value(ownRequest{}) == nil {
+		s.conns.Add(1)
+		if isTCP(ctx) {
+			s.tcp.Add(1)
+		}
+	}
 	s.mu.RLock()
 	inner := s.inner
 	closed := s.closed
@@ -1862,6 +1883,34 @@ func (e *Engine) startStatsLoopLocked() {
 		var prevBroadcastChainID string
 		var hasBroadcast bool
 		var unhealthyStreak int
+		var prevBroadcastTrouble string
+		var apps demand
+		var watched atomic.Uint64 // the route that is being checked
+		slot := proxySlot(inst)
+		checkCtx, cancelCheck := context.WithCancel(context.Background())
+		defer cancelCheck()
+		counter := func(name string) int64 {
+			if mgr, ok := inst.GetFeature(stats.ManagerType()).(stats.Manager); ok {
+				if c := mgr.GetCounter(name); c != nil {
+					return c.Value()
+				}
+			}
+			return 0
+		}
+		received := func() int64 { return counter("outbound>>>proxy>>>traffic>>>downlink") }
+		watch := func(now time.Time, route uint64, down int64) {
+			if slot == nil {
+				return
+			}
+			check, weak := apps.due(now, e.health, route, usage{slot.conns.Load(), slot.tcp.Load(), down})
+			if !check || watched.Swap(route) == route {
+				return
+			}
+			go func() {
+				e.watchTrouble(checkCtx, inst, route, weak, received)
+				watched.CompareAndSwap(route, 0)
+			}()
+		}
 		prevAt := time.Now()
 		maybeBroadcast := func(st model.EngineStatus) {
 			if !hasBroadcast ||
@@ -1869,6 +1918,7 @@ func (e *Engine) startStatsLoopLocked() {
 				st.DownlinkBytes != prevBroadcastDown ||
 				st.UplinkBytesPerSec != prevBroadcastUpRate ||
 				st.DownlinkBytesPerSec != prevBroadcastDownRate ||
+				st.Trouble != prevBroadcastTrouble ||
 				st.ActiveChainID != prevBroadcastChainID {
 				hasBroadcast = true
 				prevBroadcastUp = st.UplinkBytes
@@ -1876,6 +1926,7 @@ func (e *Engine) startStatsLoopLocked() {
 				prevBroadcastUpRate = st.UplinkBytesPerSec
 				prevBroadcastDownRate = st.DownlinkBytesPerSec
 				prevBroadcastChainID = st.ActiveChainID
+				prevBroadcastTrouble = st.Trouble
 				e.broadcast(model.EventEnvelope{Type: "status", Payload: st})
 			}
 		}
@@ -1888,16 +1939,7 @@ func (e *Engine) startStatsLoopLocked() {
 				return
 			case now := <-t.C:
 				e.followWarp()
-				var up, down int64
-				if sm := inst.GetFeature(stats.ManagerType()); sm != nil {
-					mgr := sm.(stats.Manager)
-					if c := mgr.GetCounter("outbound>>>proxy>>>traffic>>>uplink"); c != nil {
-						up = c.Value()
-					}
-					if c := mgr.GetCounter("outbound>>>proxy>>>traffic>>>downlink"); c != nil {
-						down = c.Value()
-					}
-				}
+				up, down := counter("outbound>>>proxy>>>traffic>>>uplink"), received()
 				elapsedSec := now.Sub(prevAt).Seconds()
 				var upRate, downRate int64
 				if elapsedSec > 0 {
@@ -1918,6 +1960,7 @@ func (e *Engine) startStatsLoopLocked() {
 					return
 				}
 				isTun := e.status.Mode == model.ModeTun
+				route := e.routeSeq
 				if !isTun {
 					unhealthyStreak = 0
 					e.status.UplinkBytes = up
@@ -1929,6 +1972,7 @@ func (e *Engine) startStatsLoopLocked() {
 					st := e.status
 					e.mu.Unlock()
 					maybeBroadcast(st)
+					watch(now, route, down)
 					continue
 				}
 				e.mu.Unlock()
@@ -1957,6 +2001,7 @@ func (e *Engine) startStatsLoopLocked() {
 				st := e.status
 				e.mu.Unlock()
 				maybeBroadcast(st)
+				watch(now, route, down)
 			}
 		}
 	}()

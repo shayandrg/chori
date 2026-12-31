@@ -13,6 +13,7 @@ import '../theme/app_theme.dart';
 import 'country_flag.dart';
 import 'glass.dart';
 import 'route_icons.dart';
+import 'slow_ticker.dart';
 
 class ConnectionDeck extends StatelessWidget {
   const ConnectionDeck({
@@ -61,6 +62,8 @@ class ConnectionDeck extends StatelessWidget {
     this.onRouteModeChanged,
     required this.onToggleConnect,
     this.onStopBlocking,
+    this.search,
+    this.onFindRoute,
     this.torProgress,
     this.onStopTor,
     this.connectStage,
@@ -128,6 +131,10 @@ class ConnectionDeck extends StatelessWidget {
 
   /// Ends a dropped VPN session, which gives other apps their network back.
   final VoidCallback? onStopBlocking;
+
+  /// Set while Auto replaces a route that failed.
+  final RouteSearch? search;
+  final VoidCallback? onFindRoute;
   final TorScanProgress? torProgress;
   final VoidCallback? onStopTor;
 
@@ -282,6 +289,12 @@ class ConnectionDeck extends StatelessWidget {
         effectiveCdns.length +
         effectiveFragments.length;
 
+    final trouble = isConnected && !disconnecting
+        ? status.trouble
+        : RouteTrouble.none;
+    final bool searching =
+        trouble.isRouteFault && search != null && search!.nextAt == null;
+
     final bool showTorScan = onStopTor != null && !(isFullScanning && isConnected);
 
     final String statusTitle;
@@ -291,8 +304,12 @@ class ConnectionDeck extends StatelessWidget {
       statusTitle = 'Disconnecting';
     } else if (busyConnecting) {
       statusTitle = isConnected ? 'Reconnecting' : 'Connecting';
-    } else if (isScanningAny) {
+    } else if (trouble == RouteTrouble.offline) {
+      statusTitle = 'No internet';
+    } else if (isScanningAny || searching) {
       statusTitle = 'Finding a route';
+    } else if (trouble.isRouteFault) {
+      statusTitle = 'Route not working';
     } else if (killSwitchLocked) {
       statusTitle = 'Traffic blocked';
     } else if (isConnected &&
@@ -327,7 +344,7 @@ class ConnectionDeck extends StatelessWidget {
           fit: BoxFit.scaleDown,
           child: Text(
             connectStage!.isEmpty
-                ? 'Starting ${selectedRouteMode.label}'
+                ? 'Starting ${selectedRouteMode == RouteMode.auto ? 'the new route' : selectedRouteMode.label}'
                 : connectStage!,
             style: subStyle,
           ),
@@ -336,7 +353,9 @@ class ConnectionDeck extends StatelessWidget {
     } else if (isConnected && !busyConnecting) {
       subline = _ConnectedClock(
         connectedAtMs: status.connectedAtMs,
-        style: subStyle.copyWith(color: p.success),
+        style: trouble == RouteTrouble.none
+            ? subStyle.copyWith(color: p.success)
+            : subStyle,
       );
     } else if (isScanningAny) {
       Widget buildScanCount() {
@@ -547,7 +566,8 @@ class ConnectionDeck extends StatelessWidget {
                           Center(child: subline),
                           SizedBox(height: schemaGap),
                           _SchemaRoutePath(
-                            isConnected: isConnected,
+                            flowing:
+                                isConnected && trouble == RouteTrouble.none,
                             busyConnecting: busyConnecting,
                             selectedRouteMode: selectedRouteMode,
                             effectiveIsCdn: effectiveIsCdn,
@@ -581,16 +601,18 @@ class ConnectionDeck extends StatelessWidget {
                                 ? () => onOpenRoutesForMode!(RouteMode.vpnGate)
                                 : onGoToScan,
                           ),
-                          if (isScanningAny) ...[
+                          if (isScanningAny || searching) ...[
                             SizedBox(height: metricGap),
                             Center(
                               child: SizedBox(
                                 width: 200,
                                 child: ClipRRect(
                                   borderRadius: BorderRadius.circular(2),
-                                  child: const LinearProgressIndicator(
-                                    key: ValueKey('connect_scan_progress'),
-                                    minHeight: 3,
+                                  child: const SlowProgress(
+                                    child: LinearProgressIndicator(
+                                      key: ValueKey('connect_scan_progress'),
+                                      minHeight: 3,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -617,6 +639,15 @@ class ConnectionDeck extends StatelessWidget {
                                       uploadBytesPerSec:
                                           status.uplinkBytesPerSec,
                                     ),
+                            ),
+                          ],
+                          if (trouble != RouteTrouble.none) ...[
+                            SizedBox(height: noticeGap),
+                            _TroubleNotice(
+                              trouble: trouble,
+                              search: search,
+                              auto: selectedRouteMode == RouteMode.auto,
+                              onFindRoute: busyConnecting ? null : onFindRoute,
                             ),
                           ],
                           if (killSwitchLocked) ...[
@@ -1011,7 +1042,9 @@ class _MainActionButton extends StatelessWidget {
               SizedBox(
                 width: 16,
                 height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+                child: SlowProgress(
+                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+                ),
               ),
               const SizedBox(width: 10),
             ],
@@ -2323,6 +2356,77 @@ String blockedReason(String error) {
   return '\nReason: ${cause.length > 90 ? '${cause.substring(0, 89)}…' : cause}';
 }
 
+/// Says why nothing loads and what chori does about it.
+class _TroubleNotice extends StatelessWidget {
+  const _TroubleNotice({
+    required this.trouble,
+    required this.search,
+    required this.auto,
+    required this.onFindRoute,
+  });
+
+  final RouteTrouble trouble;
+  final RouteSearch? search;
+  final bool auto;
+  final VoidCallback? onFindRoute;
+
+  @override
+  Widget build(BuildContext context) {
+    final method = search?.method;
+    final nextAt = search?.nextAt;
+    final (title, message, button) = switch (trouble) {
+      RouteTrouble.offline => (
+        'Your internet is down',
+        'time.ir and digikala.com do not open either, so the route is not the '
+            'problem. chori keeps it and waits for your internet.',
+        null,
+      ),
+      _ => (
+        trouble == RouteTrouble.weak
+            ? 'Almost no data gets through this route'
+            : 'No data gets through this route',
+        !auto
+            ? 'Your internet works. chori does not change a route you picked. '
+                  'Auto looks for one that works.'
+            : nextAt != null
+            ? 'Your internet works, but chori found no other route that does. '
+                  'It tries again at ${_clockTime(nextAt)}.'
+            : 'Your internet works, so chori is looking for a new route. '
+                  '${method == null ? 'Your scan is still running.' : 'Testing ${method.label} now.'}',
+        !auto
+            ? 'Switch to Auto'
+            : nextAt != null
+            ? 'Try now'
+            : null,
+      ),
+    };
+    return Semantics(
+      liveRegion: true,
+      child: _Notice(
+        key: const ValueKey('route_trouble_notice'),
+        color: ChoriTheme.paletteOf(context).warning,
+        title: title,
+        message: message,
+        action: button == null || onFindRoute == null
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: OutlinedButton(
+                  key: const ValueKey('find_route_button'),
+                  onPressed: onFindRoute,
+                  style: glassButtonStyle(context, radius: 10),
+                  child: Text(button),
+                ),
+              ),
+      ),
+    );
+  }
+
+  static String _clockTime(DateTime time) =>
+      '${time.hour.toString().padLeft(2, '0')}:'
+      '${time.minute.toString().padLeft(2, '0')}';
+}
+
 class _Notice extends StatelessWidget {
   const _Notice({
     super.key,
@@ -2459,7 +2563,7 @@ class _LongTextState extends State<_LongText> {
 
 class _SchemaRoutePath extends StatelessWidget {
   const _SchemaRoutePath({
-    required this.isConnected,
+    required this.flowing,
     required this.busyConnecting,
     required this.selectedRouteMode,
     required this.effectiveIsCdn,
@@ -2485,7 +2589,7 @@ class _SchemaRoutePath extends StatelessWidget {
     required this.onGoToScan,
   });
 
-  final bool isConnected;
+  final bool flowing;
   final bool busyConnecting;
   final RouteMode selectedRouteMode;
   final bool effectiveIsCdn;
@@ -2727,7 +2831,7 @@ class _SchemaRoutePath extends StatelessWidget {
     final bool isTabletDevice =
         isMobileDevice && MediaQuery.sizeOf(context).shortestSide >= 600;
 
-    final Color lineColor = isConnected ? p.success : p.border;
+    final Color lineColor = flowing ? p.success : p.border;
     final Color nodeIconColor = p.ink;
     final items = _dropdownItems;
     final bool hasItems = items.isNotEmpty && activeTarget != null;
@@ -2773,7 +2877,7 @@ class _SchemaRoutePath extends StatelessWidget {
             child: CustomPaint(
               painter: _SchemaPathsPainter(
                 color: lineColor,
-                dashed: !isConnected,
+                dashed: !flowing,
                 boxHalfWidth: boxSize / 2,
               ),
             ),
