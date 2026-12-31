@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -69,6 +70,7 @@ class SettingsPage extends StatelessWidget {
     this.onOpenLogs,
     this.logsFocus,
     this.vpnBlock,
+    this.updates,
     this.onChangeCode,
     this.accountName,
     this.loadLanIp,
@@ -94,6 +96,7 @@ class SettingsPage extends StatelessWidget {
 
   /// Android's own block for apps without the VPN, see [VpnBlockSetting].
   final Widget? vpnBlock;
+  final Widget? updates;
 
   /// Finds this device's address on the local network, empty without one.
   final Future<String> Function()? loadLanIp;
@@ -140,6 +143,7 @@ class SettingsPage extends StatelessWidget {
       onOpenLogs: onOpenLogs,
       logsFocus: logsFocus,
       vpnBlock: vpnBlock,
+      updates: updates,
       onChangeCode: onChangeCode,
       accountName: accountName,
       onSubmit: onSave,
@@ -270,6 +274,7 @@ class _SettingsForm extends StatefulWidget {
     this.onOpenLogs,
     this.logsFocus,
     this.vpnBlock,
+    this.updates,
     this.onResetDefaults,
     this.onChangeCode,
     this.accountName,
@@ -316,6 +321,7 @@ class _SettingsForm extends StatefulWidget {
   final VoidCallback? onOpenLogs;
   final FocusNode? logsFocus;
   final Widget? vpnBlock;
+  final Widget? updates;
   final void Function(SourceSettingsResult result, {bool immediate}) onSubmit;
   final VoidCallback? onResetDefaults;
   final VoidCallback? onClose;
@@ -1037,6 +1043,10 @@ class _SettingsFormState extends State<_SettingsForm> {
             ),
           ],
         ),
+        if (widget.updates != null) ...[
+          const SizedBox(height: 20),
+          widget.updates!,
+        ],
         const SizedBox(height: 20),
         Glass(
           radius: 20,
@@ -1386,6 +1396,146 @@ class _VpnBlockSettingState extends State<VpnBlockSetting> {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// Shows what the background updater is doing and lets the user start a check.
+class UpdateSection extends StatelessWidget {
+  const UpdateSection({
+    super.key,
+    required this.state,
+    required this.onCheck,
+    required this.onInstall,
+    required this.currentVersion,
+  });
+
+  final ValueListenable<UpdateState> state;
+  final VoidCallback onCheck;
+  final VoidCallback onInstall;
+
+  /// Empty in local builds, which have nothing to compare and never update.
+  final String currentVersion;
+
+  String _note(UpdateState s) {
+    if (s.phase == UpdatePhase.upToDate) {
+      return 'v$currentVersion is the latest version';
+    }
+    final current = currentVersion.isEmpty
+        ? 'Current version: local build'
+        : 'Current version: v$currentVersion';
+    final status = switch (s.phase) {
+      UpdatePhase.available =>
+        currentVersion.isEmpty
+            ? 'The latest release is v${s.version}. Local builds do not update.'
+            : 'v${s.version} is out. Download it from '
+                  'github.com/shayandrg/chori/releases',
+      UpdatePhase.installing => 'Restarting chori...',
+      UpdatePhase.failed =>
+        s.version == null
+            ? 'Could not check for updates. Check your connection and try '
+                  'again.'
+            : 'Could not download v${s.version}. Try again to continue.',
+      _ => null,
+    };
+    return status == null ? current : '$current\n$status';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<UpdateState>(
+      valueListenable: state,
+      builder: (context, s, _) {
+        final p = ChoriTheme.paletteOf(context);
+        final bool downloading = s.phase == UpdatePhase.downloading;
+        final bool installing = s.phase == UpdatePhase.installing;
+        final bool ready = s.phase == UpdatePhase.ready;
+        final bool busy =
+            downloading || installing || s.phase == UpdatePhase.checking;
+        final double? progress = s.progress;
+        final String action = switch (s.phase) {
+          UpdatePhase.checking => 'Checking',
+          UpdatePhase.downloading =>
+            progress == null ? 'Downloading' : '${(progress * 100).round()}%',
+          UpdatePhase.ready => 'Install',
+          UpdatePhase.installing => 'Installing',
+          UpdatePhase.failed => 'Try again',
+          _ => 'Check',
+        };
+        return _Group(
+          title: 'Updates',
+          children: [
+            Semantics(
+              // A screen reader would otherwise read out every percent.
+              liveRegion: !downloading,
+              child: _PlainRow(
+                key: const ValueKey('update_row'),
+                label: downloading || ready || installing
+                    ? 'Update to v${s.version}'
+                    : 'Check for updates',
+                note: _note(s),
+                trailing: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ElevatedButton(
+                    key: const ValueKey('settings_update_button'),
+                    // Stays enabled while busy so a TV remote keeps its focus.
+                    onPressed: installing
+                        ? null
+                        : ready
+                        ? onInstall
+                        : onCheck,
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(104, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      backgroundColor: ready
+                          ? p.accent
+                          : glassFillColor(context),
+                      foregroundColor: ready ? p.onAccent : p.ink,
+                      disabledBackgroundColor: glassFillColor(context),
+                      disabledForegroundColor: p.mutedInk,
+                      elevation: 0,
+                      shadowColor: Colors.transparent,
+                      enabledMouseCursor: busy
+                          ? SystemMouseCursors.basic
+                          : SystemMouseCursors.click,
+                      disabledMouseCursor: SystemMouseCursors.basic,
+                      shape: ready
+                          ? RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            )
+                          : glassFillShape(context, radius: 12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (busy) ...[
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              value: downloading ? progress : null,
+                              strokeWidth: 2,
+                              color: p.ink,
+                              backgroundColor: p.ink.withValues(alpha: 0.16),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Text(
+                          action,
+                          style: const TextStyle(
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

@@ -4894,8 +4894,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 if (ready)
                   RepaintBoundary(
                     child: UpdateBar(
-                      ready: _updates.ready,
-                      version: () => _updates.readyVersion,
+                      state: _updates.state,
                       onUpdate: _installUpdate,
                     ),
                   ),
@@ -5374,6 +5373,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             onOpenVpnSettings: _launcher.openAndroidVpnSettings,
                           )
                         : null,
+                    updates: UpdateSection(
+                      state: _updates.state,
+                      currentVersion: _updates.version,
+                      onCheck: () => unawaited(_updates.check(manual: true)),
+                      onInstall: _installUpdate,
+                    ),
                     isVisible: _windowVisible && _currentTab == 2,
                     loadLanIp: Platform.isAndroid
                         ? androidLanIp

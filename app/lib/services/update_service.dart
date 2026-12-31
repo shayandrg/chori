@@ -12,6 +12,32 @@ import 'app_storage.dart';
 const String kAppVersion = String.fromEnvironment('CHORI_VERSION');
 const String _kReleasesUrl = 'https://github.com/shayandrg/chori/releases';
 
+enum UpdatePhase {
+  idle,
+  checking,
+  upToDate,
+
+  /// A release exists that this build cannot install by itself.
+  available,
+  downloading,
+  ready,
+  installing,
+  failed,
+}
+
+@immutable
+class UpdateState {
+  const UpdateState(this.phase, {this.version, this.progress});
+
+  final UpdatePhase phase;
+
+  /// The release this state is about, null before one was found.
+  final String? version;
+
+  /// 0 to 1 while downloading, null when the size is unknown.
+  final double? progress;
+}
+
 /// Downloads new releases in the background and installs them on request.
 class UpdateService {
   UpdateService({
@@ -32,15 +58,14 @@ class UpdateService {
   final Directory? _dirOverride;
   final String _platform;
 
-  final ValueNotifier<bool> ready = ValueNotifier(false);
-  String? _readyVersion;
+  final ValueNotifier<UpdateState> state = ValueNotifier(
+    const UpdateState(UpdatePhase.idle),
+  );
   Timer? _timer;
   File? _file;
   bool _checking = false;
+  bool _manual = false;
   bool _disposed = false;
-
-  /// Version string of the downloaded update once [ready] is true.
-  String? get readyVersion => _readyVersion;
 
   bool get _enabled => version.isNotEmpty && _platform != 'linux';
 
@@ -53,13 +78,25 @@ class UpdateService {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
-    ready.dispose();
+    state.dispose();
   }
 
-  /// Network errors are ignored; the next check resumes the download.
-  Future<void> check() async {
-    if (!_enabled || _checking || _disposed) return;
+  void _set(UpdatePhase phase, {String? version, double? progress}) {
+    if (_disposed) return;
+    state.value = UpdateState(phase, version: version, progress: progress);
+  }
+
+  /// A [manual] check joins one that is already running. It also reports a
+  /// failure, which a background check only does once a download has started.
+  /// The next check resumes the download.
+  Future<void> check({bool manual = false}) async {
+    if (_disposed || state.value.phase == UpdatePhase.installing) return;
+    if (!manual && !_enabled) return;
+    if (manual) _manual = true;
+    if (_checking) return;
     _checking = true;
+    final before = state.value;
+    if (before.phase != UpdatePhase.ready) _set(UpdatePhase.checking);
     final http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
       ..findProxy = (_) {
@@ -71,27 +108,57 @@ class UpdateService {
         http,
         Uri.parse('$releasesUrl/latest/download/latest.json'),
       );
-      if (res.statusCode != 200) return;
+      if (res.statusCode != 200) {
+        throw HttpException('Update check answered ${res.statusCode}');
+      }
       final manifest = jsonDecode(
-        await res.transform(utf8.decoder).join(),
+        await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 30)),
       ) as Map<String, dynamic>;
       final latest = manifest['version'] as String;
       final entry = (manifest['files'] as Map<String, dynamic>)[_platform];
-      if (entry == null || !isNewer(latest, version)) return;
+      if (_disposed || state.value.phase == UpdatePhase.installing) return;
+      if (version.isNotEmpty && !isNewer(latest, version)) {
+        _set(UpdatePhase.upToDate, version: latest);
+        return;
+      }
+      if (entry == null || !_enabled) {
+        _set(UpdatePhase.available, version: latest);
+        return;
+      }
+      if (state.value.phase == UpdatePhase.ready &&
+          state.value.version == latest &&
+          await _file!.exists()) {
+        return;
+      }
+      _set(UpdatePhase.downloading, version: latest);
       final file = await _download(
         http,
         latest,
         entry['name'] as String,
         entry['sha256'] as String,
       );
-      if (file == null || _disposed) return;
+      if (file == null) throw const HttpException('Update download failed');
       _file = file;
-      _readyVersion = latest;
-      ready.value = true;
+      _set(UpdatePhase.ready, version: latest);
     } catch (_) {
+      if (_disposed) return;
+      final now = state.value;
+      if (now.phase == UpdatePhase.downloading) {
+        _set(UpdatePhase.failed, version: now.version);
+      } else if (now.phase == UpdatePhase.checking) {
+        if (_manual) {
+          _set(UpdatePhase.failed);
+        } else {
+          state.value = before;
+        }
+      }
     } finally {
       http.close(force: true);
       _checking = false;
+      _manual = false;
     }
   }
 
@@ -134,8 +201,25 @@ class UpdateService {
       final sink = part.openWrite(
         mode: res.statusCode == 206 ? FileMode.append : FileMode.write,
       );
+      var received = res.statusCode == 206 ? have : 0;
+      final total = res.contentLength < 0 ? 0 : received + res.contentLength;
+      var shown = -1;
       try {
-        await sink.addStream(res.timeout(const Duration(seconds: 60)));
+        await sink.addStream(
+          res.timeout(const Duration(seconds: 60)).map((chunk) {
+            received += chunk.length;
+            final percent = total > 0 ? received * 100 ~/ total : -1;
+            if (percent != shown) {
+              shown = percent;
+              _set(
+                UpdatePhase.downloading,
+                version: latest,
+                progress: percent < 0 ? null : percent / 100,
+              );
+            }
+            return chunk;
+          }),
+        );
       } finally {
         await sink.close();
       }
@@ -155,7 +239,17 @@ class UpdateService {
   /// Installs the downloaded update. On desktop [quit] stops the app first and
   /// this call never returns.
   Future<void> install({required Future<void> Function() quit}) async {
-    final file = _file!;
+    if (state.value.phase != UpdatePhase.ready) return;
+    final version = state.value.version;
+    _set(UpdatePhase.installing, version: version);
+    try {
+      await _install(_file!, quit);
+    } finally {
+      _set(UpdatePhase.ready, version: version);
+    }
+  }
+
+  Future<void> _install(File file, Future<void> Function() quit) async {
     if (Platform.isAndroid) {
       await _bridge.invokeMethod<bool>('installApk', {'path': file.path});
       return;

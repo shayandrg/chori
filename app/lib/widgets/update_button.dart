@@ -1,39 +1,22 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../services/update_service.dart';
 import '../theme/app_theme.dart';
 import 'glass.dart';
 
 /// Floating glass update banner shown at the top once an update is downloaded.
-class UpdateBar extends StatefulWidget {
+class UpdateBar extends StatelessWidget {
   const UpdateBar({
     super.key,
-    required this.ready,
+    required this.state,
     required this.onUpdate,
-    this.version,
     this.child,
   });
 
-  final ValueListenable<bool> ready;
-  final Future<void> Function() onUpdate;
-  final String? Function()? version;
+  final ValueListenable<UpdateState> state;
+  final VoidCallback onUpdate;
   final Widget? child;
-
-  @override
-  State<UpdateBar> createState() => _UpdateBarState();
-}
-
-class _UpdateBarState extends State<UpdateBar> {
-  bool _busy = false;
-
-  Future<void> _press() async {
-    setState(() => _busy = true);
-    try {
-      await widget.onUpdate();
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,11 +25,13 @@ class _UpdateBarState extends State<UpdateBar> {
     final ink2 = glassSecondaryInk(context);
     final bool still = MediaQuery.disableAnimationsOf(context);
 
-    final banner = ValueListenableBuilder<bool>(
-      valueListenable: widget.ready,
-      builder: (context, ready, _) {
-        final String? rawVersion = widget.version?.call()?.trim();
-        final String subtitle = _busy
+    final banner = ValueListenableBuilder<UpdateState>(
+      valueListenable: state,
+      builder: (context, update, _) {
+        final bool busy = update.phase == UpdatePhase.installing;
+        final bool ready = busy || update.phase == UpdatePhase.ready;
+        final String? rawVersion = update.version;
+        final String subtitle = busy
             ? 'Restarting chori...'
             : (rawVersion != null && rawVersion.isNotEmpty
                   ? 'v$rawVersion · Restart to apply'
@@ -80,7 +65,7 @@ class _UpdateBarState extends State<UpdateBar> {
                                 radius: 18,
                               ),
                               alignment: Alignment.center,
-                              child: _busy
+                              child: busy
                                   ? SizedBox(
                                       width: 16,
                                       height: 16,
@@ -102,7 +87,7 @@ class _UpdateBarState extends State<UpdateBar> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    _busy
+                                    busy
                                         ? 'Installing update'
                                         : 'Update ready',
                                     maxLines: 1,
@@ -131,16 +116,16 @@ class _UpdateBarState extends State<UpdateBar> {
                             const SizedBox(width: 10),
                             ElevatedButton(
                               key: const ValueKey('update_button'),
-                              onPressed: _busy ? null : _press,
+                              onPressed: busy ? null : onUpdate,
                               style: ElevatedButton.styleFrom(
                                 minimumSize: const Size(0, 38),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 16,
                                 ),
-                                backgroundColor: _busy
+                                backgroundColor: busy
                                     ? glassFillColor(context)
                                     : p.accent,
-                                foregroundColor: _busy ? p.ink : p.onAccent,
+                                foregroundColor: busy ? p.ink : p.onAccent,
                                 disabledBackgroundColor: glassFillColor(
                                   context,
                                 ),
@@ -151,7 +136,7 @@ class _UpdateBarState extends State<UpdateBar> {
                                 shadowColor: Colors.transparent,
                                 enabledMouseCursor: SystemMouseCursors.click,
                                 disabledMouseCursor: SystemMouseCursors.basic,
-                                shape: _busy
+                                shape: busy
                                     ? glassFillShape(context, radius: 18)
                                     : RoundedRectangleBorder(
                                         borderRadius: BorderRadius.circular(18),
@@ -160,7 +145,7 @@ class _UpdateBarState extends State<UpdateBar> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              child: Text(_busy ? 'Updating...' : 'Update'),
+                              child: Text(busy ? 'Updating...' : 'Update'),
                             ),
                           ],
                         ),
@@ -173,11 +158,11 @@ class _UpdateBarState extends State<UpdateBar> {
       },
     );
 
-    if (widget.child == null) return banner;
+    if (child == null) return banner;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [banner, widget.child!],
+      children: [banner, child!],
     );
   }
 }
