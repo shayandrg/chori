@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/applog"
 	"golang.org/x/sys/unix"
 )
 
@@ -131,20 +132,23 @@ func guardRules(table string, tunIndex int, quietDNS bool) string {
 	if quietDNS {
 		// systemd-resolved retries a refused lookup in an endless loop and stops
 		// answering, so blocked DNS goes to the loopback and is lost there.
+		// Ubuntu 22.04 has nft 1.0.2: give it a number as priority and one redirect
+		// per protocol.
 		quiet = fmt.Sprintf(`
 	chain dns {
-		type nat hook output priority dstnat; policy accept;
+		type nat hook output priority -100; policy accept;
 		oifname "lo" return
 		meta mark %[1]d return
 		%[2]s
-		meta l4proto { tcp, udp } th dport { 53, 853 } redirect to :%[3]d
+		udp dport { 53, 853 } redirect to :%[3]d
+		tcp dport { 53, 853 } redirect to :%[3]d
 	}
 	chain discard {
 		type filter hook input priority filter; policy accept;
 		iifname "lo" ct status dnat meta l4proto { tcp, udp } th dport %[3]d drop
 	}`, bypassMark, viaTunnel, discardPort)
-		discarded = fmt.Sprintf(`ip daddr 127.0.0.1 ct status dnat th dport %[1]d accept
-		ip6 daddr ::1 ct status dnat th dport %[1]d accept`, discardPort)
+		discarded = fmt.Sprintf(`ip daddr 127.0.0.1 ct status dnat meta l4proto { tcp, udp } th dport %[1]d accept
+		ip6 daddr ::1 ct status dnat meta l4proto { tcp, udp } th dport %[1]d accept`, discardPort)
 	}
 	// The local network rule would let DNS reach the router, so DNS goes first.
 	return fmt.Sprintf(`table inet %[1]s {}
@@ -179,6 +183,7 @@ func (m *linuxTunManager) setGuardLocked(tunIndex int) error {
 	err := runNft(guardRules(guardTable(), tunIndex, true))
 	if err != nil {
 		// Some kernels have no NAT for nftables.
+		applog.Logf("VPN guard without quiet DNS: %v", err)
 		err = runNft(guardRules(guardTable(), tunIndex, false))
 	}
 	if err != nil {

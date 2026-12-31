@@ -124,6 +124,12 @@ func TestGuardStopsDirectTraffic(t *testing.T) {
 	}
 
 	check("before connecting", true)
+	// The guard falls back to refusing DNS, which hides why nft said no.
+	load := exec.Command("nft", "-c", "-f", "-")
+	load.Stdin = strings.NewReader(guardRules("chori_test", 1, true))
+	if out, err := load.CombinedOutput(); err != nil {
+		t.Errorf("the quiet DNS rules do not load: %v (%s)", err, out)
+	}
 	m := New()
 	connect(m)
 	check("connected", false)
