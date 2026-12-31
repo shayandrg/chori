@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strings"
@@ -20,14 +21,24 @@ import (
 
 const testExitID = "b831381d-6324-4d53-ad4f-8cda48b30811"
 
-func freeTCPPort(t *testing.T) int {
+func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 1000 {
+		// Systems hand out higher ports to other programs at any time.
+		addr := fmt.Sprintf("127.0.0.1:%d", 15000+rand.IntN(17000))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		pc, err := net.ListenPacket("udp", addr)
+		_ = ln.Close()
+		if err == nil {
+			_ = pc.Close()
+			return ln.Addr().(*net.TCPAddr).Port
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no port is free for both TCP and UDP")
+	return 0
 }
 
 func startTestCore(t *testing.T, raw string) *core.Instance {
@@ -95,7 +106,7 @@ func answerNames(t *testing.T) string {
 // startTCPOnlyExit is an exit server that drops UDP, as many do.
 func startTCPOnlyExit(t *testing.T, names, web string) int {
 	t.Helper()
-	port := freeTCPPort(t)
+	port := freePort(t)
 	startTestCore(t, fmt.Sprintf(`{
 		"log": {"loglevel": "none"},
 		"inbounds": [{"listen": "127.0.0.1", "port": %d, "protocol": "vless",
@@ -130,7 +141,7 @@ func testExitWithoutUDP(t *testing.T, chosen string) {
 	t.Cleanup(func() { srv.Close() })
 
 	exit := startTCPOnlyExit(t, answerNames(t), web.Addr().String())
-	proxyPort := freeTCPPort(t)
+	proxyPort := freePort(t)
 	lan := false
 	raw, err := BuildRuntimeConfigJSON(model.ConnectRequest{
 		Direct: true, Mode: model.ModeLocalProxy, HttpPort: proxyPort, AllowLan: &lan,

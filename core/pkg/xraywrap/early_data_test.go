@@ -141,7 +141,7 @@ func earlyDataDelays(t *testing.T, page string, node model.ConfigNode, rounds in
 // proxyClient goes through a new Xray whose only way out is ob.
 func proxyClient(t *testing.T, ob map[string]interface{}) *http.Client {
 	t.Helper()
-	port := freeTCPPort(t)
+	port := freePort(t)
 	type m = map[string]interface{}
 	startTestConfig(t, m{
 		"log":       m{"loglevel": "none"},
@@ -168,7 +168,7 @@ func startTestTLSWSExit(t *testing.T, oneWay time.Duration) model.ConfigNode {
 	t.Helper()
 	const id = "11111111-1111-4111-8111-111111111111"
 	cert, key, pin := testCertificate(t, "exit.example")
-	port := freeTCPPort(t)
+	port := freePort(t)
 	type m = map[string]interface{}
 	startTestConfig(t, m{
 		"log": m{"loglevel": "none"},

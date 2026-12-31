@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1023,16 +1024,17 @@ func (c *countingSysProxyManager) SystemProxyForURL(targetURL *url.URL) *url.URL
 func allocFreePort(t *testing.T) int {
 	t.Helper()
 	for range 1000 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		// Systems hand out higher ports to other programs at any time.
+		addr := fmt.Sprintf("127.0.0.1:%d", 15000+rand.IntN(17000))
+		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			t.Fatalf("listen ephemeral: %v", err)
+			continue
 		}
-		pc, err := net.ListenPacket("udp", ln.Addr().String())
-		p := ln.Addr().(*net.TCPAddr).Port
+		pc, err := net.ListenPacket("udp", addr)
 		_ = ln.Close()
 		if err == nil {
 			_ = pc.Close()
-			return p
+			return ln.Addr().(*net.TCPAddr).Port
 		}
 	}
 	t.Fatal("no port is free for both TCP and UDP")
