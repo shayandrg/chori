@@ -577,8 +577,8 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 			e.torHop = req.Hop
 		}
 	}()
-	if req.ChainID == torID && (runtime.GOOS == "linux" || req.Direct) {
-		return e.Status(), fmt.Errorf("Tor requires a chained connection on Windows, macOS or Android")
+	if req.ChainID == torID && req.Direct {
+		return e.Status(), fmt.Errorf("Tor needs an exit server")
 	}
 	if req.Mode != model.ModeSystemProxy && req.Mode != model.ModeLocalProxy && req.Mode != model.ModeTun {
 		req.Mode = model.ModeLocalProxy
@@ -802,7 +802,10 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 	e.geoMgr.ConfigureXrayAssetEnv()
 	built := req
 	if req.Mode == model.ModeTun {
-		built.Routing = rulesWithHelpers(req.Routing)
+		var err error
+		if built.Routing, err = tunnelRules(req.Routing); err != nil {
+			return setFailureStatus(err)
+		}
 	}
 	cfgBytes, err := xraywrap.BuildRuntimeConfigJSONWithGeo(built, mainNode, hopIP, sockMark, bindIface, e.geoMgr)
 	if err != nil {
@@ -831,6 +834,9 @@ func (e *Engine) connect(ctx context.Context, req model.ConnectRequest, recoveri
 		wrapInstalledOutbounds(inst, ohm, "proxy", "hop", "direct")
 		dc, _ := inst.GetFeature(dns.ClientType()).(dns.Client)
 		xraywrap.BindTunnelSystemDialer(dc, ohm)
+	}
+	if req.Mode == model.ModeTun {
+		xraywrap.IdentifyPrograms(inst, built.Routing)
 	}
 	if err := inst.Start(); err != nil {
 		_ = xraywrap.CloseInstance(inst)

@@ -27,14 +27,14 @@ func bridgeCachePath(data string) string { return filepath.Join(data, "bridges.t
 
 // webTunnelBridges prefers the lines a recent scan proved, then asks Tor for
 // new ones, then falls back to old lines if the service is out of reach.
-func webTunnelBridges(ctx context.Context, lyrebird, data string) ([]string, error) {
+func webTunnelBridges(ctx context.Context, lyrebird, data, proxy string) ([]string, error) {
 	path := bridgeCachePath(data)
 	raw, _ := os.ReadFile(path)
 	cached := usableBridges(WebTunnel, strings.Split(string(raw), "\n"))
 	if st, err := os.Stat(path); err == nil && len(cached) > 0 && time.Since(st.ModTime()) < bridgeCacheAge {
 		return cached, nil
 	}
-	fetched, err := fetchWebTunnel(ctx, lyrebird, data)
+	fetched, err := fetchWebTunnel(ctx, lyrebird, data, proxy)
 	if err != nil {
 		if len(cached) > 0 && ctx.Err() == nil {
 			return cached, nil
@@ -45,8 +45,8 @@ func webTunnelBridges(ctx context.Context, lyrebird, data string) ([]string, err
 	return fetched, nil
 }
 
-func fetchWebTunnel(ctx context.Context, lyrebird, data string) ([]string, error) {
-	helper, err := startTransportExe(ctx, lyrebird, data, "meek_lite")
+func fetchWebTunnel(ctx context.Context, lyrebird, data, proxy string) ([]string, error) {
+	helper, err := startTransportExe(ctx, lyrebird, data, "meek_lite", proxy)
 	if err != nil {
 		return nil, err
 	}

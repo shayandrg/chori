@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/choriconnect/chori-core/pkg/childproc"
 )
 
 const (
@@ -57,9 +59,9 @@ func validBridge(method, line string) bool {
 	return method == Snowflake || method == Obfs4
 }
 
-func bridgeLines(ctx context.Context, assetsDir, lyrebird, data, method string) ([]string, error) {
+func bridgeLines(ctx context.Context, assetsDir, lyrebird, data, method, proxy string) ([]string, error) {
 	if method == WebTunnel {
-		return webTunnelBridges(ctx, lyrebird, data)
+		return webTunnelBridges(ctx, lyrebird, data, proxy)
 	}
 	raw, err := os.ReadFile(filepath.Join(assetsDir, "pt_config.json"))
 	if err != nil {
@@ -102,18 +104,20 @@ func (t *transport) stop() {
 
 // Own the helper directly so packet capture can exclude it before Tor dials
 // a bridge. Lyrebird also exits on stdin EOF if the core is terminated.
-func startTransport(ctx context.Context, dir, data, method string) (*transport, error) {
-	return startTransportExe(ctx, lyrebirdPath(dir), data, method)
+func startTransport(ctx context.Context, dir, data, method, proxy string) (*transport, error) {
+	return startTransportExe(ctx, lyrebirdPath(dir), data, method, proxy)
 }
 
-func startTransportExe(ctx context.Context, exe, data, method string) (*transport, error) {
+func startTransportExe(ctx context.Context, exe, data, method, proxy string) (*transport, error) {
 	state := filepath.Join(data, "pt_state")
 	if err := os.MkdirAll(state, 0700); err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(exe)
-	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), "TOR_PT_MANAGED_TRANSPORT_VER=1", "TOR_PT_CLIENT_TRANSPORTS="+method, "TOR_PT_STATE_LOCATION="+state, "TOR_PT_EXIT_ON_STDIN_CLOSE=1")
+	if proxy != "" {
+		cmd.Env = append(cmd.Env, "TOR_PT_PROXY="+proxy)
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -123,12 +127,11 @@ func startTransportExe(ctx context.Context, exe, data, method string) (*transpor
 		in.Close()
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	proc, err := childproc.Start(cmd)
+	if err != nil {
 		in.Close()
 		return nil, err
 	}
-	pid := uint32(cmd.Process.Pid)
-	owners.Store(pid, true)
 	t := &transport{cmd: cmd, done: make(chan struct{})}
 	ready := make(chan string, 1)
 	go func() {
@@ -149,8 +152,7 @@ func startTransportExe(ctx context.Context, exe, data, method string) (*transpor
 			_ = cmd.Process.Kill()
 		}
 		in.Close()
-		cmd.Wait()
-		owners.Delete(pid)
+		<-proc.Exited()
 		close(t.done)
 	}()
 	select {

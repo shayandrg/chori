@@ -12,10 +12,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/choriconnect/chori-core/pkg/childproc"
+	"github.com/choriconnect/chori-core/pkg/socksrelay"
 )
+
+// Options says how Tor and its bridges reach the network. Without Dial they
+// open their own connections.
+type Options struct {
+	Dial   socksrelay.DialFunc
+	Listen socksrelay.ListenFunc
+}
 
 type runtimeFiles struct {
 	tor      string
@@ -33,6 +42,9 @@ func dataBaseDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
+	}
+	if runtime.GOOS == "linux" {
+		return filepath.Join(dir, "chori-connect"), nil
 	}
 	return filepath.Join(dir, "Chori"), nil
 }
@@ -75,10 +87,19 @@ func lyrebirdPath(dir string) string {
 	return filepath.Join(dir, "lyrebird")
 }
 
-// Include only our Tor and transport processes, including Snowflake UDP sockets.
-var owners sync.Map
+// torCommand runs the Tor program at path.
+func torCommand(path string, args ...string) *exec.Cmd {
+	cmd := exec.Command(path, args...)
+	if runtime.GOOS == "linux" {
+		// Tor's own libraries lie next to it.
+		cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Dir(path))
+	}
+	return cmd
+}
 
-func Owns(pid uint32) bool { _, ok := owners.Load(pid); return ok }
+// Owns reports whether pid is a running helper, which includes Tor and its
+// transports.
+func Owns(pid uint32) bool { return childproc.Owns(pid) }
 
 type Client struct {
 	Method string
@@ -106,7 +127,7 @@ var controlListener = regexp.MustCompile(`Opened Control listener .*127\.0\.0\.1
 var progress = regexp.MustCompile(`Bootstrapped (\d+)%`)
 
 // Start runs Tor over one of Methods and returns once it has bootstrapped.
-func Start(ctx context.Context, method string) (*Client, error) {
+func Start(ctx context.Context, method string, opts Options) (*Client, error) {
 	if !slices.Contains(Methods, method) {
 		return nil, fmt.Errorf("unknown Tor method %q", method)
 	}
@@ -129,7 +150,7 @@ func Start(ctx context.Context, method string) (*Client, error) {
 		}
 		return nil, fmt.Errorf("Tor runtime missing. Install the Tor bundle in Chori's tor folder")
 	}
-	c, err := launchWith(ctx, rt, data, method)
+	c, err := launchWith(ctx, rt, data, method, opts)
 	if err != nil && method == WebTunnel && ctx.Err() == nil {
 		// These bridges did not work. Ask for new ones next time.
 		_ = os.Remove(bridgeCachePath(data))
@@ -137,31 +158,45 @@ func Start(ctx context.Context, method string) (*Client, error) {
 	return c, err
 }
 
-func launch(ctx context.Context, path, data, method string) (*Client, error) {
+func launch(ctx context.Context, path, data, method string, opts Options) (*Client, error) {
 	dir := filepath.Dir(path)
 	return launchWith(ctx, runtimeFiles{
 		tor:      path,
 		lyrebird: lyrebirdPath(dir),
 		assets:   dir,
-	}, data, method)
+	}, data, method, opts)
 }
 
-func launchWith(ctx context.Context, rt runtimeFiles, data, method string) (*Client, error) {
-	var config string
+func launchWith(ctx context.Context, rt runtimeFiles, data, method string, opts Options) (_ *Client, err error) {
+	var config, proxy string
 	var helper *transport
-	var err error
+	var relay *socksrelay.Server
+	defer func() {
+		if err != nil {
+			helper.stop()
+			relay.Close()
+		}
+	}()
+	if opts.Dial != nil {
+		if relay, err = socksrelay.Start(opts.Dial, opts.Listen); err != nil {
+			return nil, err
+		}
+		proxy = relay.URL()
+	}
 	if method != Direct {
-		lines, err := bridgeLines(ctx, rt.assets, rt.lyrebird, data, method)
+		lines, err := bridgeLines(ctx, rt.assets, rt.lyrebird, data, method, proxy)
 		if err != nil {
 			return nil, err
 		}
-		helper, err = startTransportExe(ctx, rt.lyrebird, data, method)
+		helper, err = startTransportExe(ctx, rt.lyrebird, data, method, proxy)
 		if err != nil {
 			return nil, err
 		}
 		config = bridgeConfig(method, helper.endpoint, lines)
+	} else if relay != nil {
+		config = fmt.Sprintf("Socks5Proxy %s\nSocks5ProxyUsername %s\nSocks5ProxyPassword %s\n", relay.Addr(), socksrelay.User, relay.Pass)
 	}
-	cmd := exec.Command(rt.tor,
+	cmd := torCommand(rt.tor,
 		"-f", "-",
 		"--DataDirectory", data,
 		"--SocksPort", "127.0.0.1:auto IsolateSOCKSAuth",
@@ -172,14 +207,12 @@ func launchWith(ctx context.Context, rt runtimeFiles, data, method string) (*Cli
 		"--__OwningControllerProcess", strconv.Itoa(os.Getpid()),
 	)
 	cmd.Stdin = strings.NewReader(config)
-	hideWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		helper.stop()
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
-		helper.stop()
+	proc, err := childproc.Start(cmd)
+	if err != nil {
 		return nil, err
 	}
 	c := &Client{Method: method, cmd: cmd, data: data, Done: make(chan struct{})}
@@ -192,8 +225,6 @@ func launchWith(ctx context.Context, rt runtimeFiles, data, method string) (*Cli
 			}
 		}()
 	}
-	pid := uint32(cmd.Process.Pid)
-	owners.Store(pid, true)
 	ready := make(chan [2]int, 1)
 	var percent atomic.Int32
 	go func() {
@@ -221,9 +252,11 @@ func launchWith(ctx context.Context, rt runtimeFiles, data, method string) (*Cli
 		if scanner.Err() != nil {
 			_ = cmd.Process.Kill()
 		}
-		_ = cmd.Wait()
-		owners.Delete(pid)
+		// childproc also waits for the exit, which may cut off the last lines.
+		// Nothing needs them.
+		<-proc.Exited()
 		helper.stop()
+		relay.Close()
 		close(c.Done)
 	}()
 	budget := 65 * time.Second

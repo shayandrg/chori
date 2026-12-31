@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// On macOS the tunnel notes the program of each connection in these attributes.
+// On macOS and Linux the tunnel notes the program of each connection in these attributes.
 // The program attribute is empty for an unknown program.
 const (
 	programAttribute = "program"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"net"
 	"runtime"
 	"slices"
 	"time"
@@ -14,6 +15,27 @@ import (
 )
 
 const torID = "managed-tor"
+
+// torOptions says how Tor reaches the network outside the VPN. Windows and
+// Android recognize Tor's own connections. Linux goes by a mark that Tor cannot
+// set, so there chori-core opens the connections for it.
+func (e *Engine) torOptions() torclient.Options {
+	if runtime.GOOS != "linux" {
+		return torclient.Options{}
+	}
+	var mark int32
+	if e.tunMgr.IsElevated() {
+		mark = linuxBypassMark
+	}
+	return torclient.Options{
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return xraywrap.DialDirect(ctx, "tcp", addr, 0, mark, 15*time.Second)
+		},
+		Listen: func(ctx context.Context) (net.PacketConn, error) {
+			return xraywrap.ListenDirect(ctx, 0, mark)
+		},
+	}
+}
 
 // torExit returns the exit server if Tor can carry traffic to it.
 func torExit(uri string) (model.ConfigNode, error) {
@@ -66,9 +88,6 @@ func (e *Engine) claimTor(parent context.Context, takeOver bool) (context.Contex
 
 // ScanTor finds the fastest way to reach Tor and leaves the connection alone.
 func (e *Engine) ScanTor(parent context.Context, req model.ConnectRequest) (*model.TorResult, error) {
-	if runtime.GOOS == "linux" {
-		return nil, fmt.Errorf("Tor is not available on Linux")
-	}
 	exit, err := torExit(req.MainConfigURI)
 	if err != nil {
 		return nil, err
@@ -119,7 +138,7 @@ func (e *Engine) prepareTor(parent context.Context, req *model.ConnectRequest) e
 	if method == "" {
 		method = torclient.Direct
 	}
-	client, err := torclient.Start(ctx, method)
+	client, err := torclient.Start(ctx, method, e.torOptions())
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -246,7 +265,7 @@ func (e *Engine) bootstrapTor(ctx context.Context, active *torclient.Client, bas
 			if method == torclient.Snowflake {
 				<-seeded.Done()
 			}
-			c, err := torclient.Start(ctx, method)
+			c, err := torclient.Start(ctx, method, e.torOptions())
 			if err != nil && ctx.Err() == nil {
 				xraywrap.LogInfo(fmt.Sprintf("Tor over %s is unavailable: %v", method, err))
 			}

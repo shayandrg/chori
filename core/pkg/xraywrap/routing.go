@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -118,6 +119,27 @@ func NormalizeProcessPatterns(raw []string) []string {
 		}
 	}
 	return out
+}
+
+// startersAttr has the program and those that started it, one on each line. A
+// command in the terminal of a selected app uses the VPN like the app.
+const startersAttr = "program-starters"
+
+// linuxProgramPattern matches the paths that Xray's own process rule would.
+func linuxProgramPattern(processes []string) string {
+	var parts []string
+	for _, p := range processes {
+		quoted := regexp.QuoteMeta(strings.TrimSuffix(p, ".exe"))
+		switch {
+		case strings.HasSuffix(p, "/"):
+			parts = append(parts, "^"+quoted)
+		case strings.Contains(p, "/"):
+			parts = append(parts, "^"+quoted+"$")
+		default:
+			parts = append(parts, "(^|/)"+quoted+"$")
+		}
+	}
+	return "(?m)" + strings.Join(parts, "|")
 }
 
 func capitalizeFirst(s string) string {
@@ -454,10 +476,19 @@ func BuildXrayRouting(cfg *model.RoutingConfig, mode model.TunnelMode, checker G
 			if len(cidrs) > 0 {
 				m["ip"] = cidrs
 			}
-			if len(processes) > 0 && runtime.GOOS == "darwin" {
-				m["attrs"] = map[string]string{programAttribute: programPattern(processes)}
-			} else if len(processes) > 0 {
-				m["process"] = processes
+			if len(processes) > 0 {
+				switch runtime.GOOS {
+				case "darwin":
+					m["attrs"] = map[string]string{programAttribute: programPattern(processes)}
+				case "linux":
+					attr := programAttribute
+					if r.ID == SelectedAppsRule {
+						attr = startersAttr
+					}
+					m["attrs"] = map[string]string{attr: linuxProgramPattern(processes)}
+				default:
+					m["process"] = processes
+				}
 			}
 			if ports != "" {
 				m["port"] = ports

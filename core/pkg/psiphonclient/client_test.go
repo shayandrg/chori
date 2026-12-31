@@ -17,6 +17,7 @@ import (
 
 	"github.com/choriconnect/chori-core/pkg/childproc"
 	"github.com/choriconnect/chori-core/pkg/psiphonclient/psiphontest"
+	"github.com/choriconnect/chori-core/pkg/socksrelay"
 	"golang.org/x/net/proxy"
 )
 
@@ -83,7 +84,7 @@ func TestRelayOnlySendsEverythingThroughTheRelay(t *testing.T) {
 		t.Fatal("a client bypasses the relay")
 	}
 	// The CDN client is gone, but the relay it shared must still run.
-	conn, err := net.Dial("tcp", c.relay.ln.Addr().String())
+	conn, err := net.Dial("tcp", c.relay.Addr())
 	if err != nil {
 		t.Fatalf("relay closed too early: %v", err)
 	}
@@ -201,7 +202,7 @@ func TestRelaySwapsOnlyFastly(t *testing.T) {
 	r.edges = &edgeScan{ctx: r.ctx, good: []string{"192.0.2.1"}, first: first}
 
 	dial := func(pass, addr string) error {
-		d, _ := proxy.SOCKS5("tcp", r.ln.Addr().String(), &proxy.Auth{User: relayUser, Password: pass}, nil)
+		d, _ := proxy.SOCKS5("tcp", r.Addr(), &proxy.Auth{User: socksrelay.User, Password: pass}, nil)
 		conn, err := d.Dial("tcp", addr)
 		if err != nil {
 			return err
@@ -218,7 +219,7 @@ func TestRelaySwapsOnlyFastly(t *testing.T) {
 		return nil
 	}
 	for _, addr := range []string{"k.sni.global.fastly.net:443", "203.0.113.5:22", "[2001:db8::1]:80", "a248.e.akamai.net:443"} {
-		if err := dial(r.pass, addr); err != nil {
+		if err := dial(r.Pass, addr); err != nil {
 			t.Fatalf("%s: %v", addr, err)
 		}
 	}

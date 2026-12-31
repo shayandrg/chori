@@ -191,7 +191,7 @@ func newClient(name string, opts Options, servers string, relay *relay) (*Client
 		relay = nil
 	}
 	if relay != nil {
-		conf["UpstreamProxyURL"] = relay.url()
+		conf["UpstreamProxyURL"] = relay.URL()
 	}
 	raw, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {

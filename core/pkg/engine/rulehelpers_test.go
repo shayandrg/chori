@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/choriconnect/chori-core/pkg/model"
+	"github.com/choriconnect/chori-core/pkg/portproc"
 )
 
 func TestRulesCoverWhatAnAppBringsAlong(t *testing.T) {
@@ -49,5 +50,17 @@ func TestRulesCoverWhatAnAppBringsAlong(t *testing.T) {
 	want = []string{"editor", "C:/Games/", at + "/resources/"}
 	if changed || !reflect.DeepEqual(got.Rules[0].Processes, want) {
 		t.Errorf("closed: news=%v, got %q, want %q", changed, got.Rules[0].Processes, want)
+	}
+
+	// It has not run yet, so only its place on the disk is known.
+	installed := withClosedApps(nil, []portproc.App{{Path: filepath.Join(folder, "Editor.exe")}})
+	got, _ = addHelpers(cfg, installed, map[string]string{})
+	if !reflect.DeepEqual(got.Rules[0].Processes, want) {
+		t.Errorf("never opened: got %q, want %q", got.Rules[0].Processes, want)
+	}
+	// A running copy counts more than the installed one.
+	got, _ = addHelpers(cfg, withClosedApps(running, []portproc.App{{Path: "/elsewhere/Editor.exe"}}), map[string]string{})
+	if len(got.Rules[0].Processes) != 4 {
+		t.Errorf("running: got %q", got.Rules[0].Processes)
 	}
 }
