@@ -79,6 +79,10 @@ class ChoriVpnService : VpnService() {
 
         @Volatile
         private var lastStatusJson: String = DISCONNECTED
+            set(value) {
+                field = value
+                ChoriTileService.refresh()
+            }
 
         fun isConnected(): Boolean = activeInstance != null &&
             JSONObject(lastStatusJson).optBoolean("connected")
@@ -324,6 +328,10 @@ class ChoriVpnService : VpnService() {
     @Volatile
     private var vpnOn = false
 
+    // After an update, Android and UpdateReceiver can both start the service.
+    @Volatile
+    private var resuming = false
+
     // Only vpnExecutor uses these.
     private var tunDns = DEFAULT_DNS
     private var builtDns: String? = null
@@ -382,7 +390,7 @@ class ChoriVpnService : VpnService() {
     }
 
     private fun resume(alwaysOn: Boolean): Int {
-        if (tunPfd != null || synchronized(stateLock) { pendingStart != null }) return START_STICKY
+        if (resuming || tunPfd != null || synchronized(stateLock) { pendingStart != null }) return START_STICKY
         startForegroundNotification()
         val reqJson = saved(this).getString(SAVED_REQUEST, null)
         if (alwaysOn) markSaved(on = true)
@@ -392,7 +400,14 @@ class ChoriVpnService : VpnService() {
             return START_NOT_STICKY
         }
         val epoch = sessionEpoch.incrementAndGet()
-        vpnExecutor.execute { handleStart(reqJson, epoch) }
+        resuming = true
+        vpnExecutor.execute {
+            try {
+                handleStart(reqJson, epoch)
+            } finally {
+                resuming = false
+            }
+        }
         return START_STICKY
     }
 
@@ -512,7 +527,7 @@ class ChoriVpnService : VpnService() {
         try {
             vpnExecutor.schedule({
                 val last = saved(this).getString(SAVED_REQUEST, null)
-                if (vpnOn && sessionEpoch.get() == current && last != null) handleStart(last, current)
+                if (vpnOn && !isConnected() && sessionEpoch.get() == current && last != null) handleStart(last, current)
             }, delay, TimeUnit.SECONDS)
         } catch (_: RejectedExecutionException) {}
     }
@@ -524,6 +539,8 @@ class ChoriVpnService : VpnService() {
         .setMtu(1500)
         .addDisallowedApplication(packageName)
         .addAddress(TUN_ADDRESS, 30)
+        // Otherwise Android treats every network as metered while the VPN is on.
+        .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setMetered(false) }
 
     private fun tunBuilder(): Builder = baseBuilder()
         .addRoute("0.0.0.0", 0)
@@ -719,7 +736,10 @@ class ChoriVpnService : VpnService() {
     override fun onDestroy() {
         if (activeInstance === this) {
             activeInstance = null
+            lastStatusJson = DISCONNECTED
         }
+        // This also ends the app's engine, which can no longer correct the tile.
+        if (detachedEngine != null) ChoriTileService.update(active = false, working = false)
         val hadTun = synchronized(fdLock) { tunPfd != null }
         closeTunPfdOnly()
         if (keeper == null) TunKeeper.release(this)

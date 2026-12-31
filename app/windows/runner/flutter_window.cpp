@@ -4,6 +4,8 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <shellapi.h>
+#include <taskschd.h>
+#include <wrl/client.h>
 
 #include <optional>
 #include <vector>
@@ -45,30 +47,63 @@ constexpr wchar_t kStartupApprovedRegKey[] =
 constexpr wchar_t kStartupValueName[] = L"ChoriConnect";
 constexpr wchar_t kStartupTaskName[] = L"ChoriConnectStartup";
 
-bool RunSchtasksHidden(const std::wstring& args, DWORD* exit_code_out = nullptr) {
-  std::wstring cmd = L"schtasks.exe " + args;
-  std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
-  cmd_buf.push_back(L'\0');
+class Bstr {
+ public:
+  explicit Bstr(const std::wstring& text)
+      : value_(::SysAllocString(text.c_str())) {}
+  ~Bstr() { ::SysFreeString(value_); }
+  Bstr(const Bstr&) = delete;
+  Bstr& operator=(const Bstr&) = delete;
+  operator BSTR() const { return value_; }
 
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESHOWWINDOW;
-  si.wShowWindow = SW_HIDE;
-  PROCESS_INFORMATION pi{};
+ private:
+  BSTR value_;
+};
 
-  if (!::CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-    return false;
+HRESULT OpenTaskFolder(ITaskFolder** folder) {
+  Microsoft::WRL::ComPtr<ITaskService> service;
+  HRESULT hr = ::CoCreateInstance(__uuidof(TaskScheduler), nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&service));
+  if (SUCCEEDED(hr)) {
+    hr = service->Connect(VARIANT{}, VARIANT{}, VARIANT{}, VARIANT{});
   }
-  ::WaitForSingleObject(pi.hProcess, 5000);
-  DWORD code = 1;
-  ::GetExitCodeProcess(pi.hProcess, &code);
-  ::CloseHandle(pi.hThread);
-  ::CloseHandle(pi.hProcess);
-  if (exit_code_out) {
-    *exit_code_out = code;
+  if (SUCCEEDED(hr)) {
+    hr = service->GetFolder(Bstr(L"\\"), folder);
   }
-  return code == 0;
+  return hr;
+}
+
+// By default Windows ends a task on battery power or after three days, and
+// runs it below normal priority.
+std::wstring StartupTaskXml(const std::wstring& exe_path) {
+  std::wstring command;
+  for (const wchar_t c : exe_path) {
+    command += c == L'&' ? std::wstring(L"&amp;") : std::wstring(1, c);
+  }
+  return LR"(<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger />
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>)" + command + LR"(</Command>
+      <Arguments>--startup</Arguments>
+    </Exec>
+  </Actions>
+</Task>)";
 }
 
 std::wstring GetCurrentExePath() {
@@ -213,7 +248,12 @@ bool FlutterWindow::OnCreate() {
 
   SetupTrayChannel();
   SetupStartupChannel();
+  // Explorer runs without admin rights, so its messages must be let through.
   taskbar_created_msg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+  if (taskbar_created_msg_ != 0) {
+    ::ChangeWindowMessageFilterEx(GetHandle(), taskbar_created_msg_,
+                                   MSGFLT_ALLOW, nullptr);
+  }
   activate_instance_msg_ =
       ::RegisterWindowMessageW(L"ChoriConnectActivateExistingWindow");
   if (activate_instance_msg_ != 0) {
@@ -221,7 +261,6 @@ bool FlutterWindow::OnCreate() {
                                    MSGFLT_ALLOW, nullptr);
   }
   ::SetPropW(GetHandle(), kMainWindowProp, reinterpret_cast<HANDLE>(1));
-  // Explorer runs without admin rights, so its message must be let through.
   taskbar_button_created_msg_ =
       ::RegisterWindowMessageW(L"TaskbarButtonCreated");
   if (taskbar_button_created_msg_ != 0) {
@@ -349,6 +388,10 @@ void FlutterWindow::SetupTrayChannel() {
                 }
               }
             }
+            // Logging out removes the icon.
+            if (!tray_added_) {
+              AddTrayIcon();
+            }
           }
           result->Success();
           return;
@@ -410,7 +453,9 @@ void FlutterWindow::SetupStartupChannel() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
         if (call.method_name() == "isEnabled") {
-          result->Success(flutter::EncodableValue(IsRunAtStartupEnabled()));
+          const std::optional<bool> enabled = IsRunAtStartupEnabled();
+          result->Success(enabled ? flutter::EncodableValue(*enabled)
+                                  : flutter::EncodableValue());
           return;
         }
         if (call.method_name() == "setEnabled") {
@@ -437,13 +482,20 @@ void FlutterWindow::SetupStartupChannel() {
       });
 }
 
-bool FlutterWindow::IsRunAtStartupEnabled() const {
-  DWORD code = 1;
-  if (RunSchtasksHidden(std::wstring(L"/Query /TN \"") + kStartupTaskName + L"\"", &code) &&
-      code == 0) {
+std::optional<bool> FlutterWindow::IsRunAtStartupEnabled() const {
+  Microsoft::WRL::ComPtr<ITaskFolder> folder;
+  if (FAILED(OpenTaskFolder(&folder))) {
+    return std::nullopt;
+  }
+  Microsoft::WRL::ComPtr<IRegisteredTask> task;
+  const HRESULT hr = folder->GetTask(Bstr(kStartupTaskName), &task);
+  if (SUCCEEDED(hr)) {
     return true;
   }
-  return false;
+  if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+    return false;
+  }
+  return std::nullopt;
 }
 
 bool FlutterWindow::SetRunAtStartup(bool enabled, std::string* error_message) {
@@ -457,33 +509,35 @@ bool FlutterWindow::SetRunAtStartup(bool enabled, std::string* error_message) {
   }
   DeleteStartupApprovedOverride();
 
+  std::wstring exe_path;
   if (enabled) {
-    std::wstring exe_path = GetCurrentExePath();
+    exe_path = GetCurrentExePath();
     if (exe_path.empty()) {
       if (error_message) {
         *error_message = "Failed to resolve executable path";
       }
       return false;
     }
-    std::wstring args = std::wstring(L"/Create /TN \"") + kStartupTaskName +
-                        L"\" /TR \"\\\"" + exe_path +
-                        L"\\\" --startup\" /SC ONLOGON /RL HIGHEST /F";
-    DWORD code = 1;
-    if (!RunSchtasksHidden(args, &code)) {
-      if (error_message) {
-        *error_message =
-            "Failed to create elevated startup task (exit code " +
-            std::to_string(code) + ")";
-      }
-      return false;
-    }
-    return true;
   }
 
-  DWORD code = 1;
-  RunSchtasksHidden(std::wstring(L"/Delete /TN \"") + kStartupTaskName + L"\" /F",
-                    &code);
-  return true;
+  Microsoft::WRL::ComPtr<ITaskFolder> folder;
+  HRESULT hr = OpenTaskFolder(&folder);
+  if (SUCCEEDED(hr) && enabled) {
+    Microsoft::WRL::ComPtr<IRegisteredTask> task;
+    hr = folder->RegisterTask(Bstr(kStartupTaskName),
+                              Bstr(StartupTaskXml(exe_path)),
+                              TASK_CREATE_OR_UPDATE, VARIANT{}, VARIANT{},
+                              TASK_LOGON_INTERACTIVE_TOKEN, VARIANT{}, &task);
+  } else if (SUCCEEDED(hr)) {
+    hr = folder->DeleteTask(Bstr(kStartupTaskName), 0);
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) {
+      hr = S_OK;
+    }
+  }
+  if (FAILED(hr) && error_message) {
+    *error_message = "Task Scheduler error " + std::to_string(hr);
+  }
+  return SUCCEEDED(hr);
 }
 
 std::wstring FlutterWindow::AppName() const {
@@ -1095,6 +1149,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           return 0;
         }
         if (minimize_to_tray_) {
+          if (!tray_added_) {
+            AddTrayIcon();
+          }
           ::ShowWindow(hwnd, SW_HIDE);
           NotifyWindowVisibilityChanged(false);
         } else {

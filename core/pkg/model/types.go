@@ -306,7 +306,7 @@ type RunningProcess struct {
 	Helpers []RunningProcess `json:"helpers,omitempty"`
 }
 
-// Groups of apps in the list to select from. Only Windows knows them.
+// Groups of apps in the list to select from. The computer decides which it knows.
 const (
 	AppOpen       = "open"
 	AppRecent     = "recent"

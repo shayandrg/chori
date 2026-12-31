@@ -14,8 +14,6 @@ import 'tor_circuit_dialog.dart';
 
 enum ChainSortMode { fastest, orderFound }
 
-enum ScanMethodSection { cdn, fragment, bridges, saved }
-
 class ChainListPanel extends StatefulWidget {
   const ChainListPanel({
     super.key,
@@ -50,9 +48,7 @@ class ChainListPanel extends StatefulWidget {
     this.isVisible = true,
     this.requestedFilter,
     this.requestedFilterTrigger = 0,
-    this.searchQuery = '',
     required this.sortMode,
-    this.onSearchChanged,
     required this.onSortChanged,
     required this.onSelectChain,
     this.onSelectCdn,
@@ -88,14 +84,10 @@ class ChainListPanel extends StatefulWidget {
     this.loadTorCircuits,
     this.torDestination = 'Poland 4',
     this.torError = '',
-    this.onRetestBridges,
     this.onRetestSaved,
     this.onRetestAll,
-    this.onClearBridges,
-    this.onClearSaved,
     this.onClearAll,
     this.onTestDirectSpeed,
-    required this.onOpenImport,
     this.onStopScan,
     this.onStopCdnScan,
     this.onStopFragmentScan,
@@ -137,9 +129,7 @@ class ChainListPanel extends StatefulWidget {
   final bool isVisible;
   final RouteMode? requestedFilter;
   final int requestedFilterTrigger;
-  final String searchQuery;
   final ChainSortMode sortMode;
-  final ValueChanged<String>? onSearchChanged;
   final ValueChanged<ChainSortMode> onSortChanged;
   final ValueChanged<ProxyChainItem> onSelectChain;
   final ValueChanged<ProxyChainItem>? onSelectCdn;
@@ -192,14 +182,10 @@ class ChainListPanel extends StatefulWidget {
   final Future<List<TorCircuit>> Function()? loadTorCircuits;
   final String torDestination;
   final String torError;
-  final VoidCallback? onRetestBridges;
   final VoidCallback? onRetestSaved;
   final VoidCallback? onRetestAll;
-  final VoidCallback? onClearBridges;
-  final VoidCallback? onClearSaved;
   final VoidCallback? onClearAll;
   final VoidCallback? onTestDirectSpeed;
-  final VoidCallback onOpenImport;
   final VoidCallback? onStopScan;
   final VoidCallback? onStopCdnScan;
   final VoidCallback? onStopFragmentScan;
@@ -219,7 +205,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
   final ValueNotifier<int> _relativeTimeTick = ValueNotifier<int>(0);
 
   bool _hasMemoized = false;
-  String _memoQuery = '';
   List<ProxyChainItem> _memoCdns = const [];
   List<ProxyChainItem> _memoSavedCdns = const [];
   List<ProxyChainItem> _memoFrags = const [];
@@ -279,7 +264,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     RouteMode.warp => _RouteFilter.warp,
     RouteMode.psiphon => _RouteFilter.psiphon,
     RouteMode.vpnGate => _RouteFilter.vpnGate,
-    RouteMode.tor => Platform.isWindows ? _RouteFilter.tor : _RouteFilter.all,
+    RouteMode.tor => shipsTor ? _RouteFilter.tor : _RouteFilter.all,
     RouteMode.fragment => _RouteFilter.fragment,
     RouteMode.cdn => _RouteFilter.cdn,
     RouteMode.bridge => _RouteFilter.bridge,
@@ -341,25 +326,18 @@ class _ChainListPanelState extends State<ChainListPanel> {
     _RouteFilter.tor => widget.onScanTor,
   };
 
-  bool _matchesQuery(ProxyChainItem c, String q) {
-    if (q.isEmpty) return true;
-    return '${c.label} ${c.hop.protocol} ${c.server.country} ${c.server.text}'
-        .toLowerCase()
-        .contains(q);
-  }
-
-  List<ProxyChainItem> _dedupe(List<ProxyChainItem> raw, String q) {
+  List<ProxyChainItem> _dedupe(List<ProxyChainItem> raw) {
     final Set<String> seen = {};
     final List<ProxyChainItem> out = [];
     for (final c in raw) {
-      if (seen.add(c.hop.id) && _matchesQuery(c, q)) {
+      if (seen.add(c.hop.id)) {
         out.add(c);
       }
     }
     return out;
   }
 
-  List<ProxyChainItem> _prepareSaved(String q) {
+  List<ProxyChainItem> _prepareSaved() {
     final Map<String, ProxyChainItem> latestById = {};
     for (final c in widget.cdnItems) {
       latestById[c.hop.id] = c;
@@ -379,10 +357,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
       ...widget.savedChains,
     ]) {
       if (seen.add(s.hop.id)) {
-        final item = latestById[s.hop.id] ?? s;
-        if (_matchesQuery(item, q)) {
-          out.add(item);
-        }
+        out.add(latestById[s.hop.id] ?? s);
       }
     }
     out.sort(compareBridgesFastest);
@@ -462,12 +437,11 @@ class _ChainListPanelState extends State<ChainListPanel> {
     }
   }
 
-  void _refreshMemoizedLists(String q) {
+  void _refreshMemoizedLists() {
     if (_hasMemoized && !widget.isVisible) {
       return;
     }
     final bool firstBuild = !_hasMemoized;
-    final bool queryChanged = firstBuild || q != _memoQuery;
     final bool cdnsChanged =
         firstBuild || !listEquals(_memoCdns, widget.cdnItems);
     final bool savedCdnsChanged =
@@ -481,8 +455,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final bool savedBridgesChanged =
         firstBuild || !listEquals(_memoSavedBridges, widget.savedChains);
 
-    if (!queryChanged &&
-        !cdnsChanged &&
+    if (!cdnsChanged &&
         !savedCdnsChanged &&
         !fragsChanged &&
         !savedFragsChanged &&
@@ -491,23 +464,22 @@ class _ChainListPanelState extends State<ChainListPanel> {
       return;
     }
 
-    if (queryChanged || cdnsChanged) {
-      _cdnList = _dedupe(widget.cdnItems, q);
+    if (cdnsChanged) {
+      _cdnList = _dedupe(widget.cdnItems);
     }
-    if (queryChanged || fragsChanged) {
-      _fragList = _dedupe(widget.fragmentItems, q);
+    if (fragsChanged) {
+      _fragList = _dedupe(widget.fragmentItems);
     }
-    if (queryChanged || bridgesChanged) {
-      _bridgeList = _dedupe(widget.chains, q);
+    if (bridgesChanged) {
+      _bridgeList = _dedupe(widget.chains);
     }
-    if (queryChanged ||
-        cdnsChanged ||
+    if (cdnsChanged ||
         fragsChanged ||
         bridgesChanged ||
         savedCdnsChanged ||
         savedFragsChanged ||
         savedBridgesChanged) {
-      _savedList = _prepareSaved(q);
+      _savedList = _prepareSaved();
     }
     if (savedCdnsChanged) {
       _savedCdnIds = widget.savedCdnItems.map((e) => e.hop.id).toSet();
@@ -520,7 +492,6 @@ class _ChainListPanelState extends State<ChainListPanel> {
     }
 
     _hasMemoized = true;
-    _memoQuery = q;
     if (cdnsChanged) _memoCdns = List<ProxyChainItem>.of(widget.cdnItems);
     if (savedCdnsChanged) {
       _memoSavedCdns = List<ProxyChainItem>.of(widget.savedCdnItems);
@@ -538,8 +509,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final q = widget.searchQuery.trim().toLowerCase();
-    _refreshMemoizedLists(q);
+    _refreshMemoizedLists();
     final p = ChoriTheme.paletteOf(context);
     final textTheme = Theme.of(context).textTheme;
 
@@ -563,10 +533,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
             if (!item.failed) item,
         ],
       for (final MapEntry(:key, :value) in managed.entries)
-        key: [
-          for (final item in value)
-            if (_matchesQuery(item, q)) item,
-        ],
+        key: value,
     };
     final int workingCount = working.values.fold(0, (n, l) => n + l.length);
     final counts = {
@@ -614,8 +581,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final bool inUseMissing =
         inUse != null &&
         (showingAll || _filter == _activeFilter) &&
-        !managed[_activeFilter]!.any(_isActiveItem) &&
-        _matchesQuery(inUse, q);
+        !managed[_activeFilter]!.any(_isActiveItem);
 
     final List<Widget> entries = [];
     void addSection(RouteSectionLabel label, List<ProxyChainItem> items) {
@@ -647,8 +613,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
     final idle = [
       for (final (item, failed) in _idleRoutes(managed, scanned))
         if (!_isActiveItem(item) &&
-            (!showingAll || hasRoutes || _isSelectedItem(item)) &&
-            _matchesQuery(item, q))
+            (!showingAll || hasRoutes || _isSelectedItem(item)))
           (item, failed),
     ];
     addSection(const RouteSectionLabel('Not working'), [
@@ -658,7 +623,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
             if (item.failed && !isSaved(item)) item,
       if (showingAll || _filter == _RouteFilter.vpnGate)
         for (final item in widget.vpnGateTests.failed)
-          if (!_isActiveItem(item) && _matchesQuery(item, q)) item,
+          if (!_isActiveItem(item)) item,
       for (final (item, failed) in idle)
         if (failed) item,
     ]);
@@ -904,7 +869,7 @@ class _ChainListPanelState extends State<ChainListPanel> {
         (_RouteFilter.tor, ProxyChainItem.tor),
       ])
         if (managed[filter]!.isEmpty &&
-            (filter != _RouteFilter.tor || Platform.isWindows) &&
+            (filter != _RouteFilter.tor || shipsTor) &&
             (_filter == _RouteFilter.all ||
                 _filter == filter && filter == _RouteFilter.psiphon))
           (item, scanned.contains(filter)),
@@ -1105,7 +1070,7 @@ class _MethodGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final values = [
       for (final f in _RouteFilter.values)
-        if (f != _RouteFilter.tor || Platform.isWindows) f,
+        if (f != _RouteFilter.tor || shipsTor) f,
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1152,10 +1117,10 @@ class _MethodGrid extends StatelessWidget {
     final radius = BorderRadius.circular(10);
     return Semantics(
       key: ValueKey('route_filter_${f.name}'),
+      container: true,
       button: true,
       selected: selected,
       label: '${f.label}, ${_status(f)}',
-      excludeSemantics: true,
       child: Material(
         type: MaterialType.transparency,
         child: Stack(
@@ -1168,45 +1133,47 @@ class _MethodGrid extends StatelessWidget {
               mouseCursor: SystemMouseCursors.click,
               hoverColor: p.ink.withValues(alpha: 0.05),
               focusColor: p.ink.withValues(alpha: 0.14),
-              child: Container(
-                constraints: BoxConstraints(minHeight: _tileHeight),
-                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-                alignment: Alignment.center,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (f == active) ...[
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            // Plain success is only 4:1 on the light tray.
-                            color: Color.lerp(p.success, p.ink, 0.2),
+              child: ExcludeSemantics(
+                child: Container(
+                  constraints: BoxConstraints(minHeight: _tileHeight),
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                  alignment: Alignment.center,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (f == active) ...[
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              // Plain success is only 4:1 on the light tray.
+                              color: Color.lerp(p.success, p.ink, 0.2),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        if (count > 0) ...[
+                          Text(
+                            '$count',
+                            style: small?.copyWith(fontSize: 12, color: ink2),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Text(
+                          f.label,
+                          style: small?.copyWith(
+                            fontSize: 12,
+                            color: p.ink,
+                            fontWeight: selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
                           ),
                         ),
-                        const SizedBox(width: 4),
                       ],
-                      if (count > 0) ...[
-                        Text(
-                          '$count',
-                          style: small?.copyWith(fontSize: 12, color: ink2),
-                        ),
-                        const SizedBox(width: 4),
-                      ],
-                      Text(
-                        f.label,
-                        style: small?.copyWith(
-                          fontSize: 12,
-                          color: p.ink,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -1624,7 +1591,7 @@ class _MoreMenu extends StatelessWidget {
       items: [
         for (final f in _RouteFilter.values)
           if (f != _RouteFilter.all &&
-              (f != _RouteFilter.tor || Platform.isWindows))
+              (f != _RouteFilter.tor || shipsTor))
             item(f.mode.icon, f.scanLabel, scanOf(f)),
         const GlassMenuGap<VoidCallback>(),
         if (onRetest != null)
@@ -1691,8 +1658,12 @@ class _DotsMenu extends StatelessWidget {
       elevation: 0,
       menuPadding: EdgeInsets.zero,
       shape: kGlassMenuShape,
-      onSelected: (action) => action(),
-      itemBuilder: (_) => [GlassMenu<VoidCallback>(items: items)],
+      itemBuilder: (_) => [
+        GlassMenu<VoidCallback>(
+          items: items,
+          onPicked: (action) => action(),
+        ),
+      ],
     );
   }
 }

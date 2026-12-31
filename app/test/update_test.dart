@@ -15,11 +15,15 @@ void main() {
   late Directory dir;
   final payload = List<int>.generate(50000, (i) => i % 251);
   var hash = '';
+  var version = '';
+  var serveFile = true;
   final ranges = <String?>[];
 
   setUp(() async {
     HttpOverrides.global = null;
     hash = sha256.convert(payload).toString();
+    version = '1.10.0';
+    serveFile = true;
     ranges.clear();
     dir = await Directory.systemTemp.createTemp('chori-update');
     server = await HttpServer.bind('127.0.0.1', 0);
@@ -27,12 +31,14 @@ void main() {
       if (req.uri.path.endsWith('latest.json')) {
         req.response.write(
           jsonEncode({
-            'version': '1.10.0',
+            'version': version,
             'files': {
               'windows': {'name': 'a.exe', 'sha256': hash},
             },
           }),
         );
+      } else if (!serveFile) {
+        req.response.statusCode = 404;
       } else {
         final range = req.headers.value('range');
         ranges.add(range);
@@ -87,6 +93,36 @@ void main() {
     await s.check();
     expect(s.ready.value, isFalse);
     expect(await Directory('${dir.path}/updates').list().isEmpty, isTrue);
+  });
+
+  test('keeps the ready update until a newer one is complete', () async {
+    final s = service('1.9.0');
+    await s.check();
+    final ready = File('${dir.path}/updates/1.10.0-a.exe');
+    version = '1.11.0';
+    serveFile = false;
+    await s.check();
+    expect(s.readyVersion, '1.10.0');
+    expect(await ready.exists(), isTrue);
+
+    serveFile = true;
+    await s.check();
+    expect(s.readyVersion, '1.11.0');
+  });
+
+  test('does not run an installer that was swapped after the check', () async {
+    final s = service('1.9.0');
+    await s.check();
+    await File('${dir.path}/updates/1.10.0-a.exe').writeAsString('swapped');
+    serveFile = false;
+    var quits = 0;
+    await expectLater(
+      s.install(quit: () async => quits++),
+      throwsA(isA<StateError>()),
+    );
+    expect(quits, 0);
+    expect(s.ready.value, isFalse);
+    await s.check();
   });
 
   test('does nothing on the latest version, local build, or linux', () async {

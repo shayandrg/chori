@@ -220,9 +220,11 @@ class _ShareDialogState extends State<ShareDialog> {
                 ],
               ),
               const SizedBox(height: 16),
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: _buildBody(context, res, hint),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _buildBody(context, res, hint),
+                ),
               ),
             ],
           ),

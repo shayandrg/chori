@@ -232,7 +232,9 @@ class _FakeCore {
         }
         _emit('saved_progress', {'phase': 'real_ping', 'running': true});
       case '/api/routes/forget':
-        forgotten.add('${(jsonDecode(body) as Map)['id']}');
+        forgotten.addAll(
+          ((jsonDecode(body) as Map)['ids'] as List).cast<String>(),
+        );
       case '/api/disconnect':
         disconnects++;
         active = '';
@@ -382,7 +384,6 @@ void main() {
       List<ProxyChainItem> chains = const [],
       RouteMode mode = RouteMode.bridge,
       String active = '',
-      String query = '',
     }) => tester.pumpWidget(
       MaterialApp(
         theme: ChoriTheme.build(Brightness.dark),
@@ -393,13 +394,11 @@ void main() {
             selectedChain: null,
             selectedRouteMode: mode,
             activeChainId: active,
-            searchQuery: query,
             sortMode: ChainSortMode.fastest,
             onSortChanged: (_) {},
             onSelectChain: (item) => picked = item,
             onShareItem: (_) {},
             onStartScan: () {},
-            onOpenImport: () {},
           ),
         ),
       ),
@@ -429,8 +428,6 @@ void main() {
     expect(row, findsOneWidget);
     await show(chains: const [_bridge]);
     expect(row, findsOneWidget);
-    await show(chains: const [_bridge], query: 'bridge');
-    expect(row, findsNothing);
 
     await show(mode: RouteMode.warp, active: 'managed-warp');
     expect(find.text('WARP  In use'), findsOneWidget);
@@ -995,12 +992,12 @@ void main() {
           ...before,
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (shipsTor) 'tor',
         ]);
         expect(core.active, 'hop-1');
 
         core.scans.clear();
-        for (final tab in ['warp', if (Platform.isWindows) 'tor']) {
+        for (final tab in ['warp', if (shipsTor) 'tor']) {
           await tester.tap(find.byKey(ValueKey('route_filter_$tab')));
           await tester.pump(const Duration(milliseconds: 500));
           await tester.tap(rescan);
@@ -1053,12 +1050,10 @@ void main() {
             torResult: result,
             torError: error,
             warpTests: warp,
-            searchQuery: '',
             sortMode: ChainSortMode.fastest,
             onSortChanged: (_) {},
             onSelectChain: (item) => picked = item,
             onStartScan: () {},
-            onOpenImport: () {},
           ),
         ),
       ),
@@ -1067,7 +1062,7 @@ void main() {
     final button = find.byKey(const ValueKey('tor_circuit_button'));
 
     await show();
-    if (!Platform.isWindows) {
+    if (!shipsTor) {
       expect(row, findsNothing);
       return;
     }
@@ -1141,6 +1136,105 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Re-test all covers every method and Stop ends it', (tester) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      active: 'hop-1',
+      (core, until) async {
+        final rescan = find.byKey(const ValueKey('full_scan_button'));
+        final stop = find.byKey(const ValueKey('full_scan_stop_button'));
+        Future<void> retestAll() async {
+          core.scans.clear();
+          core.retested.clear();
+          await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.tap(find.text('Re-test all'));
+          await until(() => core.retested.isNotEmpty);
+        }
+
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+
+        await retestAll();
+        expect(core.scans, isEmpty);
+        core.finishRetest(_bridge, alive: true);
+        await until(() => core.testWaiting);
+        core._emit('saved_progress', {'phase': 'done', 'running': false});
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.last == 'psiphon' && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
+        await until(() => rescan.evaluate().isNotEmpty);
+        expect(core.scans, [
+          'warp',
+          'psiphon',
+          'vpngate',
+          if (shipsTor) 'tor',
+        ]);
+        expect(core.active, 'hop-1');
+
+        await retestAll();
+        core._emit('saved_progress', {
+          'phase': 'error',
+          'running': false,
+          'error': 'failed',
+        });
+        await until(() => core.testWaiting);
+        await tester.tap(stop);
+        await until(() => rescan.evaluate().isNotEmpty);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 600)),
+        );
+        await tester.pump();
+        expect(core.scans, ['warp']);
+      },
+    );
+  });
+
+  testWidgets('Connect during Re-test all ends it and connects', (tester) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      (core, until) async {
+        await until(() => powerSays('Connect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('routes_more_menu')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.text('Re-test all'));
+        await until(() => core.retested.isNotEmpty);
+        core.finishRetest(_bridge, alive: true);
+        await until(() => core.testWaiting);
+
+        await tester.tap(find.text('Connect').hitTestable().last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(power);
+        await until(() => core.active == 'hop-1');
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 600)),
+        );
+        await tester.pump();
+        expect(core.scans, ['warp']);
+      },
+    );
+  });
+
   testWidgets('Rescan goes on to Tor after Auto switches route', (tester) async {
     await runApp(
       tester,
@@ -1182,9 +1276,47 @@ void main() {
           'warp',
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (shipsTor) 'tor',
         ]);
         expect(core.active, 'hop-2');
+      },
+    );
+  });
+
+  testWidgets('A method that a disconnect cut short is scanned again', (
+    tester,
+  ) async {
+    await runApp(
+      tester,
+      const AppStateData(
+        selectedRouteMode: RouteMode.bridge,
+        selectedMode: TunnelMode.localProxy,
+        savedBridges: [_bridge],
+        selectedBridgeId: 'hop-1',
+      ),
+      active: 'hop-1',
+      (core, until) async {
+        await until(() => powerSays('Disconnect'));
+        await tester.tap(find.text('Routes').hitTestable());
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.byKey(const ValueKey('full_scan_button')));
+        await until(() => core.testWaiting);
+        await tester.tap(find.text('Connect').hitTestable().last);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(power);
+        await until(() => core.disconnects == 1);
+        core.finishTest('context canceled');
+        await until(
+          () => core.scans.where((s) => s == 'warp').length == 2 &&
+              core.testWaiting,
+        );
+        core.finishTest('WARP is not reachable on this network');
+        await until(() => core.scans.last == 'psiphon' && core.testWaiting);
+        core.finishTest('Psiphon could not connect');
+        await until(() => core.scans.last == 'vpngate' && core.testWaiting);
+        core.finishTest('No VPN Gate server answered');
+        await until(() => core.open == 0 && !core.testWaiting);
       },
     );
   });
@@ -1228,7 +1360,7 @@ void main() {
           ...before,
           'psiphon',
           'vpngate',
-          if (Platform.isWindows) 'tor',
+          if (shipsTor) 'tor',
         ]);
       },
     );

@@ -2,14 +2,69 @@ package psiphonclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestScansAgainAfterAnOutage(t *testing.T) {
+	web := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Served-By", "cache-test")
+	}))
+	defer web.Close()
+	var online atomic.Bool
+	var scans atomic.Int32
+	logs := make(chan string, 4)
+	s := &edgeScan{
+		ctx:  t.Context(),
+		host: "front.example",
+		dial: func(ctx context.Context, _ string) (net.Conn, error) {
+			if !online.Load() {
+				return nil, errors.New("offline")
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", web.Listener.Addr().String())
+		},
+		candidates: func() []string { scans.Add(1); return []string{"192.0.2.1"} },
+		onLog:      func(l string) { logs <- l },
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rested := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.began, s.ended = s.began.Add(-time.Minute), s.ended.Add(-time.Minute)
+	}
+
+	s.start()
+	for range 3 {
+		if edge := s.pick(ctx); edge != "" {
+			t.Fatalf("picked %q without a network", edge)
+		}
+	}
+	if n := scans.Load(); n != 1 {
+		t.Fatalf("%d scans without a pause", n)
+	}
+	rested()
+	if s.pick(ctx) != "" || scans.Load() != 2 {
+		t.Fatal("did not scan again")
+	}
+	online.Store(true)
+	rested()
+	if edge := s.pick(ctx); edge != "192.0.2.1" {
+		t.Fatalf("picked %q after the network came back", edge)
+	}
+	for _, want := range []string{"0 working", "1 working"} {
+		if l := <-logs; !strings.Contains(l, want) {
+			t.Fatalf("logged %q, want %s", l, want)
+		}
+	}
+}
 
 func TestScanKeepsEdgesThatForwardPsiphon(t *testing.T) {
 	const host = "front.example"

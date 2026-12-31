@@ -151,6 +151,9 @@ func Bind(c syscall.RawConn, index uint32, v4 bool) error {
 	return set
 }
 
+// DownloadControl is for downloads, which are kept off the card as well.
+var DownloadControl = Control
+
 // Control is for net.Dialer. It gets the address that is dialed.
 func Control(_, address string, c syscall.RawConn) error {
 	dst, err := netip.ParseAddrPort(address)

@@ -367,7 +367,6 @@ void main() {
                   onSortChanged: (m) => setState(() => sortMode = m),
                   onSelectChain: (c) => setState(() => selected = c),
                   onStartScan: () {},
-                  onOpenImport: () {},
                 );
               },
             ),
@@ -405,7 +404,7 @@ void main() {
       expect(selected?.hop.id, 'hop-1');
 
       final torTab = find.byKey(const ValueKey('route_filter_tor'));
-      if (Platform.isWindows) {
+      if (shipsTor) {
         await tester.tap(torTab);
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('full_scan_button')), findsOneWidget);
@@ -711,7 +710,7 @@ void main() {
       );
 
       expect(find.text('Max Tor scans (1-20)'),
-          Platform.isWindows ? findsOneWidget : findsNothing);
+          shipsTor ? findsOneWidget : findsNothing);
       // New & updated fields and defaults
       expect(find.text('Proxy port'), findsOneWidget);
       expect(find.text('Allow LAN devices'), findsOneWidget);
@@ -941,6 +940,45 @@ void main() {
     expect(loaded.selectedBridgeId, 'b1');
     expect(loaded.selectedMode, TunnelMode.systemProxy);
     expect(loaded.wasConnected, isTrue);
+  });
+
+  test('FileAppStorage survives a damaged route and keeps a damaged file', () async {
+    final dir = await Directory.systemTemp.createTemp('chori_storage_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}${Platform.pathSeparator}state.json');
+    final json = const AppStateData(
+      settings: AppSettingsData(proxyPort: 2026),
+    ).toJson();
+    json['bridges'] = [
+      {'hop': 'not a map'},
+      const ProxyChainItem(
+        index: 1,
+        label: 'Bridge 1',
+        hop: ConfigNode(
+          id: 'b1',
+          protocol: 'vless',
+          remark: 'Frankfurt-1',
+          address: '198.51.100.5',
+          port: 443,
+          rawUri: 'vless://id@198.51.100.5:443#Frankfurt-1',
+        ),
+        hopDelayMs: 80,
+        chainDelayMs: 160,
+        testedAt: 123456,
+      ).toJson(),
+    ];
+    await file.writeAsString(jsonEncode(json));
+    final loaded = await FileAppStorage(file: file).load();
+    expect(loaded.settings.proxyPort, 2026);
+    expect(loaded.bridges.map((b) => b.hop.id), ['b1']);
+
+    await file.writeAsString('{"settings": {"proxyPort": 2026');
+    final storage = FileAppStorage(file: file);
+    await storage.save(await storage.load());
+    expect(
+      await File('${file.path}.bad').readAsString(),
+      '{"settings": {"proxyPort": 2026',
+    );
   });
 
   testWidgets(
@@ -2285,9 +2323,7 @@ void main() {
                   progress: const ScanProgress(phase: 'done'),
                   selectedChain: selected,
                   activeChainId: '',
-                  searchQuery: '',
                   sortMode: ChainSortMode.fastest,
-                  onSearchChanged: (_) {},
                   onSortChanged: (_) {},
                   onSelectChain: (c) => setState(() => selected = c),
                   onToggleSaveChain: (c) {
@@ -2301,7 +2337,6 @@ void main() {
                     });
                   },
                   onStartScan: () {},
-                  onOpenImport: () {},
                 );
               },
             ),
@@ -2834,7 +2869,7 @@ void main() {
       );
       expect(await desktopFile.exists(), isTrue);
       final contents = await desktopFile.readAsString();
-      expect(contents, contains('Exec="/opt/chori/chori"'));
+      expect(contents, contains('Exec="/opt/chori/chori" --startup\n'));
       expect(contents, contains('X-GNOME-Autostart-enabled=true'));
 
       await service.setLinuxAutostart(false);
@@ -2976,13 +3011,10 @@ void main() {
               ),
               selectedChain: null,
               activeChainId: '',
-              searchQuery: '',
               sortMode: ChainSortMode.fastest,
-              onSearchChanged: (_) {},
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3085,7 +3117,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3186,7 +3217,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3257,7 +3287,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -3321,7 +3350,6 @@ void main() {
                     onSortChanged: (_) {},
                     onSelectChain: (_) {},
                     onStartScan: () {},
-                    onOpenImport: () {},
                   ),
                 ),
                 Expanded(
@@ -4013,6 +4041,17 @@ void main() {
               ..close();
             return;
           }
+          final test = RegExp(
+            r'^/api/(warp|psiphon|vpngate|tor)/(test|scan)$',
+          ).firstMatch(req.uri.path);
+          if (test != null) {
+            scanOrder.add(test[1]!);
+            req.response
+              ..headers.contentType = ContentType.json
+              ..write('{}')
+              ..close();
+            return;
+          }
           req.response.statusCode = HttpStatus.notFound;
           await req.response.close();
         });
@@ -4058,13 +4097,23 @@ void main() {
         }
 
         // The scan keeps running after connecting, let it finish.
-        for (int i = 0; i < 10; i++) {
+        final last = shipsTor ? 'tor' : 'vpngate';
+        for (int i = 0; i < 80 && scanOrder.last != last; i++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 25)),
           );
           await tester.pump(const Duration(milliseconds: 25));
         }
-        expect(scanOrder, ['speedtest', 'cdn', 'fragment', 'bridges']);
+        expect(scanOrder, [
+          'speedtest',
+          'cdn',
+          'fragment',
+          'bridges',
+          'warp',
+          'psiphon',
+          'vpngate',
+          if (shipsTor) 'tor',
+        ]);
         expect(connectPayload, isNotNull);
         expect(connectPayload?['chainId'], 'cdn-cf-cdn1.test');
         expect(connectPayload?['direct'], isTrue);
@@ -4105,7 +4154,7 @@ void main() {
           if (find.text('Fragment 101  In use').evaluate().isNotEmpty) break;
         }
         expect(find.text('Direct 5.00 MB/s'), findsOneWidget);
-        expect(find.textContaining('working'), findsNothing);
+        expect(find.textContaining(RegExp(r'\d working')), findsNothing);
         expect(find.text('Fragment 101  In use'), findsOneWidget);
         expect(find.text('Fragment 100'), findsOneWidget);
         expect(find.text('Cloudflare 1'), findsOneWidget);
@@ -4307,10 +4356,8 @@ void main() {
               onStartFragmentScan: () => calls.add('scan_fragment'),
               onStartFullScan: () => calls.add('full_scan'),
               onRetestSaved: () => calls.add('retest_saved'),
-              onClearSaved: () => calls.add('clear_saved'),
               onRetestAll: () => calls.add('retest_all'),
               onClearAll: () => calls.add('clear_all'),
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -4825,7 +4872,6 @@ void main() {
               onStartScan: () {},
               onStartCdnScan: () {},
               onStartFragmentScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -5079,7 +5125,6 @@ void main() {
               onStartFullScan: () => fullScanTapped = true,
               onStopFragmentScan: () => stops.add('fragment'),
               onStopScan: () => stops.add('bridges'),
-              onOpenImport: () {},
               selectedRouteMode: RouteMode.bridge,
             ),
           ),
@@ -6142,7 +6187,6 @@ void main() {
               onToggleSaveChain: (_) {},
               onStartScan: () {},
               onStopScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -6203,7 +6247,6 @@ void main() {
                     onSortChanged: (_) {},
                     onSelectChain: (_) {},
                     onStartScan: () {},
-                    onOpenImport: () {},
                   ),
                 ),
                 Expanded(
@@ -7559,7 +7602,6 @@ void main() {
                   onSortChanged: (_) {},
                   onSelectChain: (_) {},
                   onStartScan: () {},
-                  onOpenImport: () {},
                 ),
               ),
             ),
@@ -7826,10 +7868,7 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onRetestBridges: () => calls.add('retest_bridges'),
-              onClearBridges: () => calls.add('clear_bridges'),
               onClearAll: () => calls.add('clear_all'),
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -7906,7 +7945,6 @@ void main() {
               onSortChanged: (_) {},
               onSelectChain: (_) {},
               onStartScan: () {},
-              onOpenImport: () {},
             ),
           ),
         ),
@@ -8070,7 +8108,7 @@ void main() {
 
       // Auto row uses GlassMenuRow with bold "Auto", green "Recommended", and Instagram blue verified badge
       final autoRow = find.byKey(const ValueKey('route_mode_option_auto'));
-      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(Platform.isWindows ? 8 : 7));
+      expect(find.descendant(of: menuPanel, matching: find.byType(GlassMenuRow)), findsNWidgets(shipsTor ? 8 : 7));
       final autoLabelText = tester.widget<Text>(
         find.descendant(of: autoRow, matching: find.text('Auto')),
       );

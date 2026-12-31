@@ -239,9 +239,9 @@ class CoreClient {
     await _request('POST', '/api/saved-retest/stop');
   }
 
-  /// Drops a route from the scan results, so the core does not send it again.
-  Future<void> forgetRoute(String id) async {
-    await _request('POST', '/api/routes/forget', body: {'id': id});
+  /// Drops routes from the scan results, so the core does not send them again.
+  Future<void> forgetRoutes(List<String> ids) async {
+    await _request('POST', '/api/routes/forget', body: {'ids': ids});
   }
 
   /// Where each of [addresses], IPs or host names, leads. Unknown ones are left
@@ -393,6 +393,15 @@ class CoreClient {
   /// stays up.
   Future<void> cancelStart() async {
     await _request('POST', '/api/connect/cancel');
+  }
+
+  /// Lets [other] keep its scans out of the VPN that this Linux service runs.
+  /// Failing only makes scans less accurate, so it must not stop a connection.
+  Future<void> shareMarkerWith(CoreClient other) async {
+    try {
+      final marker = await _request('POST', '/api/marker/share');
+      await other._request('POST', '/api/marker/use', body: marker);
+    } catch (_) {}
   }
 
   Future<EngineStatus> connect({

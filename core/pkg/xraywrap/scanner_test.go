@@ -427,17 +427,17 @@ func TestDefaultSpeedTestMirrorsUses10MBPayloadAndHasDiverseFallbacks(t *testing
 	if strings.Contains(DefaultSpeedTestURL, "bytes=25000000") {
 		t.Fatalf("DefaultSpeedTestURL should not exceed 10MB payload, got %q", DefaultSpeedTestURL)
 	}
-	if len(defaultSpeedTestMirrors) < 4 || defaultSpeedTestMirrors[0] != DefaultSpeedTestURL {
-		t.Fatalf("unexpected defaultSpeedTestMirrors: %v", defaultSpeedTestMirrors)
+	if len(directSpeedMirrors) < 4 || directSpeedMirrors[0] != DefaultSpeedTestURL {
+		t.Fatalf("unexpected directSpeedMirrors: %v", directSpeedMirrors)
 	}
 	nonCF := 0
-	for _, u := range defaultSpeedTestMirrors {
+	for _, u := range directSpeedMirrors {
 		if !strings.Contains(u, "cloudflare.com") && !strings.Contains(u, "hetzner.com") {
 			nonCF++
 		}
 	}
 	if nonCF < 3 {
-		t.Fatalf("expected at least 3 non-Cloudflare/non-Hetzner fallback mirrors, got %d in %v", nonCF, defaultSpeedTestMirrors)
+		t.Fatalf("expected at least 3 non-Cloudflare/non-Hetzner fallback mirrors, got %d in %v", nonCF, directSpeedMirrors)
 	}
 }
 
@@ -806,7 +806,7 @@ func TestProberTransportLeakFree(t *testing.T) {
 }
 
 func TestProberSpeedtestFallsBackOnMirrorResetAndContinuesPastTwo(t *testing.T) {
-	var m1Hits, m2Hits, m3Hits atomic.Int64
+	var m1Hits, m3Hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mirror1":
@@ -889,7 +889,6 @@ func TestProberSpeedtestFallsBackOnMirrorResetAndContinuesPastTwo(t *testing.T) 
 		"http://" + deadAddr + "/dead",
 		srv.URL + "/mirror3",
 	}
-	_ = m2Hits
 
 	for i := 1; i <= 5; i++ {
 		bps, err := p.MeasureChainSpeed(context.Background(), hopOb, mainOb, 2*time.Second)

@@ -41,25 +41,20 @@ func (e *Engine) prepareWarp(ctx context.Context, req *model.ConnectRequest) (*w
 		return nil, errors.New("WARP needs an exit server")
 	}
 	e.endRouteTest()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	e.startMu.Lock()
-	e.warpCancel = cancel
-	e.startMu.Unlock()
-	defer func() {
-		e.startMu.Lock()
-		e.warpCancel = nil
-		e.startMu.Unlock()
-	}()
-
 	mark := 0
 	if runtime.GOOS == "linux" && req.Mode == model.ModeTun {
 		mark = linuxBypassMark
 	}
-	client := e.warp
+	client := e.warp.client
 	if client == nil || client.Mark != mark ||
 		(req.WarpVariant != "" && req.WarpVariant != client.Variant) ||
 		client.Check(ctx, 5*time.Second) != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if client != nil && sharesWarpDevice(client.Variant, req.WarpVariant) {
+			e.warp.stop()
+		}
 		var err error
 		client, err = e.startWarp(ctx, warpclient.Options{
 			Mark: mark, Variant: req.WarpVariant, OnStage: e.connectStage,
@@ -73,17 +68,35 @@ func (e *Engine) prepareWarp(ctx context.Context, req *model.ConnectRequest) (*w
 	return client, nil
 }
 
-// publishWarpCountry puts where the gateway in use is into the status.
-func (e *Engine) publishWarpCountry() {
+// followWarp updates the status when WARP has moved to another gateway.
+func (e *Engine) followWarp() {
+	client := e.warp.inUse()
+	if client == nil {
+		return
+	}
+	at := client.Endpoint()
+	if route := e.Status().WarpRoute; route != nil && at != "" && at != route.Endpoint {
+		e.publishWarpRoute()
+	}
+}
+
+// publishWarpRoute puts the gateway in use and its country into the status.
+func (e *Engine) publishWarpRoute() {
 	e.mu.Lock()
 	route := e.status.WarpRoute
 	if route == nil {
 		e.mu.Unlock()
 		return
 	}
-	ip, _, _ := net.SplitHostPort(route.Endpoint)
 	next := *route
-	next.Country = e.placeOf(ip, e.publishWarpCountry).Country
+	if client := e.warp.inUse(); client != nil {
+		// Aether has no gateway for a moment after a restart.
+		if at := client.Endpoint(); at != "" {
+			next.Endpoint = at
+		}
+	}
+	ip, _, _ := net.SplitHostPort(next.Endpoint)
+	next.Country = e.placeOf(ip, e.publishWarpRoute).Country
 	e.status.WarpRoute = &next
 	e.mu.Unlock()
 	if next != *route {
@@ -101,30 +114,8 @@ func warpNode(client *warpclient.Client) model.ConfigNode {
 	}
 }
 
-// settleWarp keeps next if the connection now runs over it, and stops every
-// WARP client that carries nothing.
 func (e *Engine) settleWarp(next *warpclient.Client, st model.EngineStatus, err error) {
-	inUse := st.Connected && st.ActiveChainID == warpID
-	if next != nil && next != e.warp {
-		if err == nil && inUse {
-			e.stopWarp()
-			e.warp = next
-		} else {
-			next.Stop()
-		}
-	}
-	if !inUse {
-		e.stopWarp()
-		return
-	}
-	e.publishWarpCountry()
-}
-
-func (e *Engine) stopWarp() {
-	if e.warp != nil {
-		e.warp.Stop()
-		e.warp = nil
-	}
+	e.warp.keep(next, st.Connected && st.ActiveChainID == warpID, err)
 }
 
 // warpLanes are the variants a test covers. Those in one lane share a WARP
@@ -132,6 +123,14 @@ func (e *Engine) stopWarp() {
 var warpLanes = [][]string{
 	{warpclient.HTTP2, warpclient.HTTP3},
 	{warpclient.WireGuard},
+}
+
+// sharesWarpDevice reports whether a second tunnel would cut off the first one.
+// An empty wanted variant stands for any.
+func sharesWarpDevice(running, wanted string) bool {
+	return wanted == "" || slices.ContainsFunc(warpLanes, func(lane []string) bool {
+		return slices.Contains(lane, running) && slices.Contains(lane, wanted)
+	})
 }
 
 // How long each variant gets. HTTP/3 has few gateways and Aether tries them
@@ -153,7 +152,7 @@ func (e *Engine) TestWarp(ctx context.Context, req model.RouteTestRequest) ([]mo
 		return nil, err
 	}
 	var live *warpclient.Client
-	ctx, linuxTun, end, err := e.beginRouteTest(ctx, "WARP", func() { live = e.warp })
+	ctx, linuxTun, end, err := e.beginRouteTest(ctx, "WARP", func() { live = e.warp.client })
 	if err != nil {
 		return nil, err
 	}

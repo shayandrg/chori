@@ -4,16 +4,42 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"time"
 
+	"github.com/choriconnect/chori-core/pkg/geodata"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/torclient"
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
 )
 
 const torID = "managed-tor"
+
+// torOptions says where Tor keeps its data and how it reaches the network.
+func (e *Engine) torOptions() torclient.Options {
+	if runtime.GOOS == "windows" {
+		dir, _ := os.UserConfigDir()
+		return torclient.Options{Dir: filepath.Join(dir, "Chori")}
+	}
+	// Tor cannot mark its sockets, which would send them into its own tunnel.
+	var mark int32
+	if e.tunMgr.IsElevated() {
+		mark = linuxBypassMark
+	}
+	return torclient.Options{
+		Dir: filepath.Dir(geodata.DefaultDataDir()),
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			return xraywrap.DialDirect(ctx, "tcp", addr, 0, mark, 15*time.Second)
+		},
+		Listen: func(ctx context.Context) (net.PacketConn, error) {
+			return xraywrap.ListenDirect(ctx, 0, mark)
+		},
+	}
+}
 
 // torExit returns the exit server if Tor can carry traffic to it.
 func torExit(uri string) (model.ConfigNode, error) {
@@ -66,8 +92,8 @@ func (e *Engine) claimTor(parent context.Context, takeOver bool) (context.Contex
 
 // ScanTor finds the fastest way to reach Tor and leaves the connection alone.
 func (e *Engine) ScanTor(parent context.Context, req model.ConnectRequest) (*model.TorResult, error) {
-	if runtime.GOOS != "windows" {
-		return nil, fmt.Errorf("Tor is available on Windows only")
+	if !torclient.Supported() {
+		return nil, fmt.Errorf("Tor is not available on this system")
 	}
 	exit, err := torExit(req.MainConfigURI)
 	if err != nil {
@@ -119,7 +145,7 @@ func (e *Engine) prepareTor(parent context.Context, req *model.ConnectRequest) e
 	if method == "" {
 		method = torclient.Direct
 	}
-	client, err := torclient.Start(ctx, method)
+	client, err := torclient.Start(ctx, method, e.torOptions())
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -246,7 +272,7 @@ func (e *Engine) bootstrapTor(ctx context.Context, active *torclient.Client, bas
 			if method == torclient.Snowflake {
 				<-seeded.Done()
 			}
-			c, err := torclient.Start(ctx, method)
+			c, err := torclient.Start(ctx, method, e.torOptions())
 			if err != nil && ctx.Err() == nil {
 				xraywrap.LogInfo(fmt.Sprintf("Tor over %s is unavailable: %v", method, err))
 			}
@@ -358,18 +384,33 @@ func (e *Engine) watchTor(client *torclient.Client) {
 			e.publishTorCircuit()
 		}
 	}
+	if e.torDied(client) {
+		e.startRecovery()
+	}
+}
+
+// torDied blocks traffic if the connection ran over client. It reports whether
+// that was a VPN, which has to come back by itself.
+func (e *Engine) torDied(client *torclient.Client) bool {
 	e.connectMu.Lock()
 	defer e.connectMu.Unlock()
 	if e.tor != client {
-		return
+		return false
 	}
 	e.tor = nil
 	e.torHop = model.ConfigNode{}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.status.Connected && e.status.ActiveChainID == torID {
-		e.enterAppKillSwitchLocked(e.status.Mode, e.status.HttpPort, e.status.AllowLan, "Tor stopped unexpectedly. Reconnect to restore traffic.")
+	if !e.status.Connected || e.status.ActiveChainID != torID {
+		return false
 	}
+	vpn, reason := e.status.Mode == model.ModeTun, "Tor stopped unexpectedly. Reconnect to restore traffic."
+	if vpn {
+		reason = "Tor stopped unexpectedly, app proxy traffic blocked until it is back"
+	}
+	e.enterAppKillSwitchLocked(e.status.Mode, e.status.HttpPort, e.status.AllowLan, reason)
+	e.tunnelDropped = vpn
+	return vpn
 }
 
 func (e *Engine) StopTorScan() {

@@ -10,20 +10,12 @@
 package main
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"bytes"
-	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
-	"time"
+
+	"github.com/choriconnect/chori-core/cmd/internal/fetch"
 )
 
 const (
@@ -77,126 +69,24 @@ func install(target, dest string) error {
 		return fmt.Errorf("unknown target %q", target)
 	}
 	for _, a := range b.assets {
-		raw, err := download(a)
+		url := fmt.Sprintf("%s/releases/download/%s/%s", repo, version, a.archive)
+		raw, err := fetch.Download(filepath.Join(cache, version), url, a.sha256)
 		if err != nil {
 			return err
 		}
-		files, err := unpack(a.archive, raw)
+		files, err := fetch.Unpack(a.archive, raw, path.Base)
 		if err != nil {
 			return fmt.Errorf("%s: %w", a.archive, err)
 		}
-		if err := write(files, a.binary, filepath.Join(dest, a.dest), 0o755); err != nil {
+		if err := fetch.Write(files, a.binary, filepath.Join(dest, a.dest), 0o755); err != nil {
 			return err
 		}
 		for _, name := range licenseFiles {
-			if err := write(files, name, filepath.Join(dest, b.licenses, name), 0o644); err != nil {
+			if err := fetch.Write(files, name, filepath.Join(dest, b.licenses, name), 0o644); err != nil {
 				return err
 			}
 		}
 	}
 	source := fmt.Sprintf("Aether %s, unmodified, under the GNU AGPL v3.\nSource code: %s/tree/%s\n", version, repo, version)
 	return os.WriteFile(filepath.Join(dest, b.licenses, "SOURCE.txt"), []byte(source), 0o644)
-}
-
-func download(a asset) ([]byte, error) {
-	file := filepath.Join(cache, version, a.archive)
-	if raw, err := os.ReadFile(file); err == nil && check(raw, a.sha256) == nil {
-		return raw, nil
-	}
-	url := fmt.Sprintf("%s/releases/download/%s/%s", repo, version, a.archive)
-	fmt.Println("Downloading", url)
-	var raw []byte
-	var err error
-	for try := range 3 {
-		time.Sleep(time.Duration(try) * 3 * time.Second)
-		if raw, err = get(url); err == nil {
-			break
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := check(raw, a.sha256); err != nil {
-		return nil, fmt.Errorf("%s: %w", a.archive, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return nil, err
-	}
-	return raw, os.WriteFile(file, raw, 0o644)
-}
-
-func get(url string) ([]byte, error) {
-	client := http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", url, resp.Status)
-	}
-	return io.ReadAll(resp.Body)
-}
-
-func check(raw []byte, want string) error {
-	sum := sha256.Sum256(raw)
-	if got := hex.EncodeToString(sum[:]); got != want {
-		return fmt.Errorf("checksum is %s, expected %s", got, want)
-	}
-	return nil
-}
-
-// unpack returns the files of an archive by base name.
-func unpack(name string, raw []byte) (map[string][]byte, error) {
-	files := map[string][]byte{}
-	if path.Ext(name) == ".zip" {
-		z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range z.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			r, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			files[path.Base(f.Name)], err = io.ReadAll(r)
-			r.Close()
-			if err != nil {
-				return nil, err
-			}
-		}
-		return files, nil
-	}
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	for t := tar.NewReader(gz); ; {
-		h, err := t.Next()
-		if errors.Is(err, io.EOF) {
-			return files, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag == tar.TypeReg {
-			if files[path.Base(h.Name)], err = io.ReadAll(t); err != nil {
-				return nil, err
-			}
-		}
-	}
-}
-
-func write(files map[string][]byte, name, dest string, mode os.FileMode) error {
-	raw, ok := files[name]
-	if !ok {
-		return fmt.Errorf("%s is missing from the archive", name)
-	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dest, raw, mode)
 }

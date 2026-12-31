@@ -3,6 +3,8 @@
 package tun
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -17,11 +20,25 @@ import (
 // bypassMark is on every socket that must reach the network outside the tunnel.
 const bypassMark = 255
 
+const commandTimeout = 3 * time.Second
+
+// discardPort is where the guard sends DNS that it blocks.
+const discardPort = 9
+
 type linuxTunManager struct {
 	mu      sync.Mutex
 	tunName string
 	active  bool
 	guarded bool
+}
+
+// command gives a system tool a time limit, as Disconnect waits for it.
+func command(name string, args ...string) *exec.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	time.AfterFunc(commandTimeout, cancel)
+	return cmd
 }
 
 func New() Manager {
@@ -80,8 +97,12 @@ func (m *linuxTunManager) ConfigureAfterStart(tunName string, hopIP string, dnsS
 		{"resolvectl", "domain", tunName, "~."},
 	}
 	for _, c := range cmds {
-		if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+		if out, err := command(c[0], c[1:]...).CombinedOutput(); err != nil {
 			m.removeRoutesLocked()
+			var exit *exec.ExitError
+			if c[0] == "resolvectl" && errors.As(err, &exit) && exit.ExitCode() == -1 {
+				return errors.New("the system DNS service does not answer. Restart the computer and connect again")
+			}
 			return fmt.Errorf("%v: %w (%s)", c, err, strings.TrimSpace(string(out)))
 		}
 	}
@@ -99,16 +120,36 @@ func guardTable() string {
 // guardRules rejects everything that would leave outside the tunnel, except
 // chori's own sockets and the local network. tunIndex is 0 without a tunnel.
 // It takes the interface index, because a name comes from the client.
-func guardRules(table string, tunIndex int) string {
-	tunnel := ""
+func guardRules(table string, tunIndex int, quietDNS bool) string {
+	tunnel, viaTunnel := "", ""
 	if tunIndex > 0 {
 		// Other VPNs send their own packets through chori's tunnel.
 		tunnel = fmt.Sprintf("meta oif %d accept\n\t\tmeta oifkind { \"tun\", \"wireguard\" } accept", tunIndex)
+		viaTunnel = strings.ReplaceAll(tunnel, "accept", "return")
+	}
+	quiet, discarded := "", ""
+	if quietDNS {
+		// systemd-resolved retries a refused lookup in an endless loop and stops
+		// answering, so blocked DNS goes to the loopback and is lost there.
+		quiet = fmt.Sprintf(`
+	chain dns {
+		type nat hook output priority dstnat; policy accept;
+		oifname "lo" return
+		meta mark %[1]d return
+		%[2]s
+		meta l4proto { tcp, udp } th dport { 53, 853 } redirect to :%[3]d
+	}
+	chain discard {
+		type filter hook input priority filter; policy accept;
+		iifname "lo" ct status dnat meta l4proto { tcp, udp } th dport %[3]d drop
+	}`, bypassMark, viaTunnel, discardPort)
+		discarded = fmt.Sprintf(`ip daddr 127.0.0.1 ct status dnat th dport %[1]d accept
+		ip6 daddr ::1 ct status dnat th dport %[1]d accept`, discardPort)
 	}
 	// The local network rule would let DNS reach the router, so DNS goes first.
 	return fmt.Sprintf(`table inet %[1]s {}
 delete table inet %[1]s
-table inet %[1]s {
+table inet %[1]s {%[4]s
 	chain nearby {
 		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 } accept
 		ip6 daddr { fe80::/10, fc00::/7, ff00::/8 } accept
@@ -118,6 +159,7 @@ table inet %[1]s {
 		oifname "lo" accept
 		meta mark %[2]d accept
 		%[3]s
+		%[5]s
 		udp sport 68 udp dport 67 accept
 		meta l4proto { tcp, udp } th dport { 53, 853 } counter reject
 		jump nearby
@@ -130,11 +172,16 @@ table inet %[1]s {
 		counter reject
 	}
 }
-`, table, bypassMark, tunnel)
+`, table, bypassMark, tunnel, quiet, discarded)
 }
 
 func (m *linuxTunManager) setGuardLocked(tunIndex int) error {
-	if err := runNft(guardRules(guardTable(), tunIndex)); err != nil {
+	err := runNft(guardRules(guardTable(), tunIndex, true))
+	if err != nil {
+		// Some kernels have no NAT for nftables.
+		err = runNft(guardRules(guardTable(), tunIndex, false))
+	}
+	if err != nil {
 		return fmt.Errorf("install VPN guard: %w", err)
 	}
 	m.guarded = true
@@ -143,7 +190,7 @@ func (m *linuxTunManager) setGuardLocked(tunIndex int) error {
 
 // runNft applies all the rules at once, or none of them.
 func runNft(rules string) error {
-	cmd := exec.Command("nft", "-f", "-")
+	cmd := command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
@@ -156,11 +203,11 @@ func (m *linuxTunManager) UpdateHopRoute(hopIP string) error {
 }
 
 func (m *linuxTunManager) removeRoutesLocked() {
-	_ = exec.Command("ip", "rule", "del", "not", "fwmark", strconv.Itoa(bypassMark), "lookup", "1001", "pref", "100").Run()
-	_ = exec.Command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
-	_ = exec.Command("ip", "route", "flush", "table", "1001").Run()
+	_ = command("ip", "rule", "del", "not", "fwmark", strconv.Itoa(bypassMark), "lookup", "1001", "pref", "100").Run()
+	_ = command("ip", "rule", "del", "lookup", "main", "suppress_prefixlength", "0", "pref", "90").Run()
+	_ = command("ip", "route", "flush", "table", "1001").Run()
 	if m.tunName != "" {
-		_ = exec.Command("resolvectl", "revert", m.tunName).Run()
+		_ = command("resolvectl", "revert", m.tunName).Run()
 	}
 	m.tunName = ""
 	m.active = false
@@ -199,7 +246,7 @@ func (m *linuxTunManager) Blocked() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.guarded {
-		m.guarded = exec.Command("nft", "list", "table", "inet", guardTable()).Run() == nil
+		m.guarded = command("nft", "list", "table", "inet", guardTable()).Run() == nil
 	}
 	return m.guarded && !m.active
 }

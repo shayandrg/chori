@@ -24,6 +24,7 @@ class UpdateService {
        _platform = platform ?? Platform.operatingSystem;
 
   static const _bridge = MethodChannel('dev.choriconnect/bridge');
+  static const _requestTimeout = Duration(seconds: 30);
 
   /// Local proxy port while connected, otherwise null.
   final int? Function() proxyPort;
@@ -36,6 +37,7 @@ class UpdateService {
   String? _readyVersion;
   Timer? _timer;
   File? _file;
+  String _fileHash = '';
   bool _checking = false;
   bool _disposed = false;
 
@@ -73,19 +75,16 @@ class UpdateService {
       );
       if (res.statusCode != 200) return;
       final manifest = jsonDecode(
-        await res.transform(utf8.decoder).join(),
+        await res.transform(utf8.decoder).join().timeout(_requestTimeout),
       ) as Map<String, dynamic>;
       final latest = manifest['version'] as String;
       final entry = (manifest['files'] as Map<String, dynamic>)[_platform];
       if (entry == null || !isNewer(latest, version)) return;
-      final file = await _download(
-        http,
-        latest,
-        entry['name'] as String,
-        entry['sha256'] as String,
-      );
+      final hash = entry['sha256'] as String;
+      final file = await _download(http, latest, entry['name'] as String, hash);
       if (file == null || _disposed) return;
       _file = file;
+      _fileHash = hash;
       _readyVersion = latest;
       ready.value = true;
     } catch (_) {
@@ -96,9 +95,9 @@ class UpdateService {
   }
 
   Future<HttpClientResponse> _get(HttpClient http, Uri uri, [int from = 0]) async {
-    final req = await http.getUrl(uri);
+    final req = await http.getUrl(uri).timeout(_requestTimeout);
     if (from > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$from-');
-    return req.close().timeout(const Duration(seconds: 30));
+    return req.close().timeout(_requestTimeout);
   }
 
   Future<File?> _download(
@@ -113,7 +112,9 @@ class UpdateService {
     final file = File('${dir.path}${Platform.pathSeparator}$latest-$name');
     final part = File('${file.path}.part');
     await for (final old in dir.list()) {
-      if (old.path != file.path && old.path != part.path) {
+      // The update that is ready stays usable until the newer one is complete.
+      final keep = [file.path, part.path, _file?.path];
+      if (!keep.contains(old.path)) {
         try {
           await old.delete(recursive: true);
         } catch (_) {}
@@ -156,6 +157,12 @@ class UpdateService {
   /// this call never returns.
   Future<void> install({required Future<void> Function() quit}) async {
     final file = _file!;
+    // Any program of this user can write here, and the installer runs as admin.
+    if (!await file.exists() || await _hashOf(file) != _fileHash) {
+      ready.value = false;
+      unawaited(check());
+      throw StateError('The downloaded update was changed or removed.');
+    }
     if (Platform.isAndroid) {
       await _bridge.invokeMethod<bool>('installApk', {'path': file.path});
       return;

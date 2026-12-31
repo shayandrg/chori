@@ -137,6 +137,18 @@ func readCircuits(control *textproto.Conn, username string) []model.TorCircuit {
 	return circuits
 }
 
+func relayIP(control *textproto.Conn, fp string) string {
+	if r := strings.Fields(info(control, "ns/id/"+fp)); len(r) >= 9 && r[0] == "r" {
+		return r[6]
+	}
+	// Bridges are not in the public list, but Tor has their own description.
+	_, desc, _ := strings.Cut("\n"+info(control, "desc/id/"+fp), "\nrouter ")
+	if r := strings.Fields(desc); len(r) > 1 {
+		return r[1]
+	}
+	return ""
+}
+
 func readPath(control *textproto.Conn, path string) []model.TorRelay {
 	var result []model.TorRelay
 	for _, hop := range strings.Split(path, ",") {
@@ -145,11 +157,7 @@ func readPath(control *textproto.Conn, path string) []model.TorRelay {
 		if _, err := hex.DecodeString(fp); err != nil || len(fp) != 40 {
 			return nil
 		}
-		r := strings.Fields(info(control, "ns/id/"+fp))
-		if len(r) < 9 || r[0] != "r" {
-			return nil
-		}
-		addr, err := netip.ParseAddr(r[6])
+		addr, err := netip.ParseAddr(relayIP(control, fp))
 		if err != nil {
 			return nil
 		}

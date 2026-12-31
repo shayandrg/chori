@@ -77,7 +77,7 @@ class StartupService {
       '[Desktop Entry]\n'
       'Type=Application\n'
       'Name=chori\n'
-      'Exec="$escapedExe"\n'
+      'Exec="$escapedExe" --startup\n'
       'Terminal=false\n'
       'Categories=Network;\n'
       'X-GNOME-Autostart-enabled=true\n',

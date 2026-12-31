@@ -21,6 +21,7 @@ const (
 	gatewaysWanted = 8 // as many as Aether remembers
 	gatewayTimeout = 3 * time.Second
 	gatewaySearch  = 12 * time.Second
+	gatewayPace    = 200 * time.Millisecond // the least time for an address that fails
 	http2Attempt   = 25 * time.Second
 	// A known gateway answers in a few seconds or that attempt is lost.
 	http2AttemptOne = 8 * time.Second
@@ -32,6 +33,10 @@ var peerLine = regexp.MustCompile(`(?m)^peer = "([^"]+)"`)
 // some that answer. Aether spreads its own search over seven ports and stops
 // after 45 seconds, which is often too short on a filtered network.
 func findGateways(ctx context.Context, mark int) []string {
+	return searchGateways(ctx, func(ctx context.Context, addr string) bool { return gatewayAnswers(ctx, addr, mark) })
+}
+
+func searchGateways(ctx context.Context, answers func(ctx context.Context, addr string) bool) []string {
 	ctx, cancel := context.WithTimeout(ctx, gatewaySearch)
 	defer cancel()
 	addrs := make(chan string)
@@ -58,7 +63,13 @@ func findGateways(ctx context.Context, mark int) []string {
 		go func() {
 			defer wg.Done()
 			for addr := range addrs {
-				if !gatewayAnswers(ctx, addr, mark) {
+				pace := time.After(gatewayPace)
+				if !answers(ctx, addr) {
+					// Without a network every dial fails at once.
+					select {
+					case <-pace:
+					case <-ctx.Done():
+					}
 					continue
 				}
 				mu.Lock()

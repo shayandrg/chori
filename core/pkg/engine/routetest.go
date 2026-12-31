@@ -92,15 +92,28 @@ func (e *Engine) endRouteTest() {
 	}
 }
 
-// CancelStart ends a WARP, Psiphon or VPN Gate connection attempt or test that
-// is still running. An established connection is left alone.
+// beginStart lets CancelStart end a connection attempt. Call the returned
+// function when the attempt is over.
+func (e *Engine) beginStart(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	e.startMu.Lock()
+	e.cancelStart = cancel
+	e.startMu.Unlock()
+	return ctx, func() {
+		cancel()
+		e.startMu.Lock()
+		e.cancelStart = nil
+		e.startMu.Unlock()
+	}
+}
+
+// CancelStart ends a connection attempt or a WARP, Psiphon or VPN Gate test
+// that is still running. An established connection is left alone.
 func (e *Engine) CancelStart() {
-	e.psiphon.cancel()
-	e.vpnGate.cancel()
 	e.startMu.Lock()
 	defer e.startMu.Unlock()
-	if e.warpCancel != nil {
-		e.warpCancel()
+	if e.cancelStart != nil {
+		e.cancelStart()
 	}
 	if e.routeTest != nil {
 		e.routeTest.cancel()

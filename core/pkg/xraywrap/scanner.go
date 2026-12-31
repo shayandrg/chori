@@ -87,7 +87,7 @@ func (s *Scanner) StartWithHints(parentCtx context.Context, req model.ScanReques
 	ctx, cancel := context.WithCancel(parentCtx)
 	s.cancel = cancel
 	s.running = true
-	s.chains = nil
+	s.chains = append([]model.ProxyChainItem(nil), req.Items...)
 	initPhase := "fetching"
 	initMsg := "Downloading configs..."
 	if len(req.Items) > 0 {
@@ -114,6 +114,29 @@ func (s *Scanner) emitProgress(cb ScanCallbacks, startTime time.Time, fn func(*m
 	s.mu.Unlock()
 	if cb.OnProgress != nil {
 		cb.OnProgress(snap)
+	}
+}
+
+// every calls fn at each interval. stop waits for a running call, so fn cannot
+// report old numbers after the final ones.
+func every(interval time.Duration, fn func()) (stop func()) {
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+				fn()
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
 	}
 }
 
@@ -256,24 +279,12 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 			jobs := make(chan model.ConfigNode, tcpConc*2)
 			var wg sync.WaitGroup
 
-			stopProgress := make(chan struct{})
-			go func() {
-				t := time.NewTicker(180 * time.Millisecond)
-				defer t.Stop()
-				for {
-					select {
-					case <-stopProgress:
-						return
-					case <-ctx.Done():
-						return
-					case <-t.C:
-						s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
-							p.TcpChecked = int(tcpChecked.Load())
-							p.TcpAlive = int(tcpAlive.Load())
-						})
-					}
-				}
-			}()
+			stopProgress := every(180*time.Millisecond, func() {
+				s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
+					p.TcpChecked = int(tcpChecked.Load())
+					p.TcpAlive = int(tcpAlive.Load())
+				})
+			})
 
 			for i := 0; i < tcpConc; i++ {
 				wg.Add(1)
@@ -328,7 +339,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 		tcpEnqueueDone:
 			close(jobs)
 			wg.Wait()
-			close(stopProgress)
+			stopProgress()
 			dnsCache = nil
 
 			s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
@@ -408,28 +419,28 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 	chainQueue := newCandidateQueue(scanCtx)
 	pingJobs := make(chan candidate, pingConc*2)
 
-	stopTicker := make(chan struct{})
-	go func() {
-		t := time.NewTicker(180 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-stopTicker:
-				return
-			case <-scanCtx.Done():
-				return
-			case <-t.C:
-				s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
-					p.PingChecked = int(pingChecked.Load())
-					p.PingHealthy = int(pingHealthy.Load())
-					p.ChainChecked = int(chainChecked.Load())
-					p.ChainHealthy = int(chainHealthy.Load())
-					p.SpeedChecked = int(speedChecked.Load())
-					p.SpeedHealthy = int(speedHealthy.Load())
-				})
-			}
+	// A re-test starts from the old list and drops only what was tested and failed.
+	var dropped atomic.Bool
+	drop := func(cand candidate) {
+		if isRetest && scanCtx.Err() == nil {
+			s.Replace(cand.node.ID, nil)
+			dropped.Store(true)
 		}
-	}()
+	}
+
+	stopTicker := every(180*time.Millisecond, func() {
+		s.emitProgress(cb, startTime, func(p *model.ScanProgress) {
+			p.PingChecked = int(pingChecked.Load())
+			p.PingHealthy = int(pingHealthy.Load())
+			p.ChainChecked = int(chainChecked.Load())
+			p.ChainHealthy = int(chainHealthy.Load())
+			p.SpeedChecked = int(speedChecked.Load())
+			p.SpeedHealthy = int(speedHealthy.Load())
+		})
+		if dropped.Swap(false) && cb.OnChains != nil {
+			cb.OnChains(s.Chains())
+		}
+	})
 
 	// Speedtest workers consume bridges that got ping (default 1 at a time to avoid bandwidth contention).
 	var speedWG sync.WaitGroup
@@ -446,6 +457,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, 0, "")
 				if err != nil {
 					speedChecked.Add(1)
+					drop(cand)
 					continue
 				}
 				speedBps, err := prober.MeasureChainSpeed(scanCtx, hopOb, mainOb, speedTimeout)
@@ -485,8 +497,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 							Country:          place.Country,
 							Cloudflare:       place.Cloudflare,
 						}
-						s.chains = append(s.chains, item)
-						sortChainsBestFirst(s.chains)
+						s.chains = putItem(s.chains, item, isRetest)
 						if canEvict {
 							s.chains = s.chains[:capN]
 							updatedSnapshot = make([]model.ProxyChainItem, len(s.chains))
@@ -521,6 +532,8 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 						scanCancel()
 						return
 					}
+				} else {
+					drop(cand)
 				}
 				if !isRetest && req.MaxWorkingChains > 0 {
 					s.mu.Lock()
@@ -558,6 +571,7 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 				hopOb, err := BuildOutboundDetour(cand.node, "hop", "", cand.resolvedIP, 0, "")
 				if err != nil {
 					chainChecked.Add(1)
+					drop(cand)
 					continue
 				}
 				delay, err := prober.MeasureChainDelay(scanCtx, hopOb, mainOb, chainTimeout)
@@ -570,6 +584,8 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 						return
 					}
 					speedQueue.Push(cand)
+				} else {
+					drop(cand)
 				}
 			}
 		}(workerProber)
@@ -609,6 +625,8 @@ func (s *Scanner) run(ctx context.Context, req model.ScanRequest, hints FetchHin
 						return
 					}
 					chainQueue.Push(cand)
+				} else {
+					drop(cand)
 				}
 			}
 		}(workerProber)
@@ -664,7 +682,10 @@ pingEnqueueDone:
 
 	speedQueue.Close()
 	speedWG.Wait()
-	close(stopTicker)
+	stopTicker()
+	if isRetest && cb.OnChains != nil {
+		cb.OnChains(s.Chains())
+	}
 
 	s.mu.Lock()
 	keptCount := len(s.chains)

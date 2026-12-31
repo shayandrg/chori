@@ -514,11 +514,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     }
   }
 
-  void _onTextChanged() {
-    if (_isAutoSave) {
-      _submit(immediate: false);
-    }
-  }
+  void _commitText() => _submit(immediate: false, onlyChanges: true);
 
   void _setAllowLan(bool value) {
     setState(() => _allowLan = value);
@@ -534,7 +530,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     }
   }
 
-  void _submit({bool immediate = true}) {
+  void _submit({bool immediate = true, bool onlyChanges = false}) {
     final maxBridges = _parseClamped(
       _maxBridgesCtrl.text,
       1,
@@ -610,8 +606,30 @@ class _SettingsFormState extends State<_SettingsForm> {
       runAtStartup: _runAtStartup,
       closeBehavior: _closeBehavior,
     );
+    if (_isAutoSave) _showSaved(result);
+    if (onlyChanges && _matchesWidget(result)) return;
     _lastSubmitted = result;
     widget.onSubmit(result, immediate: immediate);
+  }
+
+  /// Puts the values that are really saved back in the fields, after a number
+  /// was out of range or a field was left empty.
+  void _showSaved(SourceSettingsResult r) {
+    for (final (ctrl, text) in [
+      (_bootstrapCtrl, r.bootstrapProxy),
+      (_dnsCtrl, r.dnsServer),
+      (_maxTorCtrl, '${r.maxTorScans}'),
+      (_maxBridgesCtrl, '${r.maxWorkingChains}'),
+      (_pingWorkersCtrl, '${r.pingWorkers}'),
+      (_tcpConcCtrl, '${r.tcpConcurrency}'),
+      (_chainConcCtrl, '${r.chainConcurrency}'),
+      (_speedWorkersCtrl, '${r.speedWorkers}'),
+      (_pingTimeoutCtrl, '${r.pingTimeoutMs}'),
+      (_speedTimeoutCtrl, '${r.speedTimeoutMs}'),
+      (_proxyPortCtrl, '${r.proxyPort}'),
+    ]) {
+      if (ctrl.text != text) ctrl.text = text;
+    }
   }
 
   late bool _advancedOpen = widget.showDialogHeader;
@@ -663,8 +681,7 @@ class _SettingsFormState extends State<_SettingsForm> {
     final bool isMobile = Platform.isAndroid || Platform.isIOS;
     final bool showCloseBehavior = !isMobile;
     final bool showTunnelMode = widget.showTunnelMode ?? isMobile;
-    ValueChanged<String>? onText() =>
-        _isAutoSave ? (_) => _onTextChanged() : null;
+    final VoidCallback? onCommit = _isAutoSave ? _commitText : null;
 
     final fieldsList = Column(
       key: _isAutoSave ? const ValueKey('settings_content') : null,
@@ -701,7 +718,6 @@ class _SettingsFormState extends State<_SettingsForm> {
                     controller: _customMainCtrl,
                     maxLines: 3,
                     minLines: 2,
-                    onChanged: onText(),
                     style: choriMono(textTheme.bodySmall),
                     decoration: const InputDecoration(
                       hintText: 'vless://, vmess:// or trojan:// link',
@@ -807,13 +823,13 @@ class _SettingsFormState extends State<_SettingsForm> {
               focusNode: _proxyPortFocusNode,
               hint: '$kDefaultProxyPort',
               digitsOnly: true,
-              onChanged: onText(),
+              onCommit: onCommit,
             ),
             _InputRow(
               label: 'DNS',
               controller: _dnsCtrl,
               hint: '1.1.1.1',
-              onChanged: onText(),
+              onCommit: onCommit,
             ),
             _SwitchRow(
               switchKey: const ValueKey('allow_lan_switch'),
@@ -850,7 +866,13 @@ class _SettingsFormState extends State<_SettingsForm> {
             children: [
               _PlainRow(
                 label: 'Rules & Geo Databases',
-                onTap: widget.onOpenRouting,
+                // Settings can close right away, before a field loses focus.
+                onTap: widget.onOpenRouting == null
+                    ? null
+                    : () {
+                        if (_isAutoSave) _commitText();
+                        widget.onOpenRouting!();
+                      },
                 focusNode: widget.routingFocus,
                 trailing: Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -1013,13 +1035,13 @@ class _SettingsFormState extends State<_SettingsForm> {
                               label: 'Max bridges',
                               hint: '$kDefaultMaxBridges',
                               controller: _maxBridgesCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                             right: _NumberField(
                               label: 'Real Ping Workers (1-64)',
                               hint: '$kDefaultPingWorkers',
                               controller: _pingWorkersCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                           ),
                           _FieldPair(
@@ -1027,13 +1049,13 @@ class _SettingsFormState extends State<_SettingsForm> {
                               label: 'TCP Concurrency',
                               hint: '$kDefaultTcpConcurrency',
                               controller: _tcpConcCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                             right: _NumberField(
                               label: 'Chain Concurrency',
                               hint: '$kDefaultChainConcurrency',
                               controller: _chainConcCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                           ),
                           _FieldPair(
@@ -1041,21 +1063,21 @@ class _SettingsFormState extends State<_SettingsForm> {
                               label: 'Speedtest Workers (1-16)',
                               hint: '$kDefaultSpeedWorkers',
                               controller: _speedWorkersCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                             right: _NumberField(
                               label: 'Speedtest Timeout (ms)',
                               hint: '$kDefaultSpeedTimeoutMs',
                               controller: _speedTimeoutCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                           ),
-                          if (Platform.isWindows) ...[
+                          if (shipsTor) ...[
                             _NumberField(
                               label: 'Max Tor scans (1-20)',
                               hint: '$kDefaultMaxTorScans',
                               controller: _maxTorCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                             const SizedBox(height: 12),
                           ],
@@ -1064,19 +1086,21 @@ class _SettingsFormState extends State<_SettingsForm> {
                               label: 'Real Ping Timeout (ms)',
                               hint: '$kDefaultPingTimeoutMs',
                               controller: _pingTimeoutCtrl,
-                              onChanged: onText(),
+                              onCommit: onCommit,
                             ),
                             right: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 const _FieldLabel('Bootstrap proxy'),
                                 const SizedBox(height: 6),
-                                TextField(
-                                  controller: _bootstrapCtrl,
-                                  onChanged: onText(),
-                                  style: choriMono(textTheme.bodySmall),
-                                  decoration: const InputDecoration(
-                                    hintText: 'http://127.0.0.1:2020',
+                                CommitOnBlur(
+                                  onCommit: () => onCommit?.call(),
+                                  child: TextField(
+                                    controller: _bootstrapCtrl,
+                                    style: choriMono(textTheme.bodySmall),
+                                    decoration: const InputDecoration(
+                                      hintText: 'http://127.0.0.1:2020',
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1441,7 +1465,11 @@ class _SwitchRow extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (action != null) ...[action!, const SizedBox(width: 4)],
-          Switch(key: switchKey, value: value, onChanged: onChanged),
+          Semantics(
+            label: label,
+            container: true,
+            child: Switch(key: switchKey, value: value, onChanged: onChanged),
+          ),
         ],
       ),
     );
@@ -1498,6 +1526,7 @@ class _RadioRow extends StatelessWidget {
       inMutuallyExclusiveGroup: true,
       label: label,
       excludeSemantics: true,
+      onTap: onTap,
       child: InkWell(
         mouseCursor: SystemMouseCursors.click,
         onTap: onTap,
@@ -1554,7 +1583,7 @@ class _InputRow extends StatelessWidget {
     required this.hint,
     this.focusNode,
     this.digitsOnly = false,
-    this.onChanged,
+    this.onCommit,
   });
 
   final String label;
@@ -1562,7 +1591,7 @@ class _InputRow extends StatelessWidget {
   final String hint;
   final FocusNode? focusNode;
   final bool digitsOnly;
-  final ValueChanged<String>? onChanged;
+  final VoidCallback? onCommit;
 
   @override
   Widget build(BuildContext context) {
@@ -1576,22 +1605,24 @@ class _InputRow extends StatelessWidget {
         padding: const EdgeInsets.only(right: 4),
         child: SizedBox(
           width: fieldWidth,
-          child: TextField(
-            controller: controller,
-            focusNode: focusNode,
-            onChanged: onChanged,
-            textAlign: TextAlign.right,
-            keyboardType: digitsOnly ? TextInputType.number : null,
-            inputFormatters: digitsOnly
-                ? [FilteringTextInputFormatter.digitsOnly]
-                : null,
-            style: choriMono(textTheme.bodyMedium),
-            decoration: InputDecoration(
-              hintText: hint,
-              semanticCounterText: label,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 8,
+          child: CommitOnBlur(
+            onCommit: () => onCommit?.call(),
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              textAlign: TextAlign.right,
+              keyboardType: digitsOnly ? TextInputType.number : null,
+              inputFormatters: digitsOnly
+                  ? [FilteringTextInputFormatter.digitsOnly]
+                  : null,
+              style: choriMono(textTheme.bodyMedium),
+              decoration: InputDecoration(
+                hintText: hint,
+                semanticCounterText: label,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
               ),
             ),
           ),
@@ -1645,13 +1676,13 @@ class _NumberField extends StatelessWidget {
     required this.label,
     required this.hint,
     required this.controller,
-    this.onChanged,
+    this.onCommit,
   });
 
   final String label;
   final String hint;
   final TextEditingController controller;
-  final ValueChanged<String>? onChanged;
+  final VoidCallback? onCommit;
 
   @override
   Widget build(BuildContext context) {
@@ -1660,13 +1691,15 @@ class _NumberField extends StatelessWidget {
       children: [
         _FieldLabel(label),
         const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          onChanged: onChanged,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          style: choriMono(Theme.of(context).textTheme.bodyMedium),
-          decoration: InputDecoration(hintText: hint),
+        CommitOnBlur(
+          onCommit: () => onCommit?.call(),
+          child: TextField(
+            controller: controller,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            style: choriMono(Theme.of(context).textTheme.bodyMedium),
+            decoration: InputDecoration(hintText: hint),
+          ),
         ),
       ],
     );

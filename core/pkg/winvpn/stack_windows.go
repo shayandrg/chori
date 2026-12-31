@@ -177,14 +177,12 @@ func newGVisorBridge(
 		func(payload []byte, src, dst xnet.Destination) error {
 			return writeRawUDPPacket(ipStack, payload, src, dst)
 		},
-		func(src, dst xnet.Destination, origPayload []byte) {
-			_ = writeRawICMPPortUnreachable(ipStack, src, dst, origPayload)
-		},
+		b.resetOrphan,
 	)
 	ipStack.SetTransportProtocolHandler(udp.ProtocolNumber, func(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
 		data := pkt.Data().AsRange().ToSlice()
 		if len(data) == 0 {
-			return false
+			return true // Xray cannot carry it, and false would say that the port is closed
 		}
 		src := xnet.UDPDestination(xnet.IPAddress(id.RemoteAddress.AsSlice()), xnet.Port(id.RemotePort))
 		dst := xnet.UDPDestination(xnet.IPAddress(id.LocalAddress.AsSlice()), xnet.Port(id.LocalPort))
@@ -200,6 +198,16 @@ func (b *gvisorBridge) DeliverL3(l3 []byte) {
 		return
 	}
 	b.ep.DeliverL3(l3)
+}
+
+// resetOrphan makes the program behind a QUIC packet of a lost connection
+// connect again. It returns false for chori's own packets, which must go on.
+func (b *gvisorBridge) resetOrphan(src, dst xnet.Destination, payload []byte) bool {
+	if pid, known := b.programs.owner(ProtoUDP, flowAddr(src), flowAddr(dst)); known && b.programs.own(pid) {
+		return false
+	}
+	_ = writeRawICMPPortUnreachable(b.stack, src, dst, payload)
+	return true
 }
 
 type tcpResetTarget struct {
@@ -371,6 +379,10 @@ func (b *gvisorBridge) relay(conn net.Conn, ep tcpip.Endpoint, destination xnet.
 	dst := netip.AddrPortFrom(addr.Unmap(), uint16(destination.Port))
 	if dst.Addr() == cardDNS {
 		// Only the tunnel answers there.
+		if udp, ok := conn.(*udpConn); ok {
+			relayNames(b.life, udp, b.nameServers, dst.Port())
+			return
+		}
 		servers := b.nameServers()
 		if len(servers) == 0 {
 			return
@@ -514,7 +526,11 @@ func writeRawUDPPacket(ipStack *stack.Stack, payload []byte, src xnet.Destinatio
 		Length:  uint16(udpLen),
 	})
 	xsum := header.PseudoHeaderChecksum(header.UDPProtocolNumber, srcIP, dstIP, uint16(udpLen))
-	udpHdr.SetChecksum(^udpHdr.CalculateChecksum(checksum.Checksum(payload, xsum)))
+	sum := ^udpHdr.CalculateChecksum(checksum.Checksum(payload, xsum))
+	if sum == 0 {
+		sum = 0xffff // 0 stands for "no checksum", which IPv6 rejects
+	}
+	udpHdr.SetChecksum(sum)
 
 	if isIPv4 {
 		ipHdr := header.IPv4(pkt.NetworkHeader().Push(header.IPv4MinimumSize))
@@ -759,19 +775,19 @@ type udpConnHandler struct {
 	conns            map[udpFlowKey]*udpConn
 	handleConnection func(conn net.Conn, dest xnet.Destination)
 	writePacket      func(data []byte, src, dst xnet.Destination) error
-	onOrphanReset    func(src, dst xnet.Destination, origPayload []byte)
+	resetOrphan      func(src, dst xnet.Destination, payload []byte) bool // false lets the packet through
 }
 
 func newUDPConnHandler(
 	handleConnection func(conn net.Conn, dest xnet.Destination),
 	writePacket func(data []byte, src, dst xnet.Destination) error,
-	onOrphanReset func(src, dst xnet.Destination, origPayload []byte),
+	resetOrphan func(src, dst xnet.Destination, payload []byte) bool,
 ) *udpConnHandler {
 	return &udpConnHandler{
 		conns:            make(map[udpFlowKey]*udpConn),
 		handleConnection: handleConnection,
 		writePacket:      writePacket,
-		onOrphanReset:    onOrphanReset,
+		resetOrphan:      resetOrphan,
 	}
 }
 
@@ -786,14 +802,15 @@ func (u *udpConnHandler) HandlePacket(src, dst xnet.Destination, data []byte) bo
 	key := udpFlowKey{src: src, dst: dst}
 	u.mu.Lock()
 	conn, found := u.conns[key]
-	if !found {
-		if isOrphanQUICShortHeader(dst.Port.Value(), data) {
-			u.mu.Unlock()
-			if u.onOrphanReset != nil {
-				u.onOrphanReset(src, dst, data)
-			}
+	if !found && u.resetOrphan != nil && isOrphanQUICShortHeader(dst.Port.Value(), data) {
+		u.mu.Unlock()
+		if u.resetOrphan(src, dst, data) {
 			return true
 		}
+		u.mu.Lock()
+		conn, found = u.conns[key]
+	}
+	if !found {
 		conn = &udpConn{
 			handler: u,
 			egress:  make(chan []byte, 64),
@@ -965,6 +982,7 @@ func (c *udpConn) Write(p []byte) (int, error) {
 }
 
 func (c *udpConn) WriteMultiBuffer(mb buf.MultiBuffer) error {
+	defer buf.ReleaseMulti(mb)
 	for _, b := range mb {
 		if c.answered != nil {
 			c.answered(b.Bytes())

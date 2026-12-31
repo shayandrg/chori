@@ -2,12 +2,14 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/choriconnect/chori-core/pkg/assist"
 	"github.com/choriconnect/chori-core/pkg/geodata"
 	"github.com/choriconnect/chori-core/pkg/model"
 	"github.com/choriconnect/chori-core/pkg/portproc"
@@ -15,9 +17,20 @@ import (
 	"github.com/choriconnect/chori-core/pkg/xraywrap"
 )
 
-// rulesWithHelpers makes a rule for an app cover the programs that the app
+func tunnelRules(cfg *model.RoutingConfig) (*model.RoutingConfig, error) {
+	if cfg == nil || !slices.ContainsFunc(cfg.Rules, namesApps) {
+		return cfg, nil
+	}
+	cfg, err := assist.Rules(cfg, RulesWithHelpers)
+	if err != nil {
+		return nil, fmt.Errorf("chori cannot tell your apps apart (%w). Quit chori, open it and connect again", err)
+	}
+	return cfg, nil
+}
+
+// RulesWithHelpers makes a rule for an app cover the programs that the app
 // brings along. It remembers where the apps are for when they are closed.
-func rulesWithHelpers(cfg *model.RoutingConfig) *model.RoutingConfig {
+func RulesWithHelpers(cfg *model.RoutingConfig) *model.RoutingConfig {
 	if cfg == nil || runtime.GOOS != "windows" && runtime.GOOS != "linux" || !slices.ContainsFunc(cfg.Rules, namesApps) {
 		return cfg
 	}
@@ -25,6 +38,7 @@ func rulesWithHelpers(cfg *model.RoutingConfig) *model.RoutingConfig {
 	if err != nil {
 		return cfg
 	}
+	running = withClosedApps(running, portproc.SavedApps(memoryFile(portproc.SavedAppsFile)))
 	places := rulePlaces()
 	cfg, changed := addHelpers(cfg, running, places)
 	if changed {
@@ -34,6 +48,16 @@ func rulesWithHelpers(cfg *model.RoutingConfig) *model.RoutingConfig {
 		}
 	}
 	return cfg
+}
+
+// withClosedApps adds the installed apps, as the user may open one only after
+// connecting. The running programs come last, so that those count.
+func withClosedApps(running []model.RunningProcess, apps []portproc.App) []model.RunningProcess {
+	var all []model.RunningProcess
+	for _, app := range apps {
+		all = append(all, model.RunningProcess{Name: filepath.Base(app.Path), ExePath: filepath.ToSlash(app.Path)})
+	}
+	return append(all, running...)
 }
 
 func memoryFile(name string) string {

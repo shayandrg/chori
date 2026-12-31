@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/choriconnect/chori-core/pkg/model"
 )
@@ -78,6 +79,78 @@ invalid://broken
 	}
 	if escNode.Network != "ws" || escNode.TLS != "tls" || escNode.SNI != "cdn.example.com" {
 		t.Fatalf("expected unescaped query params, got net=%s tls=%s sni=%s", escNode.Network, escNode.TLS, escNode.SNI)
+	}
+}
+
+func TestParseCredentials(t *testing.T) {
+	const ss2022 = "2022-blake3-aes-128-gcm"
+	for _, c := range []struct{ uri, method, user, pass string }{
+		{"ss://YWVzLTEyOC1nY206cGFzc3dvcmQ=@h.example:8388/?outline=1#A", "aes-128-gcm", "", "password"},
+		{"ss://YWVzLTEyOC1nY206cGFzc3dvcmQ%3D@h.example:8388#A", "aes-128-gcm", "", "password"},
+		{"ss://" + ss2022 + ":YctPZ6U7xPPcU%2Bgp3u%2B0tw%3D%3D@h.example:8388#A", ss2022, "", "YctPZ6U7xPPcU+gp3u+0tw=="},
+		{"hy2://p%40ss%2Fw@h.example:443?sni=a.example#A", "", "", "p@ss/w"},
+		{"hy2://user:p%40ss@h.example:443?sni=a.example#A", "", "", "user:p@ss"},
+		{"socks://dXNlcjpwYTpzcw==@h.example:1080#A", "", "user", "pa:ss"},
+		{"socks://dXNlcjpwYTpzcw@h.example:1080#A", "", "user", "pa:ss"},
+		{"socks://plain:secret@h.example:1080#A", "", "plain", "secret"},
+		{"socks://plain@h.example:1080#A", "", "plain", ""},
+		{"http://dXNlcjpwYTpzcw@h.example:8080#A", "", "dXNlcjpwYTpzcw", ""},
+	} {
+		node, reason, ok := ParseURI(c.uri)
+		if !ok {
+			t.Errorf("%s: %s", c.uri, reason)
+			continue
+		}
+		if node.Method != c.method || node.Username != c.user || node.Password != c.pass {
+			t.Errorf("%s: method=%q user=%q pass=%q", c.uri, node.Method, node.Username, node.Password)
+		}
+	}
+}
+
+func TestParseRefusesWhatCannotWork(t *testing.T) {
+	for uri, want := range map[string]string{
+		"ss://YWVzLTEyOC1nY206cGFzc3dvcmQ=@h.example:8388/?plugin=obfs-local%3Bobfs%3Dhttp#A": "ss_plugin",
+		"ss://YWVzLTEyOC1nY206cGFzc3dvcmQ=@h.example:8388/?plugin=obfs-local;obfs=http#A":     "ss_plugin",
+		"hy2://pw@h.example:443?obfs=gecko&obfs-password=x#A":                                 "hy2_obfs",
+	} {
+		if _, reason, ok := ParseURI(uri); ok || reason != want {
+			t.Errorf("%s: ok=%v reason=%q, want %q", uri, ok, reason, want)
+		}
+	}
+}
+
+func TestParseHysteria2Defaults(t *testing.T) {
+	node, reason, ok := ParseURI("hy2://pw@h.example?obfs=salamander&obfs-password=x%2Fy#A")
+	if !ok {
+		t.Fatal(reason)
+	}
+	if node.Port != 443 || node.Extra != "salamander|x/y" {
+		t.Fatalf("port=%d extra=%q", node.Port, node.Extra)
+	}
+}
+
+func TestParseRemark(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	for _, link := range []string{
+		"trojan://pw@h.example:443",
+		"vless://" + id + "@h.example:443?type=tcp",
+		"vmess://" + id + "@h.example:443?type=tcp",
+		"hy2://pw@h.example:443",
+		"socks://h.example:1080",
+		"ss://YWVzLTEyOC1nY206cGFzc3dvcmQ=@h.example:8388",
+	} {
+		node, reason, ok := ParseURI(link + "#100% free")
+		if !ok || node.Remark != "100% free" {
+			t.Errorf("%s: ok=%v reason=%q remark=%q", link, ok, reason, node.Remark)
+		}
+		node, _, _ = ParseURI(link + "#" + strings.Repeat("\u0633", 60))
+		if node.Remark != strings.Repeat("\u0633", 40) {
+			t.Errorf("%s: long name cut to %q", link, node.Remark)
+		}
+		node, _, _ = ParseURI(link + "#x" + strings.Repeat("\u0633", 60))
+		if !utf8.ValidString(node.Remark) || len(node.Remark) != 79 {
+			t.Errorf("%s: long name cut to %q", link, node.Remark)
+		}
 	}
 }
 

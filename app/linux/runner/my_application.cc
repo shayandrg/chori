@@ -24,6 +24,11 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  // A second launch of the app activates the copy that already runs.
+  if (GList* open = gtk_application_get_windows(GTK_APPLICATION(application))) {
+    show_desktop_window(GTK_WINDOW(open->data));
+    return;
+  }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
@@ -148,6 +153,6 @@ MyApplication* my_application_new() {
   g_set_application_name("chori");
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     "application-id", APPLICATION_ID,
+                                     nullptr));
 }

@@ -29,19 +29,24 @@ extension RouteModeIcon on RouteMode {
 }
 
 /// Cloudflare's logo in its own colors, Iconify `devicon:cloudflare` without the
-/// empty space around it.
+/// empty space around it. Shows its name on hover, as a flag does.
 class CloudflareLogo extends StatelessWidget {
   const CloudflareLogo({super.key, required this.width});
 
   final double width;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Cloudflare',
-    image: true,
-    child: CustomPaint(
-      size: Size(width, width * _CloudflarePainter.heightPerWidth),
-      painter: const _CloudflarePainter(),
+  Widget build(BuildContext context) => Tooltip(
+    message: 'Cloudflare',
+    waitDuration: const Duration(milliseconds: 250),
+    excludeFromSemantics: true,
+    child: Semantics(
+      label: 'Cloudflare',
+      image: true,
+      child: CustomPaint(
+        size: Size(width, width * _CloudflarePainter.heightPerWidth),
+        painter: const _CloudflarePainter(),
+      ),
     ),
   );
 }

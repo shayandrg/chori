@@ -348,7 +348,9 @@ func TestEngineFiveIPServicesTwentyTimesDirectRuleAndToggle(t *testing.T) {
 
 	makeRouting := func(directEnabled bool) *model.RoutingConfig {
 		return &model.RoutingConfig{
-			PresetID:       "custom",
+			PresetID: "custom",
+			// The PC's own resolver can take 11 s to give up on a .example name.
+			DirectDNS:      "off",
 			DomainStrategy: "IPIfNonMatch",
 			FinalAction:    model.RouteProxy,
 			Rules: []model.RoutingRule{

@@ -8,6 +8,13 @@ import '../models/models.dart';
 import 'activation.dart';
 import 'core_client.dart';
 
+class _TunnelBusy implements Exception {
+  const _TunnelBusy();
+
+  @override
+  String toString() => 'VPN service busy or unavailable.';
+}
+
 class DaemonLauncher {
   static const MethodChannel _androidChannel = MethodChannel(
     'dev.choriconnect/bridge',
@@ -39,7 +46,17 @@ class DaemonLauncher {
 
     await stop();
 
-    if (linuxTunnel) return _startLinuxTunnel();
+    if (linuxTunnel) {
+      // systemd refuses a second session until the last one is really gone.
+      for (var tries = 1; ; tries++) {
+        try {
+          return await _startLinuxTunnel();
+        } on _TunnelBusy {
+          if (tries == 6) rethrow;
+          await Future<void>.delayed(const Duration(seconds: 1));
+        }
+      }
+    }
 
     final exePath = _findCoreExecutable();
     if (exePath == null) {
@@ -186,7 +203,7 @@ class DaemonLauncher {
           onDone: () {
             if (!ready.isCompleted) {
               ready.completeError(
-                StateError('VPN service busy or unavailable.'),
+                const _TunnelBusy(),
               );
             }
             closed.complete();
@@ -330,7 +347,8 @@ class DaemonLauncher {
     if (tunnel != null) {
       try {
         await tunnel.close();
-        await closed?.timeout(const Duration(seconds: 5));
+        // The core gives up on a slow cleanup after 6 seconds.
+        await closed?.timeout(const Duration(seconds: 8));
       } on IOException {
         // The service already closed its end.
       } on TimeoutException {

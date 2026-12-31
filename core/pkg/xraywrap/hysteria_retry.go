@@ -21,7 +21,7 @@ import (
 var hysteriaTargets sync.Map
 
 func hysteriaAlias(target string, n model.ConfigNode, mark int32, iface string) string {
-	key, _ := json.Marshal([]any{target, n.Address, n.Port, n.Password, n.SNI, n.CertSHA256, n.ALPN, n.Opener, mark, iface})
+	key, _ := json.Marshal([]any{target, n.Address, n.Port, n.Password, n.SNI, n.CertSHA256, n.ALPN, n.Opener, n.Insecure, n.Extra, mark, iface})
 	sum := sha256.Sum256(key)
 	alias := fmt.Sprintf("%x.hy2.invalid", sum[:20])
 	hysteriaTargets.Store(alias, target)
@@ -29,8 +29,8 @@ func hysteriaAlias(target string, n model.ConfigNode, mark int32, iface string) 
 }
 
 type hyStats struct {
-	retries, successes, legacy, failed, cert, route, timeout atomic.Int64
-	explicit                                                 map[string]bool
+	retries, successes, failed, cert, route, timeout atomic.Int64
+	explicit                                         map[string]bool
 }
 
 type hyFailureKey struct{}
@@ -70,9 +70,6 @@ func (s *hyStats) summary() string {
 	if n := s.timeout.Load(); n > 0 {
 		msg += fmt.Sprintf(". Timeouts %d", n)
 	}
-	if n := s.legacy.Load(); n > 0 {
-		msg += fmt.Sprintf(". Ignored insecure=1 on %d Hysteria 2 links. Self-signed servers require a trusted pinSHA256", n)
-	}
 	if msg != "" {
 		LogInfo("Hysteria 2 scan" + msg)
 	}
@@ -93,16 +90,12 @@ func (s *hyStats) probe(ctx context.Context, p *Prober, n *model.ConfigNode, ip 
 	failure := new(atomic.Value)
 	ctx = context.WithValue(ctx, hyFailureKey{}, failure)
 	delay, err := p.MeasureRealDelay(ctx, ob, timeout)
-	if n.Insecure && n.CertSHA256 == "" {
-		s.legacy.Add(1)
-	}
 	if ctx.Err() != nil || (err == nil && delay > 0) {
 		return delay, ob, err
 	}
 	if n.Opener == "" {
 		retry := *n
 		retry.Opener = model.OpenerSTUN
-		retry.Insecure = false
 		uri, buildErr := BuildShareURI(retry)
 		if buildErr != nil {
 			return 0, nil, buildErr

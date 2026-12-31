@@ -54,6 +54,7 @@ func openSSTP(ctx context.Context, raw net.Conn, e Endpoint) (link, error) {
 		return nil, fmt.Errorf("SSTP: %w", err)
 	}
 	if err := s.bind(); err != nil {
+		p.Close()
 		return nil, fmt.Errorf("SSTP: %w", err)
 	}
 	go s.keepAlive()

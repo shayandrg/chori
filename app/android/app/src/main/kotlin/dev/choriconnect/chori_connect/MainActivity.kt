@@ -6,8 +6,10 @@ import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.net.VpnService
 import android.net.ConnectivityManager
 import android.graphics.Bitmap
@@ -39,6 +41,13 @@ class MainActivity : FlutterActivity() {
 
     private var tileChannel: MethodChannel? = null
     private var retainedByVpn = false
+
+    /** Whether an app came with the phone and is no player, map, game or the like. */
+    private fun isTool(info: ApplicationInfo) =
+        info.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+            (Build.VERSION.SDK_INT < 26 || info.category == ApplicationInfo.CATEGORY_UNDEFINED ||
+                info.category == ApplicationInfo.CATEGORY_PRODUCTIVITY ||
+                info.category == ApplicationInfo.CATEGORY_ACCESSIBILITY)
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
         ChoriVpnService.takeDetachedEngine()
@@ -101,6 +110,10 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "listApps" -> bridgeExecutor.execute {
+                        // The browser, mail and store come with the phone, but people do use them online.
+                        val online = listOf("https://example.com", "mailto:", "market://details?id=a")
+                            .flatMap { packageManager.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse(it)), PackageManager.MATCH_ALL) }
+                            .map { it.activityInfo.packageName }.toSet()
                         // Many TV apps only have a TV launcher entry.
                         val apps = listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
                             .flatMap {
@@ -110,8 +123,15 @@ class MainActivity : FlutterActivity() {
                             }
                             .filter { it.activityInfo.packageName != packageName }
                             .distinctBy { it.activityInfo.packageName }
-                            .map { listOf(it.activityInfo.packageName, it.loadLabel(packageManager).toString()) }
-                            .sortedBy { it.last().lowercase() }
+                            .map {
+                                val info = it.activityInfo.applicationInfo
+                                listOf(
+                                    info.packageName,
+                                    it.loadLabel(packageManager).toString(),
+                                    if (info.packageName !in online && isTool(info)) "system" else "",
+                                )
+                            }
+                            .sortedBy { it[1].lowercase() }
                         runOnUiThread { result.success(apps) }
                     }
                     "appIcon" -> bridgeExecutor.execute {

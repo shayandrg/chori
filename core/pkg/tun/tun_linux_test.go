@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -85,6 +86,20 @@ func TestGuardStopsDirectTraffic(t *testing.T) {
 	}
 	check := func(state string, direct bool) {
 		t.Helper()
+		// systemd-resolved loops at full CPU when a lookup is refused.
+		for _, addr := range []string{"192.168.1.1:53", "[2001:db8::1]:53"} {
+			conn, err := net.Dial("udp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := conn.Write([]byte("x")); err != nil {
+					t.Errorf("%s: a lookup to %s is refused: %v", state, addr, err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			conn.Close()
+		}
 		for _, a := range apps {
 			if leaves(a.network, a.addr, 0) != direct {
 				t.Errorf("%s: %s %s direct = %v, want %v", state, a.network, a.addr, !direct, direct)
@@ -138,4 +153,20 @@ func TestGuardStopsDirectTraffic(t *testing.T) {
 		t.Error("Teardown left the block behind")
 	}
 	check("disconnected", true)
+}
+
+func TestSilentDNSServiceIsExplained(t *testing.T) {
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"ip": "#!/bin/sh\n", "nft": "#!/bin/sh\ncat >/dev/null\n", "resolvectl": "#!/bin/sh\nexec sleep 30\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	err := New().ConfigureAfterStart("lo", "", "")
+	if err == nil || !strings.Contains(err.Error(), "DNS service does not answer") {
+		t.Fatalf("got %v", err)
+	}
 }

@@ -71,14 +71,16 @@ func (r *psiphonRoute) prepare(ctx context.Context, req *model.ConnectRequest, e
 	if needsUDP(exit) {
 		return nil, errNeedsUDP
 	}
-	ctx, end := r.begin(ctx)
-	defer end()
-
 	relayOnly := runtime.GOOS == "linux" && req.Mode == model.ModeTun
 	if c := r.client; c != nil && c.RelayOnly == relayOnly && c.Connected() && r.check(ctx, psiphonNode(c), exit) == nil {
 		req.Hop = psiphonNode(c)
 		return c, nil
 	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// Two clients must not share a data folder.
+	r.stop()
 	r.stage("Finding a Psiphon server")
 	c, err := r.start(ctx, relayOnly)
 	if err != nil {

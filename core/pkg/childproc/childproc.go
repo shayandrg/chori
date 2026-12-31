@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"sync"
+	"time"
 )
 
 var live sync.Map // pid (uint32) -> struct{}
@@ -23,6 +24,7 @@ type Process struct {
 
 func Start(cmd *exec.Cmd) (*Process, error) {
 	prepare(cmd)
+	cmd.WaitDelay = time.Second // its output pipe can outlive it
 	p := &Process{cmd: cmd, exited: make(chan struct{})}
 	started := make(chan error)
 	go func() {

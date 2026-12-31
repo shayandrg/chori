@@ -56,6 +56,13 @@ func TestPsiphonIsReusedWhileItWorks(t *testing.T) {
 		return c
 	}
 	first := connect()
+	begin := r.start
+	r.start = func(ctx context.Context, relayOnly bool) (*psiphonclient.Client, error) {
+		if first.Connected() {
+			t.Error("two clients share a data folder")
+		}
+		return begin(ctx, relayOnly)
+	}
 	if connect() != first || *starts != 1 {
 		t.Fatalf("restarted a working tunnel (%d starts)", *starts)
 	}
@@ -204,9 +211,10 @@ func TestPsiphonRefusesWhatItCannotCarry(t *testing.T) {
 
 func TestPsiphonStartCanBeCancelled(t *testing.T) {
 	r, _ := fakePsiphon(t, "none")
-	time.AfterFunc(time.Second, r.cancel)
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(time.Second, cancel)
 	began := time.Now()
-	if _, err := r.prepare(t.Context(), &model.ConnectRequest{}, model.ConfigNode{}); !errors.Is(err, context.Canceled) {
+	if _, err := r.prepare(ctx, &model.ConnectRequest{}, model.ConfigNode{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
 	if took := time.Since(began); took > 5*time.Second {

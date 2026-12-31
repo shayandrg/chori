@@ -62,8 +62,7 @@ func (p programs) judge(ctx context.Context, conn net.Conn, from netip.AddrPort,
 	if dst.Network == xnet.Network_UDP {
 		proto = ProtoUDP
 	}
-	addr, _ := netip.AddrFromSlice(dst.Address.IP())
-	to := netip.AddrPortFrom(addr.Unmap(), uint16(dst.Port))
+	to := flowAddr(dst)
 	pid, known := p.owner(proto, from, to)
 	if known && p.own(pid) {
 		return flow{verdict: relay, own: true}
@@ -78,8 +77,9 @@ func (p programs) judge(ctx context.Context, conn net.Conn, from netip.AddrPort,
 	// Windows asks for the names of all programs in one service.
 	if dst.Port == 53 && up {
 		if known {
-			selected, err := apps.Selected(p.path(pid))
-			through.names = err == nil && !selected && proto == ProtoUDP
+			path := p.path(pid)
+			selected, err := apps.Selected(path)
+			through.names = path != "" && err == nil && !selected && proto == ProtoUDP
 		}
 		return through
 	}
@@ -126,7 +126,8 @@ func (p programs) wait(ctx context.Context, proto uint8, from, to netip.AddrPort
 				return pid, true
 			}
 		}
-		return 0, false
+		// A connection that was reset has no address, and no owner either.
+		return 0, conn.RemoteAddr() == nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, forwardedWait)
 	defer cancel()
@@ -143,6 +144,11 @@ func (p programs) wait(ctx context.Context, proto uint8, from, to netip.AddrPort
 		udp.again = append(udp.again, packet)
 		return pid, known
 	}
+}
+
+func flowAddr(d xnet.Destination) netip.AddrPort {
+	addr, _ := netip.AddrFromSlice(d.Address.IP())
+	return netip.AddrPortFrom(addr.Unmap(), uint16(d.Port))
 }
 
 func addrPort(a net.Addr) netip.AddrPort {

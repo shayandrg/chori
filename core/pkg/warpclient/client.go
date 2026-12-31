@@ -185,7 +185,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	if opts.Variant == "" {
 		delays = startDelays(lastTransport(opts.Dir), opts)
 	}
-	reg := &registrar{opts: opts, done: map[string]*registration{}}
+	reg := &registrar{opts: opts, done: map[string]*registration{}, ports: map[int]bool{}}
 	for _, t := range entrants {
 		go func() {
 			client, err := reg.attempt(raceCtx, t, delays[t.id])
@@ -252,9 +252,27 @@ type registration struct {
 
 // registrar makes each WARP identity once, however many transports share it.
 type registrar struct {
-	opts Options
-	mu   sync.Mutex
-	done map[string]*registration
+	opts  Options
+	mu    sync.Mutex
+	done  map[string]*registration
+	ports map[int]bool // given to a transport
+}
+
+// port returns a free port that no other transport got. Aether opens its port
+// a little later, and until then the system may hand out the same one.
+func (r *registrar) port() (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		port, err := freePort()
+		if err != nil {
+			return 0, err
+		}
+		if !r.ports[port] {
+			r.ports[port] = true
+			return port, nil
+		}
+	}
 }
 
 func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duration) (*Client, error) {
@@ -273,7 +291,7 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 		defer cancel()
 	}
 	if t.id != HTTP2 {
-		return connect(ctx, t, r.opts)
+		return r.connect(ctx, t)
 	}
 	// Gateways come and go within seconds on a filtered network, so look for
 	// new ones instead of waiting on these.
@@ -283,7 +301,7 @@ func (r *registrar) attempt(ctx context.Context, t transport, delay time.Duratio
 	}
 	for {
 		attempt, cancel := context.WithTimeout(ctx, limit)
-		client, err := connect(attempt, t, r.opts)
+		client, err := r.connect(attempt, t)
 		cancel()
 		if err == nil || ctx.Err() != nil || attempt.Err() == nil {
 			return client, err
@@ -352,8 +370,9 @@ func (r *registrar) runRegister(ctx context.Context, t transport, extra []string
 
 func configPath(dir string) string { return filepath.Join(dir, "aether.toml") }
 
-func connect(ctx context.Context, t transport, opts Options) (client *Client, err error) {
-	port, err := freePort()
+func (r *registrar) connect(ctx context.Context, t transport) (client *Client, err error) {
+	opts := r.opts
+	port, err := r.port()
 	if err != nil {
 		return nil, err
 	}

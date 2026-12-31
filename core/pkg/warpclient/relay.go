@@ -128,9 +128,12 @@ func (r *relay) race(current net.Conn, asked time.Time) {
 		r.mu.Lock()
 		hello, over := r.hello, r.closed || time.Since(r.helloAt) > relayGiveUp
 		r.mu.Unlock()
+		began := time.Now()
 		if over || r.wave(hello, current) {
 			return
 		}
+		// Without a network every dial fails at once.
+		time.Sleep(relayWaveTime - time.Since(began))
 	}
 }
 

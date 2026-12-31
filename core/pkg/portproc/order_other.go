@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!linux || android)
 
 package portproc
 
@@ -6,6 +6,6 @@ func launchHistory() []use { return nil }
 
 func withWindow() map[int]bool { return nil }
 
-func systemPrograms() func(path string) bool { return nil }
+func systemPrograms([]App) func(path string) bool { return nil }
 
 func properCase(path string) string { return path }

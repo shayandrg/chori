@@ -20,6 +20,7 @@ const (
 	edgeWorkers    = 12
 	edgesWanted    = 4
 	edgeTimeout    = 6 * time.Second
+	edgeRest       = 5 * time.Second // after a scan that found nothing
 )
 
 // edgeScan looks for Fastly addresses that reach Psiphon on this network. Any
@@ -35,17 +36,21 @@ type edgeScan struct {
 	good  []string // fastest first
 	next  int
 	first chan struct{} // closed once good has an entry or the scan ended
+	began time.Time     // the latest scan
+	ended time.Time     // zero while it runs
 }
 
 func (s *edgeScan) start() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.startLocked()
+	s.startLocked(false)
 }
 
-func (s *edgeScan) startLocked() {
+// startLocked scans in the background. A repeated scan only logs a success.
+func (s *edgeScan) startLocked(repeated bool) {
 	first := make(chan struct{})
 	s.first = first
+	s.began, s.ended = time.Now(), time.Time{}
 	var once sync.Once
 	ctx, cancel := context.WithCancel(s.ctx)
 	candidates := s.candidates()
@@ -80,11 +85,14 @@ func (s *edgeScan) startLocked() {
 	go func() {
 		wg.Wait()
 		cancel()
+		s.mu.Lock()
+		n := len(s.good)
+		if s.first == first { // otherwise a newer scan is running
+			s.ended = time.Now()
+		}
+		s.mu.Unlock()
 		once.Do(func() { close(first) })
-		if s.ctx.Err() == nil {
-			s.mu.Lock()
-			n := len(s.good)
-			s.mu.Unlock()
+		if s.ctx.Err() == nil && (n > 0 || !repeated) {
 			s.onLog(fmt.Sprintf("Psiphon CDN scan: %d working Fastly addresses", n))
 		}
 	}()
@@ -94,6 +102,12 @@ func (s *edgeScan) startLocked() {
 // one that stops working does not block every attempt.
 func (s *edgeScan) pick(ctx context.Context) string {
 	s.mu.Lock()
+	// The last scan may have run without a network. Resting as long as it took
+	// leaves time to try Psiphon's own address where every edge is blocked.
+	if len(s.good) == 0 && !s.ended.IsZero() && s.ctx.Err() == nil &&
+		time.Since(s.ended) > max(edgeRest, s.ended.Sub(s.began)) {
+		s.startLocked(true)
+	}
 	first := s.first
 	s.mu.Unlock()
 	select {
@@ -122,7 +136,7 @@ func (s *edgeScan) drop(edge string) {
 	}
 	s.good = slices.Delete(s.good, i, i+1)
 	if len(s.good) == 0 {
-		s.startLocked()
+		s.startLocked(false)
 	}
 }
 

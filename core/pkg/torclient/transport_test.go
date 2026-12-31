@@ -2,10 +2,12 @@ package torclient
 
 import (
 	"context"
+	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -46,13 +48,13 @@ func TestWebTunnelUsesRecentCache(t *testing.T) {
 		if err := os.Chtimes(path, when, when); err != nil {
 			t.Fatal(err)
 		}
-		got, err := webTunnelBridges(context.Background(), t.TempDir(), data)
+		got, err := webTunnelBridges(context.Background(), t.TempDir(), data, "")
 		if err != nil || len(got) != 1 {
 			t.Fatalf("age %v: %q, %v", age, got, err)
 		}
 	}
 	os.Remove(path)
-	if _, err := webTunnelBridges(context.Background(), t.TempDir(), data); err == nil {
+	if _, err := webTunnelBridges(context.Background(), t.TempDir(), data, ""); err == nil {
 		t.Fatal("expected an error with no cache and no service")
 	}
 }
@@ -106,16 +108,16 @@ func TestTransportBundle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			lines, err := bridgeLines(context.Background(), dir, d, m)
+			lines, err := bridgeLines(context.Background(), dir, d, m, "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			pt, err := startTransport(context.Background(), dir, d, m)
+			pt, err := startTransport(context.Background(), dir, d, m, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer pt.stop()
-			cmd := exec.Command(path, "--verify-config", "-f", "-", "--DataDirectory", d)
+			cmd := torCommand(path, "--verify-config", "-f", "-", "--DataDirectory", d)
 			cmd.Stdin = strings.NewReader(bridgeConfig(m, pt.endpoint, lines))
 			if err := cmd.Run(); err != nil {
 				t.Fatal(err)
@@ -148,11 +150,29 @@ func TestLiveTransports(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			c, err := launch(ctx, path, d, m)
+			// Without a relay on Windows, as in the app.
+			var opts Options
+			var dials, sockets atomic.Int32
+			if runtime.GOOS == "linux" {
+				opts.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
+					dials.Add(1)
+					var d net.Dialer
+					return d.DialContext(ctx, "tcp", addr)
+				}
+				opts.Listen = func(context.Context) (net.PacketConn, error) {
+					sockets.Add(1)
+					return net.ListenPacket("udp", ":0")
+				}
+			}
+			c, err := launch(ctx, path, d, m, opts)
+			t.Logf("%d connections and %d UDP sockets through the relay", dials.Load(), sockets.Load())
 			if err != nil {
 				t.Fatal(err)
 			}
 			c.Stop()
+			if opts.Dial != nil && dials.Load() == 0 || m == Snowflake && opts.Listen != nil && sockets.Load() == 0 {
+				t.Fatal("Tor went around the relay")
+			}
 		})
 	}
 }

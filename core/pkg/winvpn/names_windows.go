@@ -82,23 +82,57 @@ func (h *nameHedge) watch(ctx context.Context, conn *udpConn, question []byte, a
 	case <-timer.C:
 	}
 	h.broken.Store(time.Now().UnixMilli())
-	if answer := askDirect(ctx, question, servers()); answer != nil {
+	if answer := askDirect(ctx, question, servers(), 53); answer != nil {
 		_, _ = conn.Write(answer)
 	}
 }
 
-// askDirect sends a DNS question over the real network.
-func askDirect(ctx context.Context, question []byte, servers []string) []byte {
+// askDirect sends a DNS question over the real network. Like Windows, it asks
+// the next server too when one does not answer for a second.
+func askDirect(ctx context.Context, question []byte, servers []string, port uint16) []byte {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan []byte, len(servers))
+	asked := 0
 	for _, server := range servers {
 		addr, err := netip.ParseAddr(server)
 		if err != nil {
 			continue
 		}
-		if answer := askServer(ctx, question, netip.AddrPortFrom(addr, 53)); answer != nil {
+		wait := time.Duration(asked) * directNameWait
+		asked++
+		go func() {
+			select {
+			case <-time.After(wait):
+				answers <- askServer(ctx, question, netip.AddrPortFrom(addr, port))
+			case <-ctx.Done():
+				answers <- nil
+			}
+		}()
+	}
+	for range asked {
+		if answer := <-answers; answer != nil {
 			return answer
 		}
 	}
 	return nil
+}
+
+// relayNames answers the questions of conn from the real network.
+func relayNames(ctx context.Context, conn *udpConn, servers func() []string, port uint16) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for {
+		question, err := conn.readDatagram(ctx, true, time.Now().Add(relayIdle))
+		if err != nil {
+			return
+		}
+		go func() {
+			if answer := askDirect(ctx, question, servers(), port); answer != nil {
+				_, _ = conn.Write(answer)
+			}
+		}()
+	}
 }
 
 func askServer(ctx context.Context, question []byte, server netip.AddrPort) []byte {

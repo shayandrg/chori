@@ -65,6 +65,7 @@ class _ChoriConnectAppState extends State<ChoriConnectApp> {
   @override
   void initState() {
     super.initState();
+    DesktopTrayService.instance.windowVisible = !widget.startInTray;
     if (widget.clientOverride == null && kIsDevBuild) {
       unawaited(DesktopTrayService.instance.setDevMode(true));
     }
@@ -78,7 +79,6 @@ class _ChoriConnectAppState extends State<ChoriConnectApp> {
       storage: _storage,
       activationService: widget.clientOverride != null ? null : _activation,
       isMobileOverride: widget.isMobileOverride,
-      startInTray: widget.startInTray,
     );
     return MaterialApp(
       title: kIsDevBuild ? 'chori DEV' : 'chori',
@@ -109,7 +109,6 @@ class HomeScreen extends StatefulWidget {
     this.launcherOverride,
     this.activationService,
     this.isMobileOverride,
-    this.startInTray = false,
   });
 
   final AppStorage storage;
@@ -117,7 +116,6 @@ class HomeScreen extends StatefulWidget {
   final DaemonLauncher? launcherOverride;
   final ActivationService? activationService;
   final bool? isMobileOverride;
-  final bool startInTray;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -149,7 +147,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   EngineStatus _status = const EngineStatus();
   final ValueNotifier<EngineStatus> _statusNotifier =
       ValueNotifier<EngineStatus>(const EngineStatus());
-  late bool _windowVisible = !widget.startInTray;
+  bool _windowVisible = DesktopTrayService.instance.windowVisible;
   bool _dirtyWhileHidden = false;
   ScanProgress _progress = const ScanProgress();
   final ValueNotifier<ScanProgress> _progressNotifier =
@@ -196,11 +194,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _autoPreferredKind = '';
   bool _isFullScan = false;
 
-  /// A full scan has reached WARP, Psiphon, VPN Gate and Tor, which report on
+  /// Scan all or Re-test all has reached WARP, Psiphon, VPN Gate and Tor, which report on
   /// their own.
   bool _scanningExtras = false;
-  int _fullScanRun = 0;
+  int _scanAllRun = 0;
   bool _isRetestingAll = false;
+  bool get _scanningAll => _isFullScan || _isRetestingAll;
 
   /// The one route that is tested again from its own menu.
   ProxyChainItem? _retestingItem;
@@ -209,6 +208,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   ({bool isCdn, bool isFragment, ProxyChainItem item})? _activeConnectedTarget;
   bool _wasConnected = false;
   bool _busyConnecting = false;
+  bool _disconnecting = false;
   bool _connectInFlight = false;
 
   /// What the start of a route with its own tunnel is doing. Null when none is
@@ -225,6 +225,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// The VPN Gate server Connect uses. Null uses the fastest.
   VpnGateRelay? _vpnGateRelay;
   int _inFlightTargetSpeed = 0;
+
+  /// The route and mode that [_connectBridge] is starting now.
+  ({ProxyChainItem item, TunnelMode mode})? _inFlightTarget;
   int _connectEpoch = 0;
   String _connectError = '';
   bool _busyFreeingPort = false;
@@ -243,7 +246,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   TunnelMode? _pendingConnectMode;
   bool _pendingConnectDirect = false;
 
-  String _searchQuery = '';
   ChainSortMode _sortMode = ChainSortMode.fastest;
 
   AppSettingsData _settings = const AppSettingsData();
@@ -427,7 +429,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  Future<void> _cleanupCoreAndTray({bool restarting = false}) async {
+  Future<void> _shutdownCore({bool restarting = false}) async {
     if (_client != null) {
       if (Platform.isLinux) {
         try {
@@ -461,10 +463,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         } catch (_) {}
       }
     }
-
-    try {
-      await DesktopTrayService.instance.removeTrayIcon();
-    } catch (_) {}
   }
 
   /// With [restarting], a VPN session leaves apps blocked until the new copy
@@ -496,7 +494,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _shutdownStatus = 'Cleaning up network & proxy...';
       });
     }
-    await _cleanupCoreAndTray(restarting: restarting);
+    await _shutdownCore(restarting: restarting);
+    await DesktopTrayService.instance.removeTrayIcon();
 
     _disposed = true;
     await _stopLinuxTunnel();
@@ -506,20 +505,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   static const _tile = MethodChannel('dev.choriconnect/tile');
 
+  /// Does what a tap on the tile asked for while the app was closed.
   Future<bool> _checkTile() async {
-    if (await _tile.invokeMethod<bool>('consume') != true) return false;
-    await _toggleFromTile();
+    final turnOn = await _tile.invokeMethod<bool>('consume');
+    if (turnOn == null || turnOn && _status.connected) return false;
+    await _switchFromTile(turnOn);
     return true;
   }
 
-  Future<void> _toggleFromTile() async {
+  /// The VPN service can change state without the app, so a tap says which
+  /// state it wants.
+  Future<void> _switchFromTile(bool turnOn) async {
     if (!mounted || _disposed || _shuttingDown || _busyConnecting ||
         _status.connecting) return;
-    await _toggleConnect();
+    if (!turnOn) {
+      await _disconnect();
+    } else if (_status.connected) {
+      _syncTrayState();
+    } else {
+      await _toggleConnect();
+    }
   }
 
-  void _syncTrayState() {
-    if (_shuttingDown) return;
+  void _syncTrayState({bool closing = false}) {
+    if (_shuttingDown && !closing) return;
     if (Platform.isAndroid && !_initializing) {
       unawaited(_tile.invokeMethod<void>('state', {
         'connected': _status.connected,
@@ -558,7 +567,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ? _selectedMode
         : _status.mode;
     final state = switch (light) {
-      LightStatus.off => 'Not connected',
+      LightStatus.off => _disconnecting ? 'Disconnecting' : 'Not connected',
       LightStatus.finding => _busyConnecting ? 'Connecting' : 'Finding a route',
       LightStatus.blocked => 'Traffic blocked',
       LightStatus.on => '${activeMode.label}\n$speeds',
@@ -1226,10 +1235,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _maybeAutoConnectOrSwitchDuringScan();
         },
         onChainsSnapshot: (list) {
-          if (!mounted || list.isEmpty) return;
+          if (!mounted) return;
           _chains
             ..clear()
             ..addAll(list);
+          _invalidateBridgeCaches();
           for (final item in list) {
             final savedIdx = _savedChains.indexWhere(
               (c) => c.hop.id == item.hop.id,
@@ -1251,11 +1261,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           }
-          _selectedChain ??= _savedChains.isNotEmpty
-              ? _savedChains.first
-              : _chains.first;
-          _bridgeScannedAt = DateTime.now().millisecondsSinceEpoch;
-          _invalidateBridgeCaches();
+          final picked = _selectedChain?.hop.id;
+          if (picked == null ||
+              !_status.connected &&
+                  !_isChainSaved(picked) &&
+                  !list.any((c) => c.hop.id == picked)) {
+            _selectedChain = _firstAvailableBridge();
+          }
+          if (list.isNotEmpty) _bridgeScannedAt = _lastTestedAt(list);
           _scheduleUiRefresh(coalesce: _chains.length > 1);
           _schedulePersistState();
           _maybeAutoConnectOrSwitchDuringScan();
@@ -1349,10 +1362,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _maybeAutoConnectOrSwitchDuringScan();
         },
         onCdnSnapshot: (list) {
-          if (!mounted || list.isEmpty) return;
+          if (!mounted) return;
           _cdnItems
             ..clear()
             ..addAll(list);
+          _invalidateCdnCaches();
           for (final item in list) {
             final savedIdx = _savedCdnItems.indexWhere(
               (c) => c.hop.id == item.hop.id,
@@ -1374,11 +1388,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           }
-          _selectedCdn ??= _savedCdnItems.isNotEmpty
-              ? _savedCdnItems.first
-              : _cdnItems.first;
-          _cdnScannedAt = DateTime.now().millisecondsSinceEpoch;
-          _invalidateCdnCaches();
+          final picked = _selectedCdn?.hop.id;
+          if (picked == null ||
+              !_status.connected &&
+                  !_isCdnSaved(picked) &&
+                  !list.any((c) => c.hop.id == picked)) {
+            _selectedCdn = _firstAvailableCdn();
+          }
+          if (list.isNotEmpty) _cdnScannedAt = _lastTestedAt(list);
           _scheduleUiRefresh(coalesce: _cdnItems.length > 1);
           _schedulePersistState();
           _maybeAutoConnectOrSwitchDuringScan();
@@ -1474,10 +1491,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _maybeAutoConnectOrSwitchDuringScan();
         },
         onFragmentSnapshot: (list) {
-          if (!mounted || list.isEmpty) return;
+          if (!mounted) return;
           _fragmentItems
             ..clear()
             ..addAll(list);
+          _invalidateFragCaches();
           for (final item in list) {
             final savedIdx = _savedFragmentItems.indexWhere(
               (c) => c.hop.id == item.hop.id,
@@ -1499,20 +1517,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
             }
           }
-          _selectedFragment ??= _savedFragmentItems.isNotEmpty
-              ? _savedFragmentItems.first
-              : _fragmentItems.first;
-          _fragmentScannedAt = DateTime.now().millisecondsSinceEpoch;
-          _invalidateFragCaches();
+          final picked = _selectedFragment?.hop.id;
+          if (picked == null ||
+              !_status.connected &&
+                  !_isFragmentSaved(picked) &&
+                  !list.any((c) => c.hop.id == picked)) {
+            _selectedFragment = _firstAvailableFragment();
+          }
+          if (list.isNotEmpty) _fragmentScannedAt = _lastTestedAt(list);
           _scheduleUiRefresh(coalesce: _fragmentItems.length > 1);
           _schedulePersistState();
           _maybeAutoConnectOrSwitchDuringScan();
         },
-        onTorScan: (progress) {
-          if (mounted && _torScanPending) {
-            setState(() => _torProgress = progress);
-          }
-        },
+        onTorScan: _handleTorScan,
         onConnectStage: _handleConnectStage,
         onWarpTest: _handleWarpTest,
         onVpnGateTest: _handleVpnGateTest,
@@ -1553,13 +1570,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (wasRunning && !p.running) {
             _retestingItem = null;
             if (_isRetestingAll && _retestAllStage == 3) {
-              _isRetestingAll = false;
-              if (p.phase != 'stopped' && p.phase != 'error') {
-                _allScannedAt = DateTime.now().millisecondsSinceEpoch;
-              }
-              _scheduleUiRefresh();
-              if (p.phase != 'stopped') {
-                _maybeSwitchAutoToFasterAfterScan();
+              if (p.phase == 'stopped') {
+                _isRetestingAll = false;
+                _scheduleUiRefresh();
+              } else {
+                unawaited(_retestManagedRoutes(failed: p.phase == 'error'));
               }
             }
             _persistState();
@@ -1673,26 +1688,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (mounted) {
           unawaited(_findExitCountry(mainInfo.address));
           setState(() {
-            _progress = ScanProgress(
-              phase: _progress.phase,
-              message: _progress.message,
-              error: _progress.error,
-              totalRaw: _progress.totalRaw,
-              totalParsed: _progress.totalParsed,
-              totalUnique: _progress.totalUnique,
-              tcpChecked: _progress.tcpChecked,
-              tcpAlive: _progress.tcpAlive,
-              pingChecked: _progress.pingChecked,
-              pingHealthy: _progress.pingHealthy,
-              chainChecked: _progress.chainChecked,
-              chainHealthy: _progress.chainHealthy,
-              speedChecked: _progress.speedChecked,
-              speedHealthy: _progress.speedHealthy,
-              directSpeedBytesPerSec: _progress.directSpeedBytesPerSec,
-              elapsedMs: _progress.elapsedMs,
-              running: _progress.running,
-              mainConfigRemark: mainInfo.remark,
-            );
+            _progress = _progress.withRemark(mainInfo.remark);
             _progressNotifier.value = _progress;
           });
         }
@@ -1708,7 +1704,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       if (Platform.isAndroid) {
         _tile.setMethodCallHandler((call) async {
-          if (call.method == 'toggle') await _toggleFromTile();
+          if (call.method == 'toggle') {
+            await _switchFromTile(call.arguments as bool);
+          }
           if (call.method == 'checkPending') await _checkTile();
         });
         if (await _checkTile() || !mounted) return;
@@ -1717,7 +1715,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _liftBlockOutsideVpn();
       if (!mounted) return;
       if (saved.wasConnected && !st.connected) {
-        await _resumeConnection(saved.selectedMode);
+        await _resumeConnection();
       } else {
         await _reconcileProxy(
           st.connected && st.mode == TunnelMode.systemProxy,
@@ -1736,17 +1734,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// A reconnected event stream repeats old results, so "now" would be wrong.
+  static int _lastTestedAt(List<ProxyChainItem> items) =>
+      items.fold(0, (last, item) => math.max(last, item.testedAt));
+
   Future<void> _startScan({List<ProxyChainItem> items = const []}) async {
     if (_client == null) return;
     final bool isRetest = items.isNotEmpty;
     setState(() {
-      _chains.clear();
-      _bridgeScannedAt = 0;
-      _invalidateBridgeCaches();
-      if (!_status.connected) {
-        final selected = _selectedChain;
-        if (selected == null || !_isChainSaved(selected.hop.id)) {
-          _selectedChain = _savedChains.isNotEmpty ? _savedChains.first : null;
+      if (!isRetest) {
+        _chains.clear();
+        _bridgeScannedAt = 0;
+        _invalidateBridgeCaches();
+        if (!_status.connected) {
+          final selected = _selectedChain;
+          if (selected == null || !_isChainSaved(selected.hop.id)) {
+            _selectedChain = _savedChains.isNotEmpty ? _savedChains.first : null;
+          }
         }
       }
       _connectError = '';
@@ -1800,15 +1804,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_client == null) return;
     final bool isRetest = items.isNotEmpty;
     setState(() {
-      _cdnItems.clear();
-      _cdnScannedAt = 0;
-      _invalidateCdnCaches();
-      if (!_status.connected) {
-        final selected = _selectedCdn;
-        if (selected == null || !_isCdnSaved(selected.hop.id)) {
-          _selectedCdn = _savedCdnItems.isNotEmpty
-              ? _savedCdnItems.first
-              : null;
+      if (!isRetest) {
+        _cdnItems.clear();
+        _cdnScannedAt = 0;
+        _invalidateCdnCaches();
+        if (!_status.connected) {
+          final selected = _selectedCdn;
+          if (selected == null || !_isCdnSaved(selected.hop.id)) {
+            _selectedCdn = _savedCdnItems.isNotEmpty
+                ? _savedCdnItems.first
+                : null;
+          }
         }
       }
       _connectError = '';
@@ -1859,15 +1865,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_client == null) return;
     final bool isRetest = items.isNotEmpty;
     setState(() {
-      _fragmentItems.clear();
-      _fragmentScannedAt = 0;
-      _invalidateFragCaches();
-      if (!_status.connected) {
-        final selected = _selectedFragment;
-        if (selected == null || !_isFragmentSaved(selected.hop.id)) {
-          _selectedFragment = _savedFragmentItems.isNotEmpty
-              ? _savedFragmentItems.first
-              : null;
+      if (!isRetest) {
+        _fragmentItems.clear();
+        _fragmentScannedAt = 0;
+        _invalidateFragCaches();
+        if (!_status.connected) {
+          final selected = _selectedFragment;
+          if (selected == null || !_isFragmentSaved(selected.hop.id)) {
+            _selectedFragment = _savedFragmentItems.isNotEmpty
+                ? _savedFragmentItems.first
+                : null;
+          }
         }
       }
       _connectError = '';
@@ -1989,10 +1997,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _retestingItem = null;
         _savedProgress = ScanProgress(phase: 'error', error: e.toString());
         _savedProgressNotifier.value = _savedProgress;
-        if (_isRetestingAll && _retestAllStage == 3) {
-          _isRetestingAll = false;
-        }
       });
+      if (_isRetestingAll && _retestAllStage == 3) {
+        unawaited(_retestManagedRoutes(failed: true));
+      }
     }
   }
 
@@ -2030,8 +2038,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _retestAll() async {
     if (_client == null) return;
+    _scanAllRun++;
     setState(() {
       _isFullScan = false;
+      _scanningExtras = false;
       _isRetestingAll = true;
       _autoConnectAfterFullScan = false;
       _connectError = '';
@@ -2073,14 +2083,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
     }
-    if (mounted) {
-      setState(() {
-        _isRetestingAll = false;
-        _allScannedAt = DateTime.now().millisecondsSinceEpoch;
-      });
-      _persistState();
-      _maybeSwitchAutoToFasterAfterScan();
-    }
+    await _retestManagedRoutes(failed: false);
+  }
+
+  Future<bool> _retestManagedRoutes({required bool failed}) {
+    // A repeated state of an earlier stage must not start these twice.
+    _retestAllStage = 4;
+    return _scanManagedRoutes(failed: failed);
   }
 
   /// Takes a route off the scanned and saved lists. If it is in use,
@@ -2119,7 +2128,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _invalidateAllListCaches();
     });
     _persistState();
-    unawaited(_client?.forgetRoute(id).catchError((_) {}));
+    unawaited(_client?.forgetRoutes([id]).catchError((_) {}));
     if (inUse) unawaited(_disconnect());
   }
 
@@ -2132,8 +2141,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _persistState();
     if (inUse) unawaited(_disconnect());
   }
-
-  void _clearBridges() => _clearScanned(bridge: true);
 
   /// Saved routes survive. If the connected route is cleared, disconnects.
   void _clearScanned({
@@ -2149,6 +2156,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             : _activeStatusIsCdn
             ? cdn && !_isCdnSaved(activeId)
             : bridge && !_isChainSaved(activeId));
+    final cleared = [
+      if (cdn) ..._cdnItems,
+      if (fragment) ..._fragmentItems,
+      if (bridge) ..._chains,
+    ];
     setState(() {
       if (cdn) {
         _cdnItems.clear();
@@ -2180,35 +2192,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _invalidateAllListCaches();
     });
     _persistState();
+    if (cleared.isNotEmpty) {
+      final ids = [for (final item in cleared) item.hop.id];
+      unawaited(_client?.forgetRoutes(ids).catchError((_) {}));
+    }
     if (activeCleared) unawaited(_disconnect());
-  }
-
-  void _clearSaved() {
-    setState(() {
-      _savedCdnItems.clear();
-      _savedFragmentItems.clear();
-      _savedChains.clear();
-      _invalidateAllListCaches();
-      _savedProgress = const ScanProgress();
-      _savedProgressNotifier.value = _savedProgress;
-      if (!_status.connected) {
-        if (_selectedCdn != null &&
-            !_cdnItems.any((c) => c.hop.id == _selectedCdn!.hop.id)) {
-          _selectedCdn = _cdnItems.isNotEmpty ? _cdnItems.first : null;
-        }
-        if (_selectedFragment != null &&
-            !_fragmentItems.any((f) => f.hop.id == _selectedFragment!.hop.id)) {
-          _selectedFragment = _fragmentItems.isNotEmpty
-              ? _fragmentItems.first
-              : null;
-        }
-        if (_selectedChain != null &&
-            !_chains.any((b) => b.hop.id == _selectedChain!.hop.id)) {
-          _selectedChain = _chains.isNotEmpty ? _chains.first : null;
-        }
-      }
-    });
-    _persistState();
   }
 
   void _clearAll() {
@@ -2225,7 +2213,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _startFullScan({bool autoConnect = false}) async {
     if (_client == null) return;
-    _fullScanRun++;
+    _scanAllRun++;
     setState(() {
       _isFullScan = true;
       _scanningExtras = false;
@@ -2234,79 +2222,88 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _autoPreferredKind = '';
       _connectError = '';
     });
-    await _startDirectSpeedTest();
+    // A speed test that already runs is the first stage too.
+    if (!_directSpeed.running) await _startDirectSpeedTest();
   }
 
-  void _onFullScanBridgesDone(String phase) {
+  Future<void> _onFullScanBridgesDone(String phase) async {
     final bool connectNext = _autoConnectAfterFullScan;
     _autoConnectAfterFullScan = false;
-    if (phase != 'stopped' && !connectNext) {
-      unawaited(_scanManagedRoutes(bridgesFailed: phase == 'error'));
+    if (phase == 'stopped') {
+      _isFullScan = false;
+      _persistState();
+      _scheduleUiRefresh();
       return;
     }
-    _isFullScan = false;
-    if (phase != 'stopped' && phase != 'error') {
-      _allScannedAt = DateTime.now().millisecondsSinceEpoch;
-    }
-    _persistState();
-    _scheduleUiRefresh();
-    if (phase == 'stopped') return;
-    if (_status.connected || _connectInFlight) {
-      _maybeSwitchAutoToFasterAfterScan();
-      return;
-    }
+    // A repeated state of the bridge scan must not start the rest twice.
+    _scanningExtras = true;
+    final int run = _scanAllRun;
     final target = _effectiveTarget;
-    if (target != null) {
-      unawaited(
-        _connectBridge(
+    if (connectNext) {
+      if (_status.connected || _connectInFlight) {
+        _maybeSwitchAutoToFasterAfterScan();
+      } else if (target != null) {
+        await _connectBridge(
           target.item,
           _selectedMode,
           direct: target.isCdn || target.isFragment,
-        ),
-      );
-    } else {
+        );
+      }
+      if (!mounted || run != _scanAllRun || !_isFullScan) return;
+    }
+    final bool finished = await _scanManagedRoutes(failed: phase == 'error');
+    if (finished &&
+        connectNext &&
+        !_status.connected &&
+        !_connectInFlight &&
+        _effectiveTarget == null) {
       _connectError =
           'No working CDN, Fragment, or Bridge endpoints found during scan.';
       _scheduleUiRefresh();
     }
   }
 
-  /// The slow end of a full scan: each can take minutes on a blocked network.
-  Future<void> _scanManagedRoutes({required bool bridgesFailed}) async {
-    final int run = _fullScanRun;
+  /// The slow end of Scan all and Re-test all: each can take minutes on a blocked network.
+  /// Returns false if it was stopped.
+  Future<bool> _scanManagedRoutes({required bool failed}) async {
+    final int run = _scanAllRun;
     bool stopped() =>
-        !mounted || _disposed || !_isFullScan || run != _fullScanRun;
+        !mounted || _disposed || !_scanningAll || run != _scanAllRun;
     Future<void> connectSettled() async {
-      while (!stopped() && _connectInFlight) {
+      while (!stopped() && (_connectInFlight || _disconnecting)) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       }
     }
+    (int, int) session() => (_connectEpoch, _status.connectedAtMs);
 
     _scanningExtras = true;
-    await connectSettled();
-    if (stopped()) return;
-    await _testWarp(inFullScan: true);
-    await connectSettled();
-    if (stopped()) return;
-    await _testPsiphon(inFullScan: true);
-    await connectSettled();
-    if (stopped()) return;
-    await _testVpnGate(inFullScan: true);
-    if (Platform.isWindows) {
-      await connectSettled();
-      if (stopped()) return;
-      await _scanTor(inFullScan: true);
+    for (final test in [
+      _testWarp,
+      _testPsiphon,
+      _testVpnGate,
+      if (shipsTor) _scanTor,
+    ]) {
+      // Connecting or disconnecting cuts a test short, so it gets one more go.
+      for (var go = 0; go < 2; go++) {
+        await connectSettled();
+        if (stopped()) return false;
+        final before = session();
+        await test(inScanAll: true);
+        if (!_connectInFlight && !_disconnecting && before == session()) break;
+      }
     }
-    if (stopped()) return;
+    if (stopped()) return false;
     setState(() {
       _isFullScan = false;
+      _isRetestingAll = false;
       _scanningExtras = false;
-      if (!bridgesFailed) {
+      if (!failed) {
         _allScannedAt = DateTime.now().millisecondsSinceEpoch;
       }
     });
     _persistState();
     _maybeSwitchAutoToFasterAfterScan();
+    return true;
   }
 
   Future<void> _stopScan() async {
@@ -2485,6 +2482,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (service == null || current == null) return null;
     try {
       final fresh = await service.checkStatus(current.code);
+      if (!identical(current, ActiveConfigs.current)) return null;
       ActiveConfigs.disabled = false;
       final linksChanged = !fresh.sameLinks(current);
       final accountChanged = fresh.name != current.name ||
@@ -2554,6 +2552,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _status.killSwitchLocked != st.killSwitchLocked ||
         _status.isElevated != st.isElevated ||
         _status.error != st.error;
+    _dropBlockError(st);
     _status = st;
     _keepLastCircuit(st);
     if (structuralChange && _homeCountry.isEmpty && _client != null) {
@@ -2568,9 +2567,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _connectedAndroidTunSignature = null;
     }
     if (recovered) _wasConnected = true;
-    if (!droppedToLock && _connectError.contains('direct leaks')) {
-      _connectError = '';
-    }
     if (droppedToLock) {
       // A lost VPN keeps apps blocked, so the next launch must reconnect too.
       _wasConnected = st.mode == TunnelMode.tun;
@@ -2588,6 +2584,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _persistState();
     }
     _syncTrayState();
+  }
+
+  /// Removes the reason for a block that is over in [next].
+  void _dropBlockError(EngineStatus next) {
+    if (!next.connected && next.killSwitchLocked) return;
+    if (_connectError.contains('direct leaks') ||
+        _status.killSwitchLocked && _connectError == _status.error) {
+      _connectError = '';
+    }
   }
 
   /// Remembers the Tor circuit in use, so that the Routes page still shows it
@@ -2617,6 +2622,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// For when the core is gone, because nothing will report their end.
+  void _dropRunningTests() {
+    _scanAllRun++;
+    _isFullScan = false;
+    _scanningExtras = false;
+    _isRetestingAll = false;
+    _autoConnectAfterFullScan = false;
+    _retestingItem = null;
+    if (_progress.running) {
+      _progress = ScanProgress(mainConfigRemark: _progress.mainConfigRemark);
+      _progressNotifier.value = _progress;
+    }
+    if (_cdnProgress.running) {
+      _cdnProgressNotifier.value = _cdnProgress = const ScanProgress();
+    }
+    if (_fragmentProgress.running) {
+      _fragmentProgressNotifier.value = _fragmentProgress =
+          const ScanProgress();
+    }
+    if (_savedProgress.running) {
+      _savedProgressNotifier.value = _savedProgress = const ScanProgress();
+    }
+    if (_directSpeed.running) {
+      _directSpeed = DirectSpeedStatus(
+        speedBytesPerSec: _directSpeed.speedBytesPerSec,
+        testedAt: _directSpeed.testedAt,
+      );
+    }
+  }
+
   bool _reviving = false;
 
   /// Replaces a core that died. After a VPN session the block it left behind
@@ -2624,13 +2659,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _reviveCore({bool tunnel = false}) async {
     if (!mounted || _disposed || _shuttingDown) return;
     if (tunnel ? _linuxTunClient == null : _reviving) return;
-    final resume = _wasConnected;
+    final resume = _wasConnected && !_disconnecting;
     final wasVpn = _status.mode == TunnelMode.tun &&
         (_status.connected || _status.killSwitchLocked);
     final selectedOnly = wasVpn &&
         Platform.isWindows &&
         _selectedMode == TunnelMode.selectedApps;
-    final interrupted = _connectInFlight && !resume;
+    final interrupted =
+        (_connectInFlight || _autoConnectAfterFullScan) && !resume;
     final epoch = ++_connectEpoch;
     if (tunnel) {
       _linuxTunClient?.dispose();
@@ -2638,6 +2674,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _linuxTunLost = true;
     } else {
       _reviving = true;
+      _dropRunningTests();
     }
     if (tunnel || !Platform.isLinux || !wasVpn) {
       _handleStatus(
@@ -2669,6 +2706,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _reviving = false;
       if (_disposed || _shuttingDown) return _launcher.stop();
       try {
+        await _linuxTunClient?.shareMarkerWith(_client!);
         await _client!.setGeoDataConfig(_settings.geoDataConfig);
         if (_linuxTunClient == null && !_linuxTunLost) {
           _handleStatus(await _client!.getStatus());
@@ -2684,17 +2722,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     await _liftBlockOutsideVpn();
     if (resume && _connectEpoch == epoch) {
-      await _resumeConnection(_selectedMode);
+      await _resumeConnection();
     }
   }
 
   /// Reconnects after a restart. While a lost VPN keeps apps blocked, it tries
   /// again until it works or the user steps in.
-  Future<void> _resumeConnection(TunnelMode mode) async {
+  Future<void> _resumeConnection() async {
     await _reconcileProxy(
-      mode == TunnelMode.systemProxy && _effectiveTarget != null,
+      _selectedMode == TunnelMode.systemProxy && _effectiveTarget != null,
     );
-    await _retryWhileBlocked(mode);
+    await _retryWhileBlocked();
     if (!mounted || _disposed || _shuttingDown) return;
     if (!_status.connected || _status.mode != TunnelMode.systemProxy) {
       await _reconcileProxy(false);
@@ -2710,14 +2748,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _retryWhileBlocked(TunnelMode mode) async {
+  Future<void> _retryWhileBlocked() async {
     final epoch = _connectEpoch;
     for (var wait = 2; ; wait = math.min(wait * 2, 30)) {
       final target = _effectiveTarget;
       if (target != null && !_connectInFlight && !_status.connected) {
         await _connectBridge(
           target.item,
-          mode,
+          _selectedMode,
           direct: target.isCdn || target.isFragment,
         );
       }
@@ -2752,8 +2790,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final client = _linuxTunClient;
     if (client == null) return;
-    await client.shutdown(keepBlock: keepBlock);
-    _linuxTunLost = false;
+    try {
+      await client.shutdown(keepBlock: keepBlock);
+      _linuxTunLost = false;
+    } catch (_) {
+      // A stuck service must not stay, or it answers the next connect. A new
+      // one then removes what it left behind.
+      await _stopLinuxTunnel();
+      if (keepBlock || _linuxTunLost) rethrow;
+      _linuxTunLost = true;
+      return _releaseLinuxTunnel();
+    }
     await _stopLinuxTunnel();
   }
 
@@ -2781,6 +2828,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         throw StateError('Tunnel connection cancelled');
       }
       await client.setGeoDataConfig(_settings.geoDataConfig);
+      await client.shareMarkerWith(_client!);
       if (_status.connected) await _client!.disconnect();
       if (_disposed || epoch != _connectEpoch) {
         throw StateError('Tunnel connection cancelled');
@@ -2797,6 +2845,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onConnectStage: _handleConnectStage,
         onWarpTest: _handleWarpTest,
         onVpnGateTest: _handleVpnGateTest,
+        onTorScan: _handleTorScan,
         onError: (error) {
           if (_linuxTunClient != client || !mounted) return;
           _connectError = 'Tunnel event stream error: $error';
@@ -2824,6 +2873,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() => _warpTests = _warpTests.update(results, testing));
   }
 
+  void _handleTorScan(TorScanProgress progress) {
+    if (!mounted || !_torScanPending) return;
+    setState(() => _torProgress = progress);
+  }
+
   void _handleVpnGateTest(VpnGateTests tests) {
     if (!mounted || !_vpnGateTests.running) return;
     setState(() => _vpnGateTests = _vpnGateTests.update(tests));
@@ -2845,7 +2899,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ProxyChainItem? rollbackChain,
     TunnelMode? rollbackMode,
   }) async {
-    if (_client == null) return;
+    if (_client == null || _disconnecting) return;
     if (_connectInFlight) {
       _pendingConnectChain = target;
       _pendingConnectMode = mode;
@@ -2870,6 +2924,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final int startEpoch = _connectEpoch;
 
     while (true) {
+      bool switched = false;
       final routing = _settings.routing.forMode(nextMode, _selectedApps);
       final String? androidTunSig =
           (Platform.isAndroid && nextMode != TunnelMode.localProxy)
@@ -2886,6 +2941,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           nextTarget.torMethod.isEmpty &&
           _activeTor == null;
       _connectInFlight = true;
+      _inFlightTarget = (item: nextTarget, mode: nextMode);
       _inFlightTargetSpeed = nextTarget.speedBytesPerSec;
       if (!isHotSwap || nextTarget.isTor || nextTarget.hasHelper) {
         setState(() {
@@ -3049,6 +3105,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _pendingConnectChain == null;
         _statusNotifier.value = st;
         setState(() {
+          // Linux reports a leftover block only once the connect has begun.
+          _dropBlockError(st);
           _status = st;
           if (otherServer && _vpnGateRelay != null) _vpnGateRelay = used;
           if (st.connected) {
@@ -3074,16 +3132,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } else {
             _activeConnectedTarget = null;
           }
-          if (nextDirect) {
-            if (nextTarget.isFragment) {
-              _selectedFragment = nextTarget;
-            } else {
-              _selectedCdn = nextTarget;
+          // A newer pick is connected next, so it stays selected.
+          if (_pendingConnectChain == null) {
+            if (nextDirect) {
+              if (nextTarget.isFragment) {
+                _selectedFragment = nextTarget;
+              } else {
+                _selectedCdn = nextTarget;
+              }
+            } else if (!nextTarget.isTor && !nextTarget.hasHelper) {
+              _selectedChain = nextTarget;
             }
-          } else if (!nextTarget.isTor && !nextTarget.hasHelper) {
-            _selectedChain = nextTarget;
+            _selectedMode = nextMode;
           }
-          _selectedMode = nextMode;
+          switched = st.connected;
           _wasConnected = st.connected;
           _lastFailedConnect = null;
         });
@@ -3207,7 +3269,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _connectEpoch == startEpoch) {
         final cur = _effectiveTarget;
         prevChain = cur?.item ?? _selectedChain;
-        prevMode = _selectedMode;
+        prevMode = switched ? nextMode : _selectedMode;
         nextTarget = queuedChain;
         nextMode = queuedMode;
         nextDirect = queuedDirect;
@@ -3450,6 +3512,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _disconnect() async {
+    if (_disconnecting) return;
     _connectEpoch++;
     _autoConnectAfterFullScan = false;
     _pendingConnectChain = null;
@@ -3457,6 +3520,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _pendingConnectDirect = false;
     setState(() {
       _busyConnecting = true;
+      _disconnecting = true;
       _clearConnectErrorLocked();
     });
     _routingUiTick.value++;
@@ -3480,10 +3544,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _activeConnectedTarget = null;
         _wasConnected = false;
         _busyConnecting = false;
+        _disconnecting = false;
       });
       _persistState();
       _syncTrayState();
     } catch (e) {
+      _disconnecting = false;
       if (!mounted) return;
       setState(() {
         _busyConnecting = false;
@@ -3493,19 +3559,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// A route is up or on its way, so a new pick has to replace it.
+  bool get _sessionLive =>
+      !_disconnecting && (_status.connected || _connectInFlight);
+
+  /// Whether the session ends up on [item] without another switch.
+  bool _headedFor(ProxyChainItem item) {
+    final starting = _inFlightTarget;
+    if (_connectInFlight && starting != null) {
+      return _pendingConnectChain == null &&
+          starting.mode == _selectedMode &&
+          starting.item.hop.id == item.hop.id &&
+          starting.item.variant == item.variant;
+    }
+    return _status.activeChainId == item.hop.id &&
+        (item.warpVariant.isEmpty ||
+            item.warpVariant == _status.warpRoute?.variant) &&
+        (!item.relayPicked || item.variant == _status.vpnGateRelay?.id);
+  }
+
   Future<void> _toggleConnect() async {
     if (_client == null) return;
     if (_status.connected) {
       await _disconnect();
     } else if (_torScanPending && !_isFullScan) {
-      await _cancelTorScan();
+      await (_isRetestingAll ? _stopScan() : _cancelTorScan());
     } else if (_progress.running ||
         _cdnProgress.running ||
         _fragmentProgress.running ||
-        _directSpeed.running ||
-        _savedProgress.running ||
-        _isFullScan ||
-        _isRetestingAll) {
+        _isFullScan) {
       await _stopScan();
       if (mounted) setState(() {});
     } else {
@@ -3522,8 +3604,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           return;
         }
         setState(() => _busyConnecting = false);
+        if (_isRetestingAll) await _stopScan();
         await _startFullScan(autoConnect: true);
         return;
+      }
+      // The button still says Connect during these, so it also connects.
+      if (_directSpeed.running || _savedProgress.running || _isRetestingAll) {
+        await _stopScan();
+        if (!mounted || _disposed) return;
       }
       await _connectBridge(
         target.item,
@@ -3533,12 +3621,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _scanTor({bool inFullScan = false}) async {
-    final client = _client;
+  Future<void> _scanTor({bool inScanAll = false}) async {
+    final client = _linuxTunClient ?? _client;
     if (client == null ||
         _connectInFlight ||
         _torScanPending ||
-        (_anyRouteScanRunning && !inFullScan) ||
+        (_anyRouteScanRunning && !inScanAll) ||
         _directSpeed.running) {
       return;
     }
@@ -3588,16 +3676,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ? RouteMode.vpnGate
       : RouteMode.psiphon;
 
-  bool _canTestRoute({required bool inFullScan}) =>
+  bool _canTestRoute({required bool inScanAll}) =>
       !_connectInFlight &&
       !_routeTestRunning &&
       !_torScanPending &&
-      (inFullScan || !_anyRouteScanRunning) &&
+      (inScanAll || !_anyRouteScanRunning) &&
       !_directSpeed.running;
 
-  Future<void> _testPsiphon({bool inFullScan = false}) async {
+  Future<void> _testPsiphon({bool inScanAll = false}) async {
     final client = _linuxTunClient ?? _client;
-    if (client == null || !_canTestRoute(inFullScan: inFullScan)) return;
+    if (client == null || !_canTestRoute(inScanAll: inScanAll)) return;
     final last = _psiphonTest;
     setState(() => _psiphonTest = last.withStage(''));
     var next = last;
@@ -3621,9 +3709,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _testWarp({bool inFullScan = false}) async {
+  Future<void> _testWarp({bool inScanAll = false}) async {
     final client = _linuxTunClient ?? _client;
-    if (client == null || !_canTestRoute(inFullScan: inFullScan)) return;
+    if (client == null || !_canTestRoute(inScanAll: inScanAll)) return;
     setState(() => _warpTests = _warpTests.start());
     var error = '';
     try {
@@ -3643,9 +3731,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _testVpnGate({bool inFullScan = false}) async {
+  Future<void> _testVpnGate({bool inScanAll = false}) async {
     final client = _linuxTunClient ?? _client;
-    if (client == null || !_canTestRoute(inFullScan: inFullScan)) return;
+    if (client == null || !_canTestRoute(inScanAll: inScanAll)) return;
     setState(() => _vpnGateTests = _vpnGateTests.start());
     var next = _vpnGateTests.stop();
     try {
@@ -3672,7 +3760,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Tests one WARP variant or VPN Gate server again, over the address it had.
   Future<void> _retestHelper(ProxyChainItem item) async {
     final client = _linuxTunClient ?? _client;
-    if (client == null || !_canTestRoute(inFullScan: false)) return;
+    if (client == null || !_canTestRoute(inScanAll: false)) return;
     setState(() => _retestingItem = item);
     var error = '';
     try {
@@ -3715,7 +3803,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _cancelTorScan() async {
     try {
-      await _client?.stopTorScan();
+      await (_linuxTunClient ?? _client)?.stopTorScan();
     } catch (e) {
       if (mounted) setState(() => _connectError = e.toString());
     }
@@ -3777,11 +3865,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     _persistState();
 
-    final String activeId = _status.activeChainId.isNotEmpty
-        ? _status.activeChainId
-        : (prevTarget?.item.hop.id ?? '');
-    if (_status.connected &&
-        (activeId != item.hop.id || _activeStatusIsDirect)) {
+    if (_sessionLive && !_headedFor(item)) {
       await _connectBridge(
         item,
         _selectedMode,
@@ -3804,10 +3888,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     _persistState();
 
-    final String activeId = _status.activeChainId.isNotEmpty
-        ? _status.activeChainId
-        : (prevTarget?.item.hop.id ?? '');
-    if (_status.connected && (activeId != item.hop.id || !_activeStatusIsCdn)) {
+    if (_sessionLive && !_headedFor(item)) {
       await _connectBridge(
         item,
         _selectedMode,
@@ -3830,11 +3911,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     _persistState();
 
-    final String activeId = _status.activeChainId.isNotEmpty
-        ? _status.activeChainId
-        : (prevTarget?.item.hop.id ?? '');
-    if (_status.connected &&
-        (activeId != item.hop.id || !_activeStatusIsFragment)) {
+    if (_sessionLive && !_headedFor(item)) {
       await _connectBridge(
         item,
         _selectedMode,
@@ -3870,15 +3947,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             item: _vpnGateTests.route(vpnGateRelay),
           )
         : _effectiveTarget;
-    if (_status.connected && nextTarget != null) {
+    if (_sessionLive && nextTarget != null) {
       final bool nextDirect = nextTarget.isCdn || nextTarget.isFragment;
-      if (nextTarget.item.hop.id != _status.activeChainId ||
-          nextTarget.isCdn != _activeStatusIsCdn ||
-          nextTarget.isFragment != _activeStatusIsFragment ||
-          (nextTarget.item.warpVariant.isNotEmpty &&
-              nextTarget.item.warpVariant != _status.warpRoute?.variant) ||
-          (vpnGateRelay != null &&
-              vpnGateRelay.id != _status.vpnGateRelay?.id)) {
+      if (!_headedFor(nextTarget.item)) {
         await _connectBridge(
           nextTarget.item,
           _selectedMode,
@@ -3903,7 +3974,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted || _disposed) return;
 
     final target = _effectiveTarget;
-    if (_status.connected && prevMode != mode && target != null) {
+    if (_sessionLive && prevMode != mode && target != null) {
       await _connectBridge(
         target.item,
         mode,
@@ -4098,7 +4169,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _saveStateNow().timeout(const Duration(seconds: 2));
     } catch (_) {}
 
-    await _cleanupCoreAndTray();
+    await _shutdownCore();
+    _status = const EngineStatus();
+    _busyConnecting = false;
+    _dropRunningTests();
+    // The code screen can be hidden to the tray too, so the icon stays.
+    _syncTrayState(closing: true);
     await _launcher.forgetAndroidVpn();
 
     try {
@@ -4126,7 +4202,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final prevMode = _selectedMode;
     final bool resetMode = _isMobile && prevMode != TunnelMode.tun;
     setState(() {
-      _settings = const AppSettingsData();
+      // These belong to the Routing page, which has a reset of its own.
+      _settings = AppSettingsData(
+        routing: _settings.routing,
+        geoDataConfig: _settings.geoDataConfig,
+      );
       if (resetMode) {
         _selectedMode = TunnelMode.tun;
       }
@@ -4178,22 +4258,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
 
-    if (_client != null &&
-        prevSettings.geoDataConfig.toJson().toString() !=
-            _settings.geoDataConfig.toJson().toString()) {
-      unawaited(
-        _client!
-            .setGeoDataConfig(_settings.geoDataConfig)
-            .then((st) {
-              if (mounted && !_disposed) {
-                _geoStatus = st;
-                _geoStatusNotifier.value = st;
-              }
-            })
-            .catchError((_) {}),
-      );
-    }
-
     await _flushSettingsEffects();
   }
 
@@ -4203,7 +4267,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           .invokeListMethod<List<dynamic>>('listApps');
       return [
         for (final app in apps ?? const <List<dynamic>>[])
-          RunningProcess(name: app.first as String, label: app.last as String),
+          RunningProcess(
+            name: app[0] as String,
+            label: app[1] as String,
+            group: app[2] as String,
+          ),
       ];
     }
     if (_client == null) return const [];
@@ -4331,26 +4399,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (_connectError.startsWith('Main config error:')) {
               _connectError = '';
             }
-            _progress = ScanProgress(
-              phase: _progress.phase,
-              message: _progress.message,
-              error: _progress.error,
-              totalRaw: _progress.totalRaw,
-              totalParsed: _progress.totalParsed,
-              totalUnique: _progress.totalUnique,
-              tcpChecked: _progress.tcpChecked,
-              tcpAlive: _progress.tcpAlive,
-              pingChecked: _progress.pingChecked,
-              pingHealthy: _progress.pingHealthy,
-              chainChecked: _progress.chainChecked,
-              chainHealthy: _progress.chainHealthy,
-              speedChecked: _progress.speedChecked,
-              speedHealthy: _progress.speedHealthy,
-              directSpeedBytesPerSec: _progress.directSpeedBytesPerSec,
-              elapsedMs: _progress.elapsedMs,
-              running: _progress.running,
-              mainConfigRemark: mainInfo.remark,
-            );
+            _progress = _progress.withRemark(mainInfo.remark);
             _progressNotifier.value = _progress;
           });
         }
@@ -4504,6 +4553,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// One status for the window's light, from the same facts the Connect
   /// title uses.
   LightStatus get _lightStatus {
+    if (_disconnecting) return LightStatus.off;
     if (_status.connected && !_busyConnecting) return LightStatus.on;
     if (!_status.connected && _status.killSwitchLocked && !_busyConnecting) {
       return LightStatus.blocked;
@@ -4639,9 +4689,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             isVisible: _windowVisible && _currentTab == 0,
             requestedFilter: _routesFilterMode,
             requestedFilterTrigger: _routesFilterTrigger,
-            searchQuery: _searchQuery,
             sortMode: _sortMode,
-            onSearchChanged: (v) => setState(() => _searchQuery = v),
             onSortChanged: (m) {
               setState(() {
                 _sortMode = m;
@@ -4688,7 +4736,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 : () => unawaited(_testVpnGate()),
             onStopRouteTest: !_routeTestRunning
                 ? null
-                : _isFullScan
+                : _scanningAll
                 ? _stopScan
                 : _cancelStart,
             warpTests: _warpTests,
@@ -4700,7 +4748,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             psiphonRoute: _status.connected ? _status.psiphonRoute : null,
             selectedWarpVariant: _warpVariant,
             torResult: _torResult,
-            loadTorCircuits: _client?.torCircuits,
+            loadTorCircuits: (_linuxTunClient ?? _client)?.torCircuits,
             torDestination: MainConfigPreset.fromUri(_settings.mainConfigUri).label,
             activeTor: _activeTor,
             torError: _torScanError.isEmpty && _routeMode == RouteMode.tor
@@ -4709,14 +4757,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             torProgress: _torProgress,
             onStopTor: !_torScanPending
                 ? null
-                : _isFullScan
+                : _scanningAll
                 ? _stopScan
                 : _cancelTorScan,
-            onRetestBridges: _retestBridges,
             onRetestSaved: _startSavedRetest,
             onRetestAll: _retestAll,
-            onClearBridges: _clearBridges,
-            onClearSaved: _clearSaved,
             onClearAll: _clearAll,
             onTestDirectSpeed: _startDirectSpeedTest,
             onStopScan: _stopScan,
@@ -4724,10 +4769,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onStopFragmentScan: _stopFragmentScan,
             onStopSavedRetest: _stopSavedRetest,
             onStopDirectSpeed: _stopDirectSpeedTest,
-            onOpenImport: () => setState(() {
-              _currentTab = 2;
-              _showingRouting = false;
-            }),
           ),
         ),
         // 1: Connect (Center / Main Page)
@@ -4789,6 +4830,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               proxyPort: _settings.proxyPort,
               allowLan: _settings.allowLan,
               busyConnecting: _busyConnecting,
+              disconnecting: _disconnecting,
               connectError: _connectError,
               busyFreeingPort: _busyFreeingPort,
               portConflictDetail: _portConflictDetail,
@@ -4798,9 +4840,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onToggleConnect: _toggleConnect,
               onStopBlocking: _disconnect,
               torProgress: _torScanPending ? _torProgress : null,
-              onStopTor: !_torScanPending
+              // The end of Scan all must not hide a live connection.
+              onStopTor: !_torScanPending || _scanningAll && _status.connected
                 ? null
-                : _isFullScan
+                : _scanningAll
                 ? _stopScan
                 : _cancelTorScan,
               connectStage: _connectStage,
@@ -4836,14 +4879,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   listenable: Listenable.merge([
                     _geoStatusNotifier,
                     _routingUiTick,
-                    _statusNotifier,
                   ]),
                   builder: (context, _) => RoutingPage(
                     routing: _settings.routing,
                     geoDataConfig: _settings.geoDataConfig,
                     geoStatus: _geoStatusNotifier.value,
                     currentMode: _selectedMode,
-                    lightStatus: _lightStatus,
+                    visible: _currentTab == 2,
                     onBack: _closeRoutingPage,
                     onRoutingChanged: (next) =>
                         unawaited(_applyRoutingConfig(next)),

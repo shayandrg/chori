@@ -20,6 +20,8 @@ type FetchHints struct {
 	SystemProxyForURL func(*url.URL) *url.URL
 	DirectBindIfIndex uint32
 	DirectSockMark    int32
+	// ThroughVPN allows a last attempt through the VPN of another process.
+	ThroughVPN bool
 }
 
 type fetchAttempt struct {
@@ -56,7 +58,7 @@ func fetchConfigsText(ctx context.Context, srcURL string, bootstrapProxy string,
 
 	var primaryAttempts, fallbackAttempts []fetchAttempt
 	for _, att := range attempts {
-		if att.name == "self_proxy" {
+		if att.name == "self_proxy" || att.name == "vpn" {
 			fallbackAttempts = append(fallbackAttempts, att)
 		} else {
 			primaryAttempts = append(primaryAttempts, att)
@@ -171,6 +173,15 @@ func buildFetchAttempts(targetURL *url.URL, bootstrapProxy string, hints FetchHi
 		attempts = append(attempts, fetchAttempt{
 			name:         "self_proxy",
 			proxyFunc:    http.ProxyURL(&selfCopy),
+			dialTimeout:  3 * time.Second,
+			tlsTimeout:   6 * time.Second,
+			totalTimeout: 10 * time.Second,
+		})
+	}
+
+	if hints.ThroughVPN {
+		attempts = append(attempts, fetchAttempt{
+			name:         "vpn",
 			dialTimeout:  3 * time.Second,
 			tlsTimeout:   6 * time.Second,
 			totalTimeout: 10 * time.Second,

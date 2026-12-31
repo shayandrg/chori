@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -50,7 +48,7 @@ final _expected = {
   'warp': ('WARP HTTP/2', '162.159.198.218 · MASQUE TCP'),
   'psiphon': ('Psiphon', 'Through a CDN'),
   'vpnGate': ('vpn395594089', '203.0.113.5 · OpenVPN UDP'),
-  if (Platform.isWindows) 'tor': ('Tor direct', '203.0.113.8'),
+  if (shipsTor) 'tor': ('Tor direct', '203.0.113.8'),
 };
 const _countries = {
   'fragment': 'US',
@@ -172,7 +170,6 @@ Widget _panel({required bool scanned, List<String>? calls, bool busy = false}) =
       onRetestItem: (c) => calls?.add('Re-test ${c.label}'),
       onRemoveItem: (c) => calls?.add('Remove ${c.label}'),
       onClearAll: () {},
-      onOpenImport: () {},
     ),
   ),
 );
@@ -321,7 +318,7 @@ void main() {
       'cdn': ('No CDN routes yet', 'Scan CDN'),
       'bridge': ('No Bridge routes yet', 'Scan Bridges'),
       'vpnGate': ('No VPN Gate routes yet', 'Scan VPN Gate'),
-      if (Platform.isWindows) 'tor': ('No Tor routes yet', 'Scan Tor'),
+      if (shipsTor) 'tor': ('No Tor routes yet', 'Scan Tor'),
     }.entries) {
       await tester.tap(find.byKey(ValueKey('route_filter_$page')));
       await tester.pumpAndSettle();

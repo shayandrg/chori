@@ -212,6 +212,60 @@ func TestVPNGateCarriesTrafficToTheExitServer(t *testing.T) {
 	}
 }
 
+// failover connects over the relay 192.0.2.2, with five others to move to.
+func failover(t *testing.T, eng *Engine, exit string, relays map[string]*vpngatetest.Relay) model.Relay {
+	manyRelays(t, eng, relays, 5)
+	first := model.Relay{Host: "two.opengw.net", IP: "192.0.2.2", Method: "ssl", Port: 443}
+	req := model.ConnectRequest{
+		ChainID: vpnGateID, Hop: model.ConfigNode{ID: vpnGateID}, MainConfigURI: exit,
+		Mode: model.ModeLocalProxy, HttpPort: allocFreePort(t), AllowLan: boolPtr(false),
+		Relays: []model.Relay{first}, RelayPicked: true,
+	}
+	for i := range 5 {
+		ip := fmt.Sprintf("192.0.3.%d", i+1)
+		req.Relays = append(req.Relays, model.Relay{Host: ip, IP: ip, Method: "ssl", Port: 443})
+	}
+	if st, err := eng.Connect(req); err != nil || st.VPNGateRelay == nil || *st.VPNGateRelay != first {
+		t.Fatalf("%+v, %v", st, err)
+	}
+	return first
+}
+
+func TestDisconnectWhileVPNGateMoves(t *testing.T) {
+	eng, exit, relays := vpnGateEngine(t)
+	moving := make(chan struct{})
+	eng.vpnGate.moved = func() {
+		close(moving)
+		time.Sleep(300 * time.Millisecond) // Disconnect is waiting for the tunnel by now
+		eng.publishVPNGateRoute()
+	}
+	failover(t, eng, exit, relays)
+	relays["192.0.2.2"].Close()
+	<-moving
+	done := make(chan struct{})
+	go func() {
+		eng.Disconnect()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Disconnect hangs")
+	}
+}
+
+func TestVPNGateMovesWhileTheExitServerIsSilent(t *testing.T) {
+	eng, exit, relays, server := vpnGateEngineWithExit(t)
+	first := failover(t, eng, exit, relays)
+	server.silent.Store(true)
+	relays[first.IP].Close()
+	for deadline := time.Now().Add(25 * time.Second); *eng.Status().VPNGateRelay == first; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the tunnel stayed down")
+		}
+	}
+}
+
 func TestVPNGateUsesThePickedRelay(t *testing.T) {
 	eng, exit, relays := vpnGateEngine(t)
 	picked := model.Relay{Host: "two.opengw.net", IP: "192.0.2.2", Country: "JP", Method: "ssl", Port: 443}

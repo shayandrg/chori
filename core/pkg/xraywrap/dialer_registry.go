@@ -38,13 +38,19 @@ func NewCoreWithSharedDialer(cfg *core.Config) (*core.Instance, error) {
 	systemDialerInitMu.Lock()
 	defer systemDialerInitMu.Unlock()
 
-	inst, err := core.New(cfg)
+	inst, err := newCore(cfg)
 	registerDiagnosticLogHandler()
 	if err != nil {
 		internet.InitSystemDialer(globalDialerRegistry, globalDialerRegistry)
 		return nil, err
 	}
 	internet.InitSystemDialer(globalDialerRegistry, globalDialerRegistry)
+	if ohm, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager); ok {
+		if err := wrapDNSOut(ohm); err != nil {
+			_ = inst.Close()
+			return nil, err
+		}
+	}
 	return inst, nil
 }
 

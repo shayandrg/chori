@@ -2,6 +2,7 @@ package xraywrap
 
 import (
 	"encoding/json"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -263,5 +264,26 @@ search lan
 	got := parseResolvConfServers(conf)
 	if len(got) != 2 || got[0] != "192.168.1.1" || got[1] != "2001:4860:4860::8888" {
 		t.Fatalf("unexpected servers: %v", got)
+	}
+}
+
+func TestProgramPattern(t *testing.T) {
+	re := regexp.MustCompile(programPattern(NormalizeProcessPatterns([]string{"firefox", "/opt/My App (x)/run", "/opt/Antigravity/resources/"})))
+	for path, want := range map[string]bool{
+		"/snap/firefox/8863/usr/lib/firefox/firefox":  true,
+		"/snap/firefox/8863/usr/lib/firefox/crash":    false,
+		"/usr/bin/firefox-esr":                        false,
+		"/usr/bin/notfirefox":                         false,
+		"/opt/My App (x)/run":                         true,
+		"/home/me/opt/My App (x)/run":                 false,
+		"/opt/Antigravity/resources/bin/language_srv": true,
+		"/opt/Antigravity/chrome-sandbox":             false,
+		"":                                            false,
+		"/usr/bin/curl\n/usr/bin/bash\n/usr/lib/firefox/firefox\n/usr/lib/systemd/systemd": true,
+		"/usr/bin/curl\n/usr/bin/bash\n/usr/bin/gnome-shell":                               false,
+	} {
+		if re.MatchString(path) != want {
+			t.Errorf("%q: want %v", path, want)
+		}
 	}
 }

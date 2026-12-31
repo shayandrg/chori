@@ -102,6 +102,9 @@ func (p *pppLink) Close() error {
 	p.once.Do(func() {
 		close(p.stop)
 		if p.authed {
+			// With a full send buffer the write below waits for linkTimeout.
+			stuck := time.AfterFunc(hangUpTime, func() { p.carrier.Close() })
+			defer stuck.Stop()
 			// Otherwise the relay keeps the session for a while, and may refuse
 			// the next one from the same address.
 			_ = p.writePPP(pppFrame(pppLCP, termReq, 0, nil))

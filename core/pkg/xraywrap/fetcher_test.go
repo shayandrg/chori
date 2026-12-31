@@ -175,3 +175,13 @@ func TestFetchConfigsTextErrorNeverIncludesURL(t *testing.T) {
 		t.Fatalf("formatFetchError leaked embedded URL: %q", formattedEmbedded)
 	}
 }
+
+func TestFetchConfigsTextTriesTheVPNOnlyWhenAllowedAndLast(t *testing.T) {
+	target, _ := url.Parse("https://example.com/list")
+	for _, allowed := range []bool{false, true} {
+		attempts := buildFetchAttempts(target, "", FetchHints{ThroughVPN: allowed})
+		if last := attempts[len(attempts)-1].name; (last == "vpn") != allowed {
+			t.Fatalf("allowed=%v: last attempt is %q", allowed, last)
+		}
+	}
+}

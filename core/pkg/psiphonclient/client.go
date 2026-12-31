@@ -108,18 +108,22 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, opts.timeout)
 	defer cancel()
 
+	ports, err := freePorts(2)
+	if err != nil {
+		return nil, err
+	}
 	relay, err := startRelay(opts, fastlyHost(entries))
 	if err != nil {
 		return nil, fmt.Errorf("start Psiphon relay: %w", err)
 	}
 
-	cdn, err := newClient("cdn", opts, servers, relay)
+	cdn, err := newClient("cdn", ports[0], opts, servers, relay)
 	if err != nil {
 		relay.close()
 		return nil, err
 	}
 	clients := []*Client{cdn}
-	if all, err := newClient("all", opts, servers, relay); err == nil {
+	if all, err := newClient("all", ports[1], opts, servers, relay); err == nil {
 		clients = append(clients, all)
 	} else {
 		opts.OnLog(err.Error())
@@ -170,11 +174,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	return nil, ctx.Err()
 }
 
-func newClient(name string, opts Options, servers string, relay *relay) (*Client, error) {
-	port, err := freePort()
-	if err != nil {
-		return nil, err
-	}
+func newClient(name string, port int, opts Options, servers string, relay *relay) (*Client, error) {
 	dir := filepath.Join(opts.Dir, name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -191,7 +191,7 @@ func newClient(name string, opts Options, servers string, relay *relay) (*Client
 		relay = nil
 	}
 	if relay != nil {
-		conf["UpstreamProxyURL"] = relay.url()
+		conf["UpstreamProxyURL"] = relay.URL()
 	}
 	raw, err := json.MarshalIndent(conf, "", "  ")
 	if err != nil {
@@ -374,11 +374,16 @@ func (c *Client) halt() {
 	<-c.done
 }
 
-func freePort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// freePorts holds every port until it has them all, so they differ.
+func freePorts(count int) ([]int, error) {
+	var ports []int
+	for range count {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		defer ln.Close()
+		ports = append(ports, ln.Addr().(*net.TCPAddr).Port)
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
+	return ports, nil
 }

@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"context"
 	"path/filepath"
 
 	"github.com/choriconnect/chori-core/pkg/geodata"
@@ -15,13 +16,30 @@ type Manager interface {
 	// Block ends the tunnel but keeps other apps off the network until a new
 	// tunnel is up or Teardown is called.
 	Block() error
-	// Teardown ends the tunnel and gives apps their direct network back.
+	// Teardown ends the tunnel and gives apps their direct network back. It can
+	// be called again after an error.
 	Teardown() error
-	// Blocked reports a block with no tunnel, such as one a crash left behind.
+	// Blocked reports a block with no tunnel, such as one a crash left behind or
+	// one that Teardown could not lift.
 	Blocked() bool
 	VerifyTunnelHealth() error
 	PhysicalInterfaceIndex() uint32
 	DirectSocketMark() int32
+}
+
+// NetworkWaiter is implemented on Windows, where a card that just came up needs
+// a moment before a tunnel can use it.
+type NetworkWaiter interface {
+	// WaitForNetwork fails if there still is no network after a while.
+	WaitForNetwork(ctx context.Context) error
+}
+
+// BlockSettler is implemented on Windows, where another copy of chori can hold
+// the block. Blocked leaves that out, because it is not known if it will stay.
+type BlockSettler interface {
+	// SettleBlock waits until no other copy holds the block, and reports whether
+	// one was left behind. It returns false if ctx ends first.
+	SettleBlock(ctx context.Context) bool
 }
 
 // SessionFDManager is implemented on Android, where each VPN session needs its

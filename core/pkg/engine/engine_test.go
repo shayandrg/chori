@@ -352,7 +352,7 @@ func handleTestSocks5(c net.Conn, rewriteHost map[string]string) {
 		return
 	}
 	port := int(buf[0])<<8 | int(buf[1])
-	targetAddr := fmt.Sprintf("%s:%d", host, port)
+	targetAddr := net.JoinHostPort(host, fmt.Sprint(port))
 	if mapped, ok := rewriteHost[host]; ok {
 		targetAddr = mapped
 	}
@@ -734,6 +734,7 @@ type fakeTunManager struct {
 	elevated      bool
 	healthErr     error
 	prepareErr    error
+	teardownErr   error
 	blocked       bool
 	blockCount    int
 	teardownCount int
@@ -774,9 +775,9 @@ func (f *fakeTunManager) Block() error {
 func (f *fakeTunManager) Teardown() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blocked = false
 	f.teardownCount++
-	return nil
+	f.blocked = f.teardownErr != nil
+	return f.teardownErr
 }
 
 func (f *fakeTunManager) Blocked() bool {

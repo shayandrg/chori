@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 var live sync.Map // pid (uint32) -> struct{}
@@ -33,6 +34,7 @@ func spawn(opts Options, args []string) (*process, error) {
 	log := &logTail{onWarning: opts.OnLog}
 	cmd.Stdout, cmd.Stderr = log, log
 	prepare(cmd)
+	cmd.WaitDelay = time.Second // its output pipe can outlive it
 	p := &process{cmd: cmd, exited: make(chan struct{}), log: log}
 
 	started := make(chan error)

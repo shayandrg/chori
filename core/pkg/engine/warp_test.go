@@ -91,13 +91,13 @@ func TestWarpCarriesTrafficToTheExitServer(t *testing.T) {
 		t.Fatalf("status %+v, route %+v", st, st.WarpRoute)
 	}
 	browse("over WARP")
-	first := eng.warp
+	first := eng.warp.client
 
 	// A mode or setting change keeps the tunnel that already works.
 	if _, err := eng.Connect(req); err != nil {
 		t.Fatal(err)
 	}
-	if *starts != 1 || eng.warp != first {
+	if *starts != 1 || eng.warp.client != first {
 		t.Fatalf("WARP was restarted (%d starts)", *starts)
 	}
 
@@ -107,7 +107,7 @@ func TestWarpCarriesTrafficToTheExitServer(t *testing.T) {
 	if _, err := eng.Connect(other); err != nil {
 		t.Fatal(err)
 	}
-	if eng.warp != nil {
+	if eng.warp.client != nil {
 		t.Fatal("WARP kept running after switching to a bridge")
 	}
 	browse("over the bridge")
@@ -212,7 +212,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 			t.Errorf("%s: %+v", variant, got[variant])
 		}
 	}
-	if eng.warp != nil || eng.Status().Connected {
+	if eng.warp.client != nil || eng.Status().Connected {
 		t.Fatal("a test must not leave WARP running or connect")
 	}
 
@@ -224,7 +224,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	if st, err := eng.Connect(connect); err != nil || st.WarpRoute.Variant != "h3" {
 		t.Fatalf("%v, %+v", err, st.WarpRoute)
 	}
-	before, active := *starts, eng.warp
+	before, active := *starts, eng.warp.client
 	got = run(eng)
 	if *starts != before+1 || got["h3"].Speed == 0 || got["wg"].Speed == 0 {
 		t.Fatalf("%d starts, %+v", *starts-before, got)
@@ -232,7 +232,7 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	if !got["h2"].Skipped {
 		t.Errorf("HTTP/2 shares the connected device: %+v", got["h2"])
 	}
-	if eng.warp != active || active.Check(context.Background(), 3*time.Second) != nil {
+	if eng.warp.client != active || active.Check(context.Background(), 3*time.Second) != nil {
 		t.Fatal("the connected WARP must keep running")
 	}
 
@@ -256,8 +256,31 @@ func TestWarpTestCoversEveryVariant(t *testing.T) {
 	}
 
 	connect.WarpVariant = "wg"
-	if st, err := eng.Connect(connect); err != nil || st.WarpRoute.Variant != "wg" || eng.warp == active {
+	if st, err := eng.Connect(connect); err != nil || st.WarpRoute.Variant != "wg" || eng.warp.client == active {
 		t.Fatalf("switching the variant: %v, %+v", err, st.WarpRoute)
+	}
+
+	// The status follows WARP to another gateway.
+	eng.mu.Lock()
+	eng.status.WarpRoute = &model.WarpRoute{Variant: "wg", Endpoint: "192.0.2.77:443"}
+	eng.mu.Unlock()
+	waitFor(t, "the gateway in use", func() bool {
+		return eng.Status().WarpRoute.Endpoint == eng.warp.inUse().Endpoint()
+	})
+
+	// The old tunnel makes way for one on the same device. If that one fails,
+	// nothing is connected any more.
+	active = eng.warp.client
+	eng.startWarp = func(context.Context, warpclient.Options) (*warpclient.Client, error) {
+		if active.Check(context.Background(), time.Second) == nil {
+			t.Error("two tunnels share a device")
+		}
+		return nil, errors.New("no gateway")
+	}
+	connect.WarpVariant = ""
+	eng.warp.client.Mark = 1 // a tunnel that no longer fits
+	if st, err := eng.Connect(connect); err == nil || st.Connected || !st.KillSwitchLocked || eng.warp.client != nil {
+		t.Fatalf("after a failed restart: %v, %+v", err, st)
 	}
 
 	blocked := New()
@@ -343,13 +366,13 @@ func TestWarpRouteCountryIsItsGateway(t *testing.T) {
 		"193.0.6.139:443": "NL", "192.0.2.77:443": "", "": "",
 	} {
 		eng.status.WarpRoute = &model.WarpRoute{Variant: "h2", Endpoint: endpoint}
-		eng.publishWarpCountry()
+		eng.publishWarpRoute()
 		if got := eng.Status().WarpRoute; got.Country != want || got.Endpoint != endpoint {
 			t.Errorf("%q: %+v", endpoint, got)
 		}
 	}
 	eng.status.WarpRoute = nil
-	eng.publishWarpCountry()
+	eng.publishWarpRoute()
 	if got := eng.Status().WarpRoute; got != nil {
 		t.Errorf("without WARP: %+v", got)
 	}

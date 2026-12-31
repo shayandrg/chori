@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -9,23 +10,22 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/choriconnect/chori-core/pkg/assist"
 	"github.com/choriconnect/chori-core/pkg/engine"
 	"github.com/choriconnect/chori-core/pkg/server"
+	"github.com/choriconnect/chori-core/pkg/sysproxy"
 	"github.com/choriconnect/chori-core/pkg/tun"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address for local control API")
 	watchStdin := flag.Bool("watch-stdin", false, "exit cleanly when stdin closes (parent GUI exited)")
-	unblock := flag.Bool("unblock", false, "give apps their network back after a crash in VPN mode, then exit")
+	unblock := flag.Bool("unblock", false, "remove a VPN block or system proxy left behind by a crash, then exit")
 	flag.Parse()
 	if *unblock {
-		mgr := tun.New()
-		if !mgr.Blocked() {
-			return
-		}
-		if err := mgr.Teardown(); err != nil {
+		if err := errors.Join(dropSystemProxy(), dropBlock()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -49,6 +49,9 @@ func main() {
 	}
 	defer srv.Close()
 
+	if err := assist.Serve(engine.RulesWithHelpers); err != nil {
+		fmt.Fprintf(os.Stderr, "rules for apps will not work in VPN mode: %v\n", err)
+	}
 	watchDiagTrigger(eng)
 
 	readyPayload, _ := json.Marshal(map[string]interface{}{
@@ -89,9 +92,35 @@ func main() {
 		died = !sessionEnding()
 	case <-ctrlDone:
 	}
+	go exitAnyway(eng)
 	dumpOnQuit(eng)
-	if died {
+	if died && !eng.Released() {
 		closeOnce.Do(eng.Abandon)
 	}
 	safeClose()
+}
+
+func dropBlock() error {
+	mgr := tun.New()
+	if !mgr.Blocked() {
+		return nil
+	}
+	return mgr.Teardown()
+}
+
+func dropSystemProxy() error {
+	r, ok := sysproxy.New().(sysproxy.Reconciler)
+	if !ok {
+		return nil
+	}
+	// Without a port, only a proxy that chori recorded as its own is touched.
+	return r.ReconcileStartup(false, 0)
+}
+
+// exitAnyway ends a core that hangs while it stops. On Linux it would keep the
+// VPN device, and no later session could start.
+func exitAnyway(eng *engine.Engine) {
+	time.Sleep(6 * time.Second)
+	eng.LetGo(time.Second)
+	os.Exit(1)
 }

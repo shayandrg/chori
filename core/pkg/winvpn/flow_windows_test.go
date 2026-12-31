@@ -77,6 +77,7 @@ func TestJudge(t *testing.T) {
 		{"other, no tunnel", pidGame, 443, fakeApps{}, false, direct},
 		{"other, no tunnel, DNS", pidGame, 53, fakeApps{}, false, direct},
 		{"process is gone", pidGone, 443, fakeApps{}, true, dropped},
+		{"process is gone, DNS", pidGone, 53, fakeApps{}, true, any},
 		{"process is gone, no tunnel", pidGone, 443, fakeApps{}, false, dropped},
 	} {
 		if got := fakePrograms(c.pid).judge(context.Background(), testUDP(c.port), testFrom, xnet.UDPDestination(xnet.ParseAddress("1.1.1.1"), c.port), c.apps, c.up); got != c.want {
@@ -92,6 +93,29 @@ func TestOnePacketFromAClosedSocketGoesNowhere(t *testing.T) {
 	defer cancel()
 	if got := fakePrograms(pidUnknown).judge(ctx, conn, testFrom, conn.dst, fakeApps{}, true); got.verdict != drop {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+type tcpConn struct {
+	net.Conn
+	from net.Addr
+}
+
+func (c tcpConn) RemoteAddr() net.Addr { return c.from }
+
+// What was sent over a connection before its reset can still be read here.
+func TestAResetConnectionIsNoVirtualMachine(t *testing.T) {
+	dst := xnet.TCPDestination(xnet.ParseAddress("1.1.1.1"), 443)
+	for name, c := range map[string]struct {
+		conn tcpConn
+		want flow
+	}{
+		"open":  {tcpConn{from: net.TCPAddrFromAddrPort(testFrom)}, flow{verdict: relay}},
+		"reset": {tcpConn{}, flow{verdict: drop}},
+	} {
+		if got := fakePrograms(pidUnknown).judge(context.Background(), c.conn, testFrom, dst, fakeApps{}, false); got != c.want {
+			t.Errorf("%s: got %+v", name, got)
+		}
 	}
 }
 

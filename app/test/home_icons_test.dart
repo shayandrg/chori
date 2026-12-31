@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -72,7 +70,7 @@ void main() {
   ) async {
     for (final mode in RouteMode.values) {
       if (mode == RouteMode.auto) continue;
-      if (mode == RouteMode.tor && !Platform.isWindows) continue;
+      if (mode == RouteMode.tor && !shipsTor) continue;
       await pumpHome(tester, mode);
       final center = centerIcon(tester);
       await tester.tap(find.byKey(const ValueKey('route_mode_dropdown')));
